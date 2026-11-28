@@ -12,7 +12,16 @@
 // 远端（SSH/WSL/Docker）没有 Electron，由 Source Server archive 自带目标 Node，互不影响。
 
 // 修复原因：bootstrap 清理旧插件 dist 时使用 rmSync，漏导入会在构建前抛出 ReferenceError。
-import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -380,13 +389,31 @@ function buildCliBundle() {
 function buildOfficialPluginRuntimes() {
   for (const plugin of officialPluginPackages) {
     if (!plugin.requiresRuntime) continue;
-    console.log(`[prepare:agent-bundle] building ${plugin.packageName} runtime ...`);
     if (isBootstrapWithRemote) {
+      console.log(`[prepare:agent-bundle] building ${plugin.packageName} runtime ...`);
       buildOfficialPluginRuntimeForBootstrap(plugin);
       assertOfficialPluginRuntime(plugin);
       continue;
     }
 
+    // 源 hash 复用：dist 哈希记录与当前源一致且产物齐全时跳过重建。
+    // 历史 stale dist 事故（源码变了还打包旧 runtime）由「任一源输入变化即全量重建」防住，
+    // 而不是回到无条件全量 tsc（8 个插件 × 串行 tsc 是 agent bundle 准备阶段的大头）。
+    const sourceHash = computePluginSourceHash(resolve(repoRoot, plugin.relativePath));
+    const buildHashPath = resolve(
+      repoRoot,
+      plugin.relativePath,
+      "dist",
+      PLUGIN_BUILD_HASH_FILE,
+    );
+    if (canReusePluginRuntime(plugin, buildHashPath, sourceHash)) {
+      console.log(
+        `[prepare:agent-bundle] ${plugin.packageName} runtime unchanged, reusing dist (hash match)`,
+      );
+      continue;
+    }
+
+    console.log(`[prepare:agent-bundle] building ${plugin.packageName} runtime ...`);
     runCommand(
       "pnpm",
       ["--dir", resolve(repoRoot, "apps/zcode-cli"), "--filter", plugin.packageName, "build"],
@@ -396,6 +423,57 @@ function buildOfficialPluginRuntimes() {
       },
     );
     assertOfficialPluginRuntime(plugin);
+    mkdirSync(resolve(repoRoot, plugin.relativePath, "dist"), { recursive: true });
+    writeFileSync(buildHashPath, `${sourceHash}\n`);
+  }
+}
+
+/** 插件 dist 的源哈希记录文件名；位于 dist 内，随 dist 清理自动失效。 */
+const PLUGIN_BUILD_HASH_FILE = ".zcode-build-hash";
+
+/** 计算插件 runtime 的源输入哈希：除构建产物与依赖外的全部文件按相对路径排序后参与哈希。 */
+function computePluginSourceHash(pluginRoot) {
+  const hash = createHash("sha256");
+  const collect = (dir, prefix) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        // dist*/（含 dist-types）是构建产物；node_modules/.turbo/.git 是外来/工具状态，
+        // 均不参与源哈希。其余文件（含 skills/docs）变化即触发重建，宁全量不陈旧。
+        if (
+          entry.name === "node_modules" ||
+          entry.name.startsWith("dist") ||
+          entry.name === ".turbo" ||
+          entry.name === ".git"
+        ) {
+          continue;
+        }
+        collect(resolve(dir, entry.name), prefix ? `${prefix}/${entry.name}` : entry.name);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+      hash.update(relative);
+      hash.update(readFileSync(resolve(dir, entry.name)));
+    }
+  };
+  collect(pluginRoot, "");
+  return hash.digest("hex");
+}
+
+/** dist 哈希记录与当前源一致且 requiredRuntimePaths 全部存在时才允许复用。 */
+function canReusePluginRuntime(plugin, buildHashPath, sourceHash) {
+  if (!existsSync(buildHashPath)) {
+    return false;
+  }
+  if (readFileSync(buildHashPath, "utf8").trim() !== sourceHash) {
+    return false;
+  }
+  try {
+    assertOfficialPluginRuntime(plugin);
+    return true;
+  } catch {
+    // 哈希一致但产物缺失（构建中断/被清理）：按需重建。
+    return false;
   }
 }
 

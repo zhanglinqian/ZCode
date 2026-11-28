@@ -55,11 +55,19 @@ export function extractPrebuiltArchive({ archivePath, archiveExt, extractDir, cw
   }
 
   const tarCwd = cwd ?? process.cwd();
-  runCommand(
-    "tar",
-    ["-xzf", resolveTarArchiveArg(archivePath, tarCwd), "-C", toTarPosixPath(extractDir)],
-    { cwd: tarCwd },
-  );
+  const tarArgs = [
+    "-xzf",
+    resolveTarArchiveArg(archivePath, tarCwd),
+    "-C",
+    toTarPosixPath(extractDir),
+  ];
+  if (process.platform === "win32") {
+    // Bugfix: archive 在 E 盘而 extractDir 在 %TEMP%（C 盘）等跨盘符场景下，
+    // relative() 抛错后回退的绝对路径（E:/...）仍会被 GNU tar 当成远程主机名
+    // （"Cannot connect to E"）。--force-local 让 tar 把含冒号路径一律当本地文件。
+    tarArgs.push("--force-local");
+  }
+  runCommand("tar", tarArgs, { cwd: tarCwd });
 }
 
 export function findPrebuiltBinary(rootDir, binaryName) {

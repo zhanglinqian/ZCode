@@ -73,6 +73,20 @@ const shouldEnableMacSigning =
   process.env.ZCODE_ENABLE_MAC_SIGN === "1" && Boolean(macSigningIdentity);
 const workspaceRoot = resolve(import.meta.dirname, "../..");
 const desktopPackageRoot = import.meta.dirname;
+// 安装包压缩级别：默认 normal（与官方发布一致）。本地反复打包验证功能时设
+// ZCODE_BUNDLE_COMPRESSION=store 可跳过 makensis 对数百 MB 载荷的单线程压缩，
+// 显著缩短出包耗时；store 产物体积大，禁止用于发布。
+const BUNDLE_COMPRESSION_CHOICES = new Set(["store", "normal", "maximum"]);
+const requestedBundleCompression = process.env.ZCODE_BUNDLE_COMPRESSION;
+const bundleCompression =
+  requestedBundleCompression && BUNDLE_COMPRESSION_CHOICES.has(requestedBundleCompression)
+    ? requestedBundleCompression
+    : "normal";
+if (requestedBundleCompression && !BUNDLE_COMPRESSION_CHOICES.has(requestedBundleCompression)) {
+  throw new Error(
+    `非法 ZCODE_BUNDLE_COMPRESSION="${requestedBundleCompression}"，允许值：store/normal/maximum`,
+  );
+}
 // Computer Use Helper（macOS .app、Windows runtime）只随真实 producer 打包；开源占位包下跳过随包资源与校验。
 const shouldPackageComputerUseHelper = isRealComputerUseProducerInstalled({ desktopPackageRoot });
 const HELPER_FILENAME = "zcode-browser-import-helper.exe";
@@ -295,6 +309,12 @@ const PACKAGING_PRUNE_PATTERNS = [
   "!node_modules/node-addon-api/**",
   "!node_modules/cpu-features/**",
   "!node_modules/nan/**",
+  // node-pty 的 deps/winpty 是 winpty 项目的**源码副本**（C++ 源码、构建脚本、misc 辅助脚本），
+  // 不是运行时产物：node-pty 只从 build/Release、build/Debug、prebuilds/<platform>-<arch>
+  // 加载 native 模块（node-pty/lib/utils.js:19），从不读 deps/winpty；我们的终端固定用
+  // conpty（packages/services/src/terminal/terminalService.ts:64），winpty backend 不用。
+  // 这些文件还会让 7za 在打包时因被安全软件拦截而读不到（2026-11-28 实测 7za 退出码 1）。
+  "!node_modules/node-pty/deps/winpty/**",
 ];
 
 function buildDesktopArtifactName(platformName, extension = "${ext}") {
@@ -641,6 +661,8 @@ async function writeInstallerProcessHelperDefine(context, archName) {
 /** @type {import("electron-builder").Configuration} */
 export default {
   appId: desktopProductIdentity.appId,
+  // 产物压缩级别：见上方 bundleCompression 的说明。
+  compression: bundleCompression,
   // Linux deb 打包（fpm）会校验 package metadata 中的 homepage、author.email、maintainer。
   // CI 环境下若这些字段缺失会在产物阶段直接失败。这里统一在构建配置补齐，避免依赖外部注入。
   extraMetadata: {

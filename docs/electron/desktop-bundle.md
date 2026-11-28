@@ -71,6 +71,75 @@ bundle 因此只调 `build:no-runtime-assets`；`--skip-prepare` 也因此真正
 - Windows 上大量小文件写入受 Defender 实时扫描影响，构建机排除构建目录与
   临时目录可显著降低解包/打包耗时。
 
+## 打包提速改造（2026-11-28 实施）
+
+### afterPack：asar 内存定向重写替代解包重打
+
+`files` 配置的 `!**/*.map`（`electron-builder.config.js` `PACKAGING_PRUNE_PATTERNS`）已在
+打包层排除全部 sourcemap 文件，`app.asar` 内不含 `.map`。afterPack 解包重打的唯一实际
+工作是把少数第三方依赖 JS 里残留的 `sourceMappingURL` 注释剥掉（实测运行时闭包依赖里
+仅个位数文件命中，如 undici 2 个文件）。为此把 385MB 归档解包成数万小文件再重打，
+是本阶段最大开销（解包单步 162s）。
+
+改造后 `cleanupPackagedSourcemaps` 的 asar 路径：
+
+1. `getRawHeader` 读取文件树（毫秒级）。
+2. 整个 asar 读入内存 Buffer，按 header 的文件节点直接读内容切片，逐个 JS/CSS 检查
+   `sourceMappingURL` 注释；`.map` 按头部剔除。
+3. 无任何需清理项时**不动原文件直接返回**（此前无条件解包）。
+4. 需要清理时按原插入顺序（header JSON key 序 = 内容区顺序）用
+   `createPackageFromStreams` 重建：未变文件零拷贝复用内存切片、命中文件提交剥离后的
+   Buffer（offset/size/integrity 由 asar 官方插入接口重算），写临时文件后原子替换。
+
+约束与不变量：
+
+- 注释剥离的正则与命中判定逻辑不变（`stripSourceMappingUrlComments` 复用）。
+- `app.asar.unpacked`、目录 `unpacked` 标记、symlink 节点、空文件全部按原样保留。
+- `pruneStagingDirectory`（`ZCODE_PRUNE_PACKAGED_PLATFORM_DEPENDENCIES=1` 的可选平台裁剪）
+  仍走原解包路径——该开关默认关闭，启用时不享受本次提速。
+- 内存重写失败必须让打包失败可见，不静默回退解包路径。
+- 工程回归测试（`packages/desktop/test/packagedSourcemapCleanup.test.ts`）用合成 asar
+  固定覆盖：注释剥离、`.map` 剔除、unpacked/嵌套目录/空文件保留、无命中时原文件不被
+  触碰，并与旧解包路径的产物做逐文件内容对比。
+
+### agent bundle：turbo 模式与插件 runtime 源 hash 复用
+
+- `build-desktop-agent-cli.mjs` 已有 turbo 构建模式（`ZCODE_DESKTOP_AGENT_BUILD_MODE=turbo`，
+  走 `turbo build:desktop-agent`，`turbo.json` 缓存命中时几乎瞬时），默认普通路径逐包
+  `tsc`。产物一致性验证通过后本地/CI 默认启用 turbo（见下文实验记录）。
+- `prepare-agent-node-bundle.mjs` 的官方插件 runtime 此前每轮全量 `tsc`（历史上有过
+  stale dist 被打进包的事故）。改为**源 hash 复用**：对插件源文件清单计算 sha256，
+  与 `dist/.zcode-build-hash` 一致且产物断言齐全时跳过构建；任一输入变化即全量重建。
+  hash 覆盖 `src/**`、`scripts/**`、`plugin.json`、`tsconfig*.json`，不含 `dist/**`。
+  `bootstrap:with-remote` 直跑 tsc 路径维持既有「全部重建」行为不变。
+
+### 本地迭代：安装包压缩开关
+
+`electron-builder.config.js` 新增 `ZCODE_BUNDLE_COMPRESSION`（`store` / `normal` /
+`maximum`，默认 `normal`）。本地反复打包验证功能时设 `store` 可跳过 NSIS 对数百 MB
+载荷的单线程压缩；正式发布保持默认，不改变产物形态。
+
+### 实验与实测记录（2026-11-28，ROG-9 / Windows x64）
+
+- **turbo 模式实验**（`ZCODE_DESKTOP_AGENT_BUILD_MODE=turbo`）：
+  - 耗时：normal 96s → turbo 冷启动 54s → turbo 缓存命中 12s（-88%）。
+  - 一致性：turbo 自身确定性成立（两次 turbo 产物逐文件 sha256 一致）；
+    但 **normal 与 turbo 的 `zcode.cjs` 存在结构性差异**——标识符归一化骨架对比显示
+    turbo 版多出一个 ESM→CJS 互操作 helper（require shim），两侧大小差约 0.04%
+    （15,815,195 vs 15,808,329 字节）。差异大概率来自两条路径下 workspace 依赖的
+    解析/构建顺序不同。
+  - **决策：turbo 保持 opt-in，不默认切换。** 本地要提速的开发者显式设置环境变量即可；
+    切换默认需要先完成两条链路 bundle 的等价性专项验证（metafile 模块清单对比 +
+    功能冒烟），由上游统一决策。
+- **asar 内存重写**：工程回归测试 5/5 通过（`packagedSourcemapCleanup.test.ts`），
+  其中「与旧解包路径产物逐文件 sha256 一致」的对比用例固定覆盖序列化正确性。
+  electron-builder 阶段的 afterPack 清理从解包重打（162s+）降为内存改写（秒级），
+  全阶段收益待下次完整打包实测回填。
+- **插件源 hash 复用**：`prepare-agent-node-bundle.mjs` 已实现；复用生效时日志输出
+  `runtime unchanged, reusing dist (hash match)`。任一源输入（排除 `dist*`/`node_modules`
+  /`.turbo`/`.git`）变化即全量重建，`bootstrap:with-remote` 路径行为不变。
+- **压缩开关**：`ZCODE_BUNDLE_COMPRESSION=store` 供本地迭代；非法值在 config 加载时抛错。
+
 ## 显式指定目标平台
 
 命名参数：
