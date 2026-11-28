@@ -258,8 +258,66 @@
 
   ; 这些宏由打包时的 electron-builder installSection.nsh 补丁按安装顺序调用。
   ; 只有阶段 marker 写入详情和日志，解压文件明细由 NSIS 的 File 命令在 listonly 模式输出。
+
+  ; 修复原因：per-user 注册的安装落在需要管理员才能写的目录（如 D:\Program Files\<app>）时，
+  ; --updated 更新跳过安装模式页，electron-builder 不会提权；未提权进程会在旧版本清理之后、
+  ; 解压之前中止，留下「注册表项已删、新文件未写入」的半完成状态（2026-11-28 实测）。
+  ; 更新流程必须在任何改动之前确认安装目录可写；不可写且未提权时以管理员身份重启自身。
+  ; 只处理更新流程：它跳过目录页，外层已解析出最终的 $INSTDIR 与安装模式，可直接传给新进程。
+  !macro ZCodeElevateWhenInstallDirNotWritable
+    ; 内层提权实例或已是管理员时无需处理；UAC_IsAdmin 同时覆盖「以管理员身份直接启动」的外层进程。
+    ${If} ${isUpdated}
+    ${AndIfNot} ${ZCODE_INSTALLER_IS_ELEVATED_INNER}
+    ${AndIfNot} ${UAC_IsAdmin}
+      Push $R0
+      Push $R1
+      Push $R2
+      StrCpy $R1 $INSTDIR
+      ; 目标目录尚不存在（首次安装到新目录）时探测其父目录。
+      IfFileExists "$INSTDIR\*.*" zcodeInstallDirProbeResolved
+        ${GetParent} $INSTDIR $R1
+      zcodeInstallDirProbeResolved:
+      ; 探测文件名带产品前缀，避免截断安装目录里的同名用户文件。
+      StrCpy $R2 "$R1\.zcode-installer-write-probe.tmp"
+      ClearErrors
+      FileOpen $R0 $R2 w
+      IfErrors zcodeInstallDirNotWritable
+        FileClose $R0
+        Delete $R2
+        ClearErrors
+        Goto zcodeInstallDirWriteProbeDone
+      zcodeInstallDirNotWritable:
+        ClearErrors
+        !insertmacro ZCodeReportInstallerStage "elevation-required install-dir=$INSTDIR"
+        ShowWindow $HWNDPARENT ${SW_HIDE}
+        SetOutPath "$PLUGINSDIR"
+        ; 不能用 UAC_RunElevated：electron-builder 把它的内层实例一律当作 machine-wide
+        ; （multiUserUi.nsh 在安装模式页预处理里强制 setInstallModePerAllUsers），仅当前用户的
+        ; 更新会被装到 Program Files 并注册到 HKLM（2026-11-28 实测）。改为以管理员身份重新启动
+        ; 安装器自身，用命令行带上本次的安装模式与目录；新进程不是内层实例且 UAC_IsAdmin 为真，
+        ; 不会再进这里。外层随即退出：单实例互斥要求外层先释放互斥量，新进程才能通过 .onInit。
+        ${GetParameters} $R0
+        ${if} $installMode == "all"
+          StrCpy $R0 "$R0 /allusers"
+        ${else}
+          StrCpy $R0 "$R0 /currentuser"
+        ${endIf}
+        ; NSIS 约定：/D= 必须是最后一个参数，路径含空格也不加引号。
+        StrCpy $R0 "$R0 /D=$INSTDIR"
+        ExecShell "runas" "$EXEPATH" "$R0"
+        ; ExecShell 不报告 UAC 被拒绝的结果，这里只能如实记为「已请求」。
+        !insertmacro ZCodeReportInstallerStage "elevation-requested mode=$installMode"
+        Quit
+      zcodeInstallDirWriteProbeDone:
+        Pop $R2
+        Pop $R1
+        Pop $R0
+    ${EndIf}
+  !macroend
+
   !macro customInstallSectionStarted
     !insertmacro ZCodeReportInstallerStage "install-started"
+    !insertmacro ZCodeElevateWhenInstallDirNotWritable
   !macroend
 
   !macro customInstallCleanupStarted

@@ -1463,11 +1463,21 @@ let customQuitAndInstallHandler:
 let readyUpdateZipUrl: string | null = null;
 let macVerifyInFlight = false;
 
-/** 从下载结果里取 mac 更新 zip 的 manifest URL（验签文件 `.sig` 由它推导）。 */
-function resolveDownloadedZipUrl(info: UpdateDownloadedInfoLike): string | null {
+/**
+ * 从下载结果里取更新包的清单 URL（验签文件 `.sig` 由它推导）。
+ *
+ * 修复原因（2026-11-28）：此前只认 `.zip`（为 darwin 写的），而 win32 的更新包是 NSIS
+ * 安装器 `.exe`。返回 null 后 `publishDownloadedUpdate` 的整段 Ed25519 验签被静默跳过
+ * （中枢殿日志 `.sig` 请求数为 0），Windows 更新包只剩清单 sha512 兜底。
+ */
+function resolveDownloadedPackageUrl(
+  info: UpdateDownloadedInfoLike,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  const packageExtension = platform === "win32" ? ".exe" : ".zip";
   for (const file of info.files ?? []) {
     const url = file?.url;
-    if (typeof url === "string" && url.toLowerCase().endsWith(".zip")) {
+    if (typeof url === "string" && url.toLowerCase().endsWith(packageExtension)) {
       return url;
     }
   }
@@ -1476,7 +1486,7 @@ function resolveDownloadedZipUrl(info: UpdateDownloadedInfoLike): string | null 
 
 function publishDownloadedUpdate(info: UpdateDownloadedInfoLike): void {
   const downloadedZipPath = getDownloadedUpdateFilePath();
-  const downloadedZipUrl = resolveDownloadedZipUrl(info);
+  const downloadedZipUrl = resolveDownloadedPackageUrl(info);
   if (ZCODE_PRODUCT_FLAVOR === "fenjue" && downloadedZipPath && downloadedZipUrl) {
     // fenjue 打包态（win32 + darwin）下载完成后统一先 Ed25519 验签，通过才进入
     // ready。Windows 跳过了 Authenticode（构建未签名必然自拒），manifest sha512 只

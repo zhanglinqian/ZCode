@@ -57,6 +57,21 @@ Main 进程不能在调用 `quitAndInstall()` 前按整个安装目录杀进程�
 - 更新前扫描到的随包 runtime 残留进程必须记录 PID、可执行路径和命令行，并尽力执行进程
   树回收。扫描失败、`taskkill` 非零或复扫仍有残留时记录告警但继续升级，辅助清理不得成为
   用户升级的新阻碍。
+- 更新流程（`--updated`）的安装段起始必须先确认安装目录可写，再执行进程清理和旧卸载器
+  （2026-11-28 补）。electron-builder 只在「HKLM 有 per-machine 注册且静默」或「用户在界面选安装
+  模式」时提权；per-user 注册却装在需要管理员才能写的目录时，`--updated` 更新不会被提权，未提权
+  进程会在旧版本清理之后、解压之前中止，留下「注册表项已删、新文件未写入」的半完成状态。
+  未提权、非管理员且 `$INSTDIR`（不存在时取其父目录）不可写时，**以管理员身份重新启动安装器自身**
+  （`ExecShell "runas"`，命令行带上原参数、`/currentuser` 或 `/allusers`、`/D=$INSTDIR`），
+  外层随即退出——单实例互斥要求外层先释放互斥量，新进程才能通过 .onInit。
+- **不能用 `UAC_RunElevated` 做这件事**：electron-builder 把它的内层实例一律当作 machine-wide
+  （`multiUserUi.nsh` 在安装模式页预处理里对内层实例强制 `setInstallModePerAllUsers`），
+  仅当前用户的更新会被装到 `Program Files` 并注册到 HKLM（2026-11-28 实测：清掉 HKCU 里 D 盘的
+  旧版本，却把新版本解压到 `C:\Program Files` 并注册 HKLM）。以管理员身份重启自身得到的
+  是普通管理员进程，不是内层实例，`UAC_IsAdmin` 为真且安装模式由命令行显式指定，
+  目录与注册表根都与原安装一致。
+- 该检查只作用于更新流程：它跳过目录页，外层已解析出最终的 `$INSTDIR` 与安装模式，可直接传给
+  新进程。手动安装的提权仍由 electron-builder 在安装模式页完成、由内层重新显示目录页，行为不变。
 - 用户点击“重启以更新”后，renderer 不得用固定 5 秒 ACK 计时器释放按钮锁。退出准备和
   Windows 安装器交接可能超过该时间；成功路径保持禁用直到应用退出。main 在 ready 状态失效
   或退出准备失败、尚未调用安装器时必须 reject renderer IPC；renderer 收到 reject，或观察到

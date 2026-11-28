@@ -36,6 +36,11 @@ Var launchLink
 Var newStartMenuLink
 Var newDesktopLink
 Var keepShortcuts
+; 正式安装器由 multiUser.nsh 声明；提权重启逻辑按它决定向新进程传 /allusers 还是 /currentuser。
+; 只在安装器模式声明：卸载器不编安装段，声明了会触发 NSIS 6001（变量未引用）。
+!ifndef BUILD_UNINSTALLER
+Var installMode
+!endif
 
 !include "${ZCODE_INSTALLER_NSH}"
 ; 与正式构建保持顺序：common.nsh 的常量在自定义 include 之后才可用。

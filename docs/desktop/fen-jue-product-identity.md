@@ -94,6 +94,27 @@ manifest 走 HTTP 无 TLS，sha512 只保证传输完整；mac 自更新会执�
    + `current/<platform-arch>/latest.yml`（客户端固定轮询的稳定路径，永指向最新发布）。
 3. provider 追加的 `platform`/`channel`/`device_mid` 查询参数被静态服务忽略，无灰度语义。
 
+### Windows 更新安装的两个前置条件（2026-11-28 实测补充）
+
+1. **验签入口按平台取更新包地址。** `autoUpdater.ts` 的 `publishDownloadedUpdate` 从下载结果的
+   `files` 里取更新包 URL 来推导 `.sig`。darwin 的包是 `.zip`，win32 是 NSIS 安装器 `.exe`；
+   取地址时必须按平台匹配扩展名。此前只认 `.zip`，Windows 下载后整段 Ed25519 验签被静默跳过
+   （中枢殿日志 `.sig` 请求数为 0，客户端从下载完成到「已下载」仅隔数毫秒），加上 fenjue 跳过
+   Authenticode，Windows 更新包只剩清单 sha512 兜底。验签失败或 `.sig` 缺失时不得进入
+   「已下载」，与 darwin 同一路径处理。
+2. **安装目录不可写时安装器在安装段起始提权重入。** fenjue 安装包是 per-user（`perMachine` 未设）
+   且允许自选目录。装到需要管理员才能写的目录（如 `D:\Program Files\Fen Jue`）并注册在 HKCU 时，
+   `--updated` 更新跳过了安装模式页，而 electron-builder 只在「HKLM 有 per-machine 注册且静默」
+   或「用户在界面选安装模式」时提权，未提权进程会在旧版本清理之后、解压之前中止——旧卸载器
+   已执行，注册表项被删而新文件没写入。更新流程（`--updated`）的安装段必须在任何改动（进程清理、
+   旧卸载器）之前探测
+   `$INSTDIR`（不存在时探测其父目录）是否可写；未提权、非管理员且不可写时，**以管理员身份重新启动
+   安装器自身**（`ExecShell "runas"`，命令行带上原参数、`/currentuser` 或 `/allusers`、
+   `/D=$INSTDIR`），外层随即退出。不能用 electron-builder 的 `UAC_RunElevated`：它把内层实例一律
+   当作 machine-wide，仅当前用户的更新会被装到 `Program Files` 并注册到 HKLM。
+   用户拒绝提权时静默退出并记录 `elevation-aborted`。安装目录可写的 per-user 安装（默认
+   `%LOCALAPPDATA%\Programs`）不触发提权。
+
 ### 发布流程
 
 Windows 侧构建（与常规 fenjue 构建唯一差异是多一个环境变量）：
@@ -149,8 +170,17 @@ scp "/tmp/latest-mac-$VER.yml" aliyun-hz:/var/www/fenjue-releases/current/macos-
 
 1. 未注入 URL 的 fenjue 包：更新器关闭（入口点击无效果、状态恒 idle），与改造前一致。
 2. 注入 URL 的 win32 包：手动检查拉到 `current/.../latest.yml`，blockmap 差分下载生效
-   （下载量远小于全量包），"重启以更新"完成 NSIS 安装并升级成功。
+   （下载量远小于全量包），下载完成后先向中枢殿请求 `.sig` 并通过验签才进入「已下载」，
+   "重启以更新"完成 NSIS 安装并升级成功。
+   - 安装在需要管理员才能写的目录时：安装器日志出现 `elevation-required` 与
+     `role=elevated-inner`，用户允许 UAC 后内层完成 `extract` 到 `install-completed`，
+     旧注册表项在安装结束时仍存在。
 3. `scripts/test/build-time-config.test.mjs` 覆盖 URL 注入、空串关闭与 define 字面量。
+
+**2026-11-29 端到端实测（Windows 4.0.1 → 4.0.2，D 盘 per-user）**：下载完成后日志依次出现
+`downloaded update file sha512=…` → `update file signature verified (Ed25519)` → 进入「已下载」；
+安装后版本 4.0.2 落在原 D 盘目录、注册回 HKCU，C 盘无残留。注意：重装客户端后缓存无配套旧
+blockmap 时 electron-updater 回落整包下载，属预期；差分在缓存配套时生效（Mac 与 Windows 均已实测）。
 
 ## 验收
 
