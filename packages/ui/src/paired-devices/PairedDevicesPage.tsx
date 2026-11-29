@@ -40,6 +40,18 @@ export function PairedDevicesPage() {
   const [addedKeys, setAddedKeys] = useState<ReadonlySet<string>>(new Set());
   const [addingKey, setAddingKey] = useState<string | null>(null);
 
+  /** 已登记到左侧项目列表的项目：以本机的入口记录为准，刷新页面不会丢。 */
+  const refreshAddedProjects = useCallback(async () => {
+    if (!remoteProjectService) return;
+    const directory = await remoteProjectService.readDirectory();
+    const added = new Set<string>();
+    for (const entry of directory.entries) {
+      const device = devices?.find((item) => pairedDeviceHostId(item) === entry.hostId);
+      if (device && entry.projectId) added.add(`${device.deviceId}:${entry.projectId}`);
+    }
+    setAddedKeys(added);
+  }, [remoteProjectService, devices]);
+
   useEffect(() => {
     let active = true;
     void platform
@@ -64,8 +76,11 @@ export function PairedDevicesPage() {
       setReadErrorByDevice((current) => ({ ...current, [device.deviceId]: "" }));
       try {
         const tree = await projectService.readTree({ hostId });
+        // readTree({hostId}) 已经路由到那一台主机，返回的就是它的项目树。
+        // 不能按 hostId 过滤：对端的项目带的是它自己的主机 id（配对设备侧是 "local"），
+        // 过滤会把它们全部丢掉（2026-11-29 真机：设备页恒显示「没有已有项目」）。
         const rows = tree.projects
-          .filter((project) => project.hostId === hostId && !project.deleted)
+          .filter((project) => !project.deleted)
           .map((project) => ({
             id: project.id,
             name: project.name,
@@ -104,6 +119,7 @@ export function PairedDevicesPage() {
         await remoteProjectService.connectHost(pairedDeviceHostId(device));
         setConnectedIds((current) => new Set(current).add(device.deviceId));
         await loadProjects(device);
+        await refreshAddedProjects();
       } catch (error) {
         toast(
           intl.formatMessage(
@@ -116,7 +132,7 @@ export function PairedDevicesPage() {
         setBusyDeviceId(null);
       }
     },
-    [remoteProjectService, intl, loadProjects],
+    [remoteProjectService, intl, loadProjects, refreshAddedProjects],
   );
 
   /** 与 RemoteProjectList.add 同一条登记路径：本机只存入口缓存，事实源在对端 Host。 */
@@ -184,6 +200,9 @@ export function PairedDevicesPage() {
           {devices.map((device) => {
             const rows = projectsByDevice[device.deviceId];
             const readError = readErrorByDevice[device.deviceId];
+            const addedForDevice = rows?.filter((project) =>
+              addedKeys.has(`${device.deviceId}:${project.id}`),
+            ).length ?? 0;
             const expanded = connectedIds.has(device.deviceId);
             return (
               <section
@@ -279,6 +298,14 @@ export function PairedDevicesPage() {
                         );
                       })
                     )}
+                    {addedForDevice > 0 ? (
+                      <p className="text-ui-sm text-foreground-subtle">
+                        {intl.formatMessage(
+                          { id: "pairedDevices.page.addedHint" },
+                          { count: addedForDevice },
+                        )}
+                      </p>
+                    ) : null}
                   </div>
                 ) : null}
               </section>

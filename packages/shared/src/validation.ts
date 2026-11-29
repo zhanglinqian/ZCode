@@ -793,7 +793,16 @@ export const windowHostAttachmentScopeSchema = z.discriminatedUnion("kind", [
     .strict(),
   // 配对设备 attachment：复用 local services，但 scope kind 不是 local，
   // 因此不获得 local-desktop 的凭据恢复权限（见 windowHostAttachmentRpcPolicy）。
-  z.object({ kind: z.literal("paired-device"), deviceId: nonEmptyStringSchema }).strict(),
+  // deviceId 是对端（控制端）设备 id；localDeviceId 是本机（目标端）设备 id——
+  // workspace identity 的 authority 由「被访问设备」决定（paired-device-<localDeviceId>），
+  // 控制端也按同一规则派生，两端必须一致；缺省时回落到 deviceId。
+  z
+    .object({
+      kind: z.literal("paired-device"),
+      deviceId: nonEmptyStringSchema,
+      localDeviceId: nonEmptyStringSchema.optional(),
+    })
+    .strict(),
 ]);
 export type WindowHostAttachmentScope = z.infer<typeof windowHostAttachmentScopeSchema>;
 

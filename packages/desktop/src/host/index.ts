@@ -2904,7 +2904,9 @@ function exposeServicesOnMessagePort(
     attachmentScope.kind === "paired-device"
       ? createPairedDeviceAttachmentServer({
           inner: server,
-          deviceId: attachmentScope.deviceId,
+          // authority 用本机（被访问设备）id：控制端按 paired-device-<目标端 id> 派生身份，
+          // 目标端必须用同一个 id 派生，两端的 workspace identity 才一致。
+          deviceId: attachmentScope.localDeviceId ?? attachmentScope.deviceId,
         })
       : server;
   exposeWindowHostAttachmentServices({
