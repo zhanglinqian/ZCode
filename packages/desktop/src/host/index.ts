@@ -2032,6 +2032,8 @@ async function createWindowRemoteConnectionHandle(params: {
   let lastNotifiedRecoveryAttempt = 0;
   let disposed = false;
   let sourceClosed = false;
+  // 配对设备自动重连的等待定时器；handle 释放时取消（见 dispose）。
+  let pairedReconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let projectSubscription: { dispose(): void } | undefined;
   const detachOwnSourceSettings = () => {
     const sourceId = connection?.serverInfo.serverId;
@@ -2058,16 +2060,112 @@ async function createWindowRemoteConnectionHandle(params: {
     try {
       const pairedDevice = parsePairedDeviceServerTarget(params.target);
       if (pairedDevice) {
+        // 闭包里拿不到外层 if 块的类型收窄，先把目标存成收窄后的局部常量。
+        const pairedTarget = params.target;
         // 配对设备：桌面 Host ↔ 桌面 Host 的端到端会话。它复用 server 目标与 server 分支的
         // 服务集合 / registry / attachment 装配，但不走 Source Server 的部署、探测与升级链。
-        connection = await connectPairedDevice(params.target, {
-          signal: params.signal,
-          onClose: () => {
-            sourceClosed = true;
-            detachOwnSourceSettings();
-            notifyClose({ exitCode: null, signal: null, recoverable: true });
-          },
-        });
+        //
+        // 自动保活（docs/paired-devices §7.3）：Source Server 的断线恢复由 Manager 驱动，
+        // 配对设备没有 Manager，所以由这里自己重连。物理连接断开时向注册表报 recoverable: true
+        // （注册表据此把条目置于「恢复中」、不顶替），随后按退避重连；成功后做与
+        // managerReconnectSubscription 相同的换代替办，再通知 reconnectListeners。
+        // 修复依据：此前断开后不重连，条目永久卡在恢复中，下一次连接复用死条目直接报
+        // 「远程连接当前不可用」（对端重启后必现）。
+        const RECONNECT_BASE_MS = 1_000;
+        const RECONNECT_MAX_MS = 30_000;
+        let reconnectAttempts = 0;
+        let reconnectInFlight: Promise<void> | undefined;
+        // 当前这条物理连接是否可用。sourceClosed 只表示终态（显式释放/取消），不复用于重连。
+        let pairedConnected = false;
+
+        // 订阅对端的项目变化广播。它绑定在当前连接的 broadcastService 上，连接换代后必须
+        // 重新订阅，否则对端项目变化不再刷新侧栏（Source 的 broadcast 是 Manager 级的，无此问题）。
+        const subscribePairedProjectChanges = () => {
+          projectSubscription?.dispose();
+          projectSubscription = connection.services.broadcastService.onMessage((event) => {
+            if (!disposed && pairedConnected && event.channel === "state:projects")
+              notifyProjectChange();
+          });
+        };
+        // notifyClose 会释放 topicResourceRelay；连接换代后必须按新连接重建，否则它还指着旧实例。
+        const recreateTopicResourceRelay = () => {
+          topicResourceRelay?.dispose();
+          topicResourceRelay = createWindowTopicResourceRelay({
+            getPeerAgentService: () => connection?.services.zcodeAgentService,
+            resolveServices: (scope) => windowRemoteConnectionRegistry.resolveScopedServices(scope),
+            getBots: () => activeServices?.getOptional(IBotsService),
+          });
+        };
+
+        // 接通一条物理配对连接并登记为本 handle 的当前连接。
+        const attachPairedConnection = async (): Promise<HostRemoteConnection> => {
+          const connected = await connectPairedDevice(pairedTarget, {
+            signal: params.signal,
+            onClose: () => {
+              pairedConnected = false;
+              projectSubscription?.dispose();
+              projectSubscription = undefined;
+              // 被显式释放/取消：按终态上报，让注册表收尾，不重连。
+              if (disposed || params.signal.aborted) {
+                sourceClosed = true;
+                detachOwnSourceSettings();
+                notifyClose({ exitCode: null, signal: null, recoverable: false });
+                return;
+              }
+              // 可恢复的断开：注册表据此把条目置于「恢复中」并等待 onDidReconnect。
+              notifyClose({ exitCode: null, signal: null, recoverable: true });
+              reconnectInFlight ??= runPairedReconnect().finally(() => {
+                reconnectInFlight = undefined;
+              });
+            },
+          });
+          if (disposed || params.signal.aborted) {
+            await connected.dispose();
+            throw new Error("远程连接已取消");
+          }
+          pairedConnected = true;
+          return connected;
+        };
+
+        // 退避重连循环：对端可能关机很久，没有次数上限；每次重试前检查是否已被释放。
+        const runPairedReconnect = async (): Promise<void> => {
+          while (!disposed && !params.signal.aborted) {
+            const delay = Math.min(RECONNECT_BASE_MS * 2 ** reconnectAttempts, RECONNECT_MAX_MS);
+            reconnectAttempts += 1;
+            await new Promise<void>((resolve) => {
+              pairedReconnectTimer = setTimeout(resolve, delay);
+              pairedReconnectTimer.unref?.();
+            });
+            pairedReconnectTimer = undefined;
+            if (disposed || params.signal.aborted) return;
+            try {
+              connection = await attachPairedConnection();
+            } catch {
+              continue;
+            }
+            reconnectAttempts = 0;
+            // 与 Source 的 managerReconnectSubscription 相同的换代替办：services 换到新连接、
+            // 遥测重挂、恢复计数清零，最后通知注册表把断开的 session 换到新连接上。
+            services = createServerRemoteWorkspaceServiceCollection({
+              clientConfigService,
+              connectionServices: connection.services,
+              virtualProjects: connection.serverInfo.capabilities.virtualProjects,
+              serverId: connection.serverInfo.serverId,
+              sourceServices: activeServices ?? undefined,
+              targetKind: params.target.kind,
+            });
+            recreateTopicResourceRelay();
+            subscribePairedProjectChanges();
+            refreshResourceTelemetry();
+            lastNotifiedRecoveryAttempt = 0;
+            for (const listener of reconnectListeners) listener();
+            return;
+          }
+        };
+
+        // 首次连接：直接 await，结果（成功或失败）原样交给调用方/注册表。
+        connection = await attachPairedConnection();
+        subscribePairedProjectChanges();
       } else connection = await connectServerRemote(admission.target, {
         signal: params.signal,
         fetchImpl: requireActiveHostApiNetworkTransport().fetch,
@@ -2325,6 +2423,7 @@ async function createWindowRemoteConnectionHandle(params: {
       managerConnectionInvalidatedSubscription?.dispose();
       managerReconnectSubscription?.dispose();
       projectSubscription?.dispose();
+      if (pairedReconnectTimer) clearTimeout(pairedReconnectTimer);
       resourceTelemetry?.dispose();
       await disposeHostRemoteConnection(connection);
     },

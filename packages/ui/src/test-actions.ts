@@ -3,7 +3,7 @@ import { shouldExposeE2EStoreBridge } from "@/lib/e2eStoreBridge.js";
 import type { IBotsService, IZCodeAgentService, IZCodeTaskService } from "@zcode/services";
 import type { TaskListE2EActions } from "@/lib/taskListE2EActions.js";
 import { useEffect } from "react";
-import type { Locale } from "@zcode/shared";
+import type { Locale, PairedDeviceRecord } from "@zcode/shared";
 
 // Vite 注入的 import.meta.env 类型声明
 declare global {
@@ -45,6 +45,34 @@ export interface TestActions extends TaskListE2EActions {
   listPlugins: IZCodeAgentService["listPlugins"];
   /** E2E 通过真实 zcodeAgentService 查询 Workspace/Session Plugin catalog */
   getPluginReferenceCatalog: IZCodeAgentService["getPluginReferenceCatalog"];
+  /**
+   * 配对设备运行时验证入口（docs/paired-devices §7.4）。只做「调用 + 原样返回」，
+   * 不替被测逻辑判定；E2E 与可重复运行时场景据此断言。
+   */
+  /** 列出本机配对目录里的设备（未经展示层处理）。 */
+  listPairedDevicesForTest: () => Promise<PairedDeviceRecord[]>;
+  /** 为一台已配对设备确保连接（等价于 remote-projects.connectHost），返回错误文本或 null。 */
+  connectPairedDeviceHost: (deviceId: string) => Promise<{ ok: boolean; error: string | null }>;
+  /** 经 projectService.readTree({ hostId }) 读对端项目树，原样返回。hostId 由 deviceId 推导。 */
+  readPairedDeviceTree: (deviceId: string) => Promise<unknown>;
+  /** 读**本机**项目树，原样返回（用于与对端树比对项目 id 是否冲突）。 */
+  readLocalProjectTreeForTest: () => Promise<unknown>;
+  /** 在**本机**登记一个项目（目录必须存在），供隔离实例构造对端数据。 */
+  saveLocalProjectForTest: (rootPath: string) => Promise<{ ok: boolean; error: string | null }>;
+  /**
+   * 在**本机**创建一个任务记录（provider/model 可选，不发消息），供隔离实例构造对端数据。
+   * 返回 taskId 与错误；是否产生可读会话取决于运行时，不在此判定。
+   */
+  createLocalTaskForTest: (input: {
+    workspacePath: string;
+    projectId?: string | null;
+  }) => Promise<{ ok: boolean; taskId: string | null; error: string | null }>;
+  /** 按对端任务的 identity 打开对话；返回打开后的活动任务 id 与是否成功。 */
+  openPairedDeviceTask: (input: {
+    workspacePath: string;
+    workspaceIdentity: string;
+    taskId: string;
+  }) => Promise<{ ok: boolean; error: string | null }>;
 }
 
 declare global {

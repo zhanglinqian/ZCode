@@ -2,6 +2,7 @@ import { join } from "node:path";
 import {
   TID_AUTOMATIONS_OPEN,
   TID_PAIRED_DEVICES_OPEN,
+  TID_PAIRED_DEVICE_SWITCHER_ITEM,
   TID_TASK_NEW_BUTTON,
 } from "@zcode/shared/test-ids";
 import { prepareV4ConversationE2E } from "#e2e/helpers/v4-conversation";
@@ -35,15 +36,18 @@ describe("桌面侧栏主导航", () => {
         await navigation.waitForDisplayed();
         const automation = navigation.$(`[data-testid="${TID_AUTOMATIONS_OPEN}"]`);
         const plugins = navigation.$('[data-testid="plugin-store-sidebar-open"]');
-        // 已配对设备入口必须在「插件市场」之后（docs/paired-devices §3.6）。
-        const paired = navigation.$(`[data-testid="${TID_PAIRED_DEVICES_OPEN}"]`);
+        // 设备切换器在「新建任务」上方（docs/paired-devices §3.6）。E2E 环境未配对任何设备：
+        // 只显示「本机」且不可展开（点击不出现设备项），自动化/插件市场照常显示。
+        const switcher = navigation.$(`[data-testid="${TID_PAIRED_DEVICES_OPEN}"]`);
+        const newTask = navigation.$(`[data-testid="${TID_TASK_NEW_BUTTON}"]`);
         await automation.waitForDisplayed();
         await plugins.waitForDisplayed();
-        await paired.waitForDisplayed();
-        const pluginsY = await plugins.getLocation("y");
-        expect(await paired.getLocation("y")).toBeGreaterThan(pluginsY);
-        expect(await navigation.$(`[data-testid="${TID_TASK_NEW_BUTTON}"]`).isDisplayed()).toBe(
-          true,
+        await switcher.waitForDisplayed();
+        const newTaskY = await newTask.getLocation("y");
+        expect(await switcher.getLocation("y")).toBeLessThan(newTaskY);
+        expect(await switcher.getAttribute("data-selected-device-id")).toBe("__local__");
+        expect((await switcher.getText()).trim()).toBe(
+          locale === "zh-CN" ? "本机" : "This device",
         );
         await automation.click();
         await browser.waitUntil(
@@ -54,13 +58,14 @@ describe("桌面侧栏主导航", () => {
           async () => (await plugins.getAttribute("aria-pressed")) === "true",
         );
         expect(await automation.getAttribute("aria-pressed")).toBe("false");
-        // 点开已配对设备页：入口激活、页面渲染（无设备时空态），返回键回聊天。
-        await paired.click();
-        await browser.waitUntil(
-          async () => (await paired.getAttribute("aria-pressed")) === "true",
+        // 未配对时切换器不可展开：点击后不出现任何设备项，本机视图下自动化/插件市场仍在。
+        await switcher.click();
+        await browser.pause(300);
+        expect(await $(`[data-testid="${TID_PAIRED_DEVICE_SWITCHER_ITEM}"]`).isExisting()).toBe(
+          false,
         );
-        expect(await plugins.getAttribute("aria-pressed")).toBe("false");
-        await $('[data-testid="paired-devices-page-root"]').waitForDisplayed();
+        expect(await automation.isDisplayed()).toBe(true);
+        expect(await plugins.isDisplayed()).toBe(true);
         await browser.saveScreenshot(
           join(process.env.ZCODE_E2E_ARTIFACT_DIR!, `sidebar-navigation-${theme}-${locale}.png`),
         );

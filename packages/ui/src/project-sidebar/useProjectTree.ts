@@ -7,7 +7,13 @@ import type {
   RemoteProjectDirectory,
 } from "@/project-sidebar/contract.js";
 import { readProjectSidebarTree } from "@/project-sidebar/project-tree-reader.js";
-import { stabilizeProjectTree, applyProjectTaskActivities } from "@/project-sidebar/view.js";
+import {
+  stabilizeProjectTree,
+  applyProjectTaskActivities,
+  selectDeviceView,
+} from "@/project-sidebar/view.js";
+import { usePairedDeviceSwitcherStore } from "@/store/pairedDeviceSwitcherStore.js";
+import { pairedDeviceHostId } from "@/paired-devices/index.js";
 import { useBaseWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
 import { useTabStore } from "@/store/TabStoreProvider.js";
 import { isWorkspaceTab } from "@/store/tabStore.js";
@@ -420,9 +426,22 @@ export function useProjectTree(isDesktop = false) {
     lastDisplay.current = stabilizeProjectTree(lastDisplay.current, next);
     return lastDisplay.current;
   }, [tree, activity.items, registry, revision]);
+  // 当前设备视图（docs/paired-devices §3.6）：读取层始终读全部设备，只在发布给侧栏时按所选设备
+  // 过滤。factTree 仍是全量树，供归档检测等内部逻辑使用；角标与侧栏共用过滤后的 displayedTree
+  // （用户决定：角标只算当前设备）。所选设备的 hostId 由 deviceId 推导，与 Host 侧同一规则。
+  const selectedDeviceId = usePairedDeviceSwitcherStore((state) => state.selectedDeviceId);
+  const deviceTree = useMemo(
+    () =>
+      selectDeviceView(
+        displayedTree,
+        selectedDeviceId ? pairedDeviceHostId({ deviceId: selectedDeviceId }) : null,
+      ),
+    [displayedTree, selectedDeviceId],
+  );
   return useMemo(
     () => ({
-      tree: displayedTree,
+      tree: deviceTree,
+      displayedTree: deviceTree,
       factTree: tree,
       directory,
       availability,
@@ -434,9 +453,10 @@ export function useProjectTree(isDesktop = false) {
       commitCreatedTask,
       error,
       loading,
+      selectedDeviceId,
     }),
     [
-      displayedTree,
+      deviceTree,
       tree,
       directory,
       availability,
@@ -448,6 +468,7 @@ export function useProjectTree(isDesktop = false) {
       commitCreatedTask,
       error,
       loading,
+      selectedDeviceId,
     ],
   );
 }

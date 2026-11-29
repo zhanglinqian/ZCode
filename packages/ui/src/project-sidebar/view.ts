@@ -16,6 +16,7 @@ import { attachTaskListRowActivity } from "@/v4/taskListRowActivity.js";
 import { compareTaskListItemsByTime, compareZCodeTaskListItems } from "@/lib/taskListOrdering.js";
 import { buildTaskEntityKey } from "@/lib/taskQueryCache.js";
 import { LEGACY_SINGLE_ROOT_PROJECT_PREFIX } from "@/project-sidebar/contract.js";
+import { isPairedDeviceServerTarget } from "@zcode/shared/paired-devices";
 import {
   areStabilizedValuesEquivalent,
   stabilizeTaskListItems,
@@ -283,6 +284,27 @@ export function mergeProjectTrees(
     local.projects.map((project) => [projectKey(project), { online: true } as ProjectAvailability]),
   );
   const retainedHosts = new Set(directory.hosts.map((host) => host.id));
+  // 配对设备（docs/paired-devices §3.6）：显示对端的**全部**项目，不经过 entries 门槛。
+  // 对端树上项目的 hostId 是对端自己的 "local"，这里统一赋控制端的 hostId（项目与任务必须
+  // 一致，下游 selectProjectRows / projectHasUnread / 归档检测全靠 hostId 匹配）。
+  // 修复依据：此前按 entries 登记过滤且按 hostId 过滤任务，配对设备的任务全部被丢弃。
+  const pairedHostIds = new Set(
+    directory.hosts
+      .filter((host) => isPairedDeviceServerTarget(host.target ?? undefined))
+      .map((host) => host.id),
+  );
+  const rebaseHostId = <T extends { hostId: string }>(item: T, hostId: string): T =>
+    item.hostId === hostId ? item : { ...item, hostId };
+  for (const hostId of pairedHostIds) {
+    const tree = remote.get(hostId);
+    if (!tree) continue;
+    for (const project of tree.projects) {
+      const rebased = rebaseHostId(project, hostId);
+      const key = projectKey(rebased);
+      if (!availability.has(key)) projects.push(rebased);
+      availability.set(key, { online: true });
+    }
+  }
   for (const entry of directory.entries) {
     if (!retainedHosts.has(entry.hostId)) continue;
     const tree = remote.get(entry.hostId);
@@ -313,14 +335,20 @@ export function mergeProjectTrees(
   }
   for (const [hostId, tree] of remote) {
     if (!retainedHosts.has(hostId)) continue;
-    deletedTasks.push(...(tree.deletedTasks ?? []).filter((task) => task.hostId === hostId));
+    const paired = pairedHostIds.has(hostId);
+    deletedTasks.push(
+      ...(tree.deletedTasks ?? [])
+        .map((task) => (paired ? rebaseHostId(task, hostId) : task))
+        .filter((task) => task.hostId === hostId),
+    );
     for (const task of tree.tasks) {
-      if (task.hostId !== hostId) continue;
+      const rebased = paired ? rebaseHostId(task, hostId) : task;
+      if (rebased.hostId !== hostId) continue;
       if (
-        task.projectId == null ||
-        availability.get(projectKey({ hostId, id: task.projectId }))?.online
+        rebased.projectId == null ||
+        availability.get(projectKey({ hostId, id: rebased.projectId }))?.online
       )
-        tasks.push(task);
+        tasks.push(rebased);
     }
   }
   // retainedHosts 之外成员实例的树已在读取层剔除，这里再按入口名单收敛一次；
@@ -341,6 +369,28 @@ export function selectSortedProjects(tree: ProjectTree): VirtualProject[] {
   return tree.projects
     .filter((project) => !project.deleted)
     .sort((a, b) => a.position - b.position);
+}
+
+/**
+ * 当前设备视图（docs/paired-devices §3.6）：只保留所选设备的项目与任务。
+ * 输入是合并后的**全量**树；角标与侧栏共用这棵过滤后的树（用户决定：角标只算当前设备）。
+ *
+ * @param selectedHostId `null` = 本机（hostId === "local"）；否则是所选设备的 hostId。
+ * 该设备不在线时返回空树——由调用方显示「正在连接」而不是空白。
+ */
+export function selectDeviceView(
+  tree: ProjectTree,
+  selectedHostId: string | null,
+): ProjectTree {
+  const hostId = selectedHostId ?? "local";
+  const projects = tree.projects.filter((project) => project.hostId === hostId);
+  const tasks = tree.tasks.filter((task) => task.hostId === hostId);
+  const deletedTasks = tree.deletedTasks?.filter((task) => task.hostId === hostId);
+  return {
+    projects,
+    tasks,
+    ...(deletedTasks?.length ? { deletedTasks } : {}),
+  };
 }
 
 export function projectSourceServerId(project: VirtualProject): string | undefined {

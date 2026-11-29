@@ -54,6 +54,8 @@ import { RemoteProjectPicker } from "@/project-sidebar/RemoteProjectPicker.js";
 import { ProjectSections } from "@/project-sidebar/ProjectSections.js";
 import { ProjectSidebarListHeader } from "@/project-sidebar/ProjectSidebarListHeader.js";
 import { ProjectSidebarNavigation } from "@/project-sidebar/ProjectSidebarNavigation.js";
+import { useSelectedDeviceHostId } from "@/paired-devices/index.js";
+import { usePairedDeviceSwitcherStore } from "@/store/pairedDeviceSwitcherStore.js";
 import { HomeOnlyWorkspaceRows } from "@/project-sidebar/HomeOnlyWorkspaceRows.js";
 import { WorkspaceSidebarFooter } from "@/WorkspaceSidebarFooter.js";
 import { SidebarBottomActivity } from "@/sidebar-activity/SidebarBottomActivity.js";
@@ -150,7 +152,28 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
     ],
   );
   const msg = (id: string) => intl.formatMessage({ id: `project.${id}` });
+  // 设备切换器（docs/paired-devices §3.6）：选中对端设备时，侧栏里发起的「新建任务」默认落在
+  // 对端（调用方未显式指定 hostId 时）。useRootWorkspaceActions 已支持按 hostId 路由创建任务。
+  const selectedDeviceHostId = useSelectedDeviceHostId();
+  // 选中对端时的连接状态提示：在线不提示；连接中 / 离线各一句，文案带设备名。
+  const selectedDeviceId = usePairedDeviceSwitcherStore((state) => state.selectedDeviceId);
+  const pairedDevices = usePairedDeviceSwitcherStore((state) => state.devices);
+  const pairedDeviceStatus = usePairedDeviceSwitcherStore((state) => state.connectionStatus);
+  const selectedDeviceNotice = useMemo(() => {
+    if (!selectedDeviceId) return null;
+    const status = pairedDeviceStatus[selectedDeviceId] ?? "offline";
+    if (status === "online") return null;
+    const name = pairedDevices.find((item) => item.deviceId === selectedDeviceId)?.displayName ?? selectedDeviceId;
+    return {
+      status,
+      text: intl.formatMessage(
+        { id: status === "connecting" ? "pairedDevices.switcher.connecting" : "pairedDevices.switcher.offline" },
+        { name },
+      ),
+    };
+  }, [pairedDeviceStatus, selectedDeviceId, pairedDevices, intl]);
   const start = async (projectId?: string, hostId?: string, taskGroupId?: string | null) => {
+    const targetHostId = hostId ?? selectedDeviceHostId;
     const activeTaskId = useZCodeSessionStore
       .getState()
       .getWorkspaceState(props.workspacePath, props.workspaceIdentity).activeTaskId;
@@ -172,7 +195,7 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
     props.onCreateTask({
       projectId: projectId ?? null,
       taskGroupId: taskGroupId === undefined ? inheritedGroup : taskGroupId,
-      ...(hostId ? { hostId } : {}),
+      ...(targetHostId ? { hostId: targetHostId } : {}),
     });
   };
   const projects = preferences.sort(selectSortedProjects(tree));
@@ -251,7 +274,7 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
               className="absolute inset-0 flex min-h-0 flex-col"
             >
               {/* 原因：顶层新建显式传 null 会抹掉当前项目；省略归属，让 Root 与快捷键共用继承路径。 */}
-              <ProjectSidebarNavigation props={props} onCreate={props.onCreateTask} />
+              <ProjectSidebarNavigation props={props} onCreate={() => start()} />
               <div
                 data-testid="sidebar-task-list-region"
                 className="flex min-h-0 flex-1 flex-col border-t border-border/50 pt-3 [anchor-name:--sidebar-task-list-divider]"
@@ -335,6 +358,17 @@ export const ProjectSidebar = memo(function ProjectSidebar(props: ProjectSidebar
                           refresh={refresh}
                         />
                       )}
+                      {/* 所选对端设备未在线时给出状态，而不是让列表空着（docs/paired-devices §3.6）。 */}
+                      {selectedDeviceNotice && !homeOnlySwitcher ? (
+                        <p
+                          role="status"
+                          data-testid="paired-device-connection-notice"
+                          data-connection-status={selectedDeviceNotice.status}
+                          className="px-4 text-ui-sm text-foreground-subtle"
+                        >
+                          {selectedDeviceNotice.text}
+                        </p>
+                      ) : null}
                       {loading && !homeOnlySwitcher ? (
                         <p className="px-4 text-ui-sm text-foreground-subtle">
                           {intl.formatMessage({ id: "common.loading" })}

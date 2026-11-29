@@ -1,6 +1,6 @@
 /* oxlint-disable eslint(max-lines) -- 配对设备弹窗：本机配对码、添加设备、设备列表与入站配对裁决共享同一平台状态。 */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Copy, MonitorSmartphone, UserPlus } from "lucide-react";
+import { Copy, UserPlus } from "lucide-react";
 import {
   PAIRED_DEVICE_RELAY_HOST,
   buildPairedDeviceServerTarget,
@@ -31,11 +31,14 @@ import {
 } from "@/components/ui/dialog.js";
 import { Input } from "@/components/ui/input.js";
 import { toast } from "@/components/ui/toast.js";
-import { ControlHintTooltip } from "@/ControlHintTooltip.js";
 import { useOptionalPlatform } from "@/hooks/usePlatform.js";
 import { useServices } from "@/hooks/useServices.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { logger } from "@/logger.js";
+import {
+  PAIRED_DEVICE_STATUS_DOT_CLASS,
+  usePairedDeviceSwitcherStore,
+} from "@/store/pairedDeviceSwitcherStore.js";
 
 /** 已配对设备在远程项目目录里的主机 id：与地址无关，设备换 IP 不换身份。 */
 export function pairedDeviceHostId(device: Pick<PairedDeviceRecord, "deviceId">): string {
@@ -84,10 +87,12 @@ export function PairedDevicesDialog({
   >([]);
   const [pairingDeviceId, setPairingDeviceId] = useState<string | null>(null);
   const [savingRelayUrl, setSavingRelayUrl] = useState(false);
-  const [busyDeviceId, setBusyDeviceId] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ deviceId: string; value: string } | null>(null);
   const useOptionalPlatformRef = useRef(platform);
   useOptionalPlatformRef.current = platform;
+  // 连接状态由切换器同步进 store（单一写入方），弹窗只读；目录重读后 bump 让切换器跟着刷新。
+  const connectionStatus = usePairedDeviceSwitcherStore((state) => state.connectionStatus);
+  const bumpDirectoryVersion = usePairedDeviceSwitcherStore((state) => state.bumpDirectoryVersion);
 
   const reload = useCallback(async () => {
     if (!platform?.listPairedDevices || !platform.getPairedDeviceSelf) return;
@@ -97,9 +102,11 @@ export function PairedDevicesDialog({
     ]);
     setDevices(list);
     setSelf(selfInfo);
+    // 弹窗是配对目录的唯一写入入口：每次重读后 bump，切换器据此重读并补登记/更新连接状态。
+    bumpDirectoryVersion();
     setDiscovered(await (platform.listDiscoveredPairedDevices?.() ?? []));
     setRelayUrlInput(selfInfo.relayUrl ?? "");
-  }, [platform]);
+  }, [platform, bumpDirectoryVersion]);
 
   useEffect(() => {
     if (!open) return;
@@ -228,42 +235,6 @@ export function PairedDevicesDialog({
       setAdding(false);
     }
   }, [codeInput, platform, intl, reload]);
-
-  /** 连接 = 走与 SSH/Server 设备完全相同的远程连接链路；成功后设备出现在项目侧栏。 */
-  const handleConnect = useCallback(
-    async (device: PairedDeviceRecord) => {
-      const remoteProjectService = services.remoteProjectService;
-      if (!remoteProjectService) {
-        toast(intl.formatMessage({ id: "pairedDevices.selfUnavailable" }), { variant: "warning" });
-        return;
-      }
-      const target = pairedDeviceTarget(device);
-      if (!target) {
-        toast(intl.formatMessage({ id: "pairedDevices.noEndpoint" }), { variant: "warning" });
-        return;
-      }
-      setBusyDeviceId(device.deviceId);
-      try {
-        await remoteProjectService.saveHost({ id: pairedDeviceHostId(device), target });
-        await remoteProjectService.connectHost(pairedDeviceHostId(device));
-        toast(
-          intl.formatMessage({ id: "pairedDevices.connect.success" }, { name: device.displayName }),
-          { variant: "success" },
-        );
-      } catch (error) {
-        toast(
-          intl.formatMessage(
-            { id: "pairedDevices.connect.failed" },
-            { error: error instanceof Error ? error.message : String(error) },
-          ),
-          { variant: "warning" },
-        );
-      } finally {
-        setBusyDeviceId(null);
-      }
-    },
-    [services.remoteProjectService, intl],
-  );
 
   const handleRename = useCallback(async () => {
     if (!renaming) return;
@@ -494,15 +465,20 @@ export function PairedDevicesDialog({
                           : intl.formatMessage({ id: "pairedDevices.viaRelay" })}
                       </p>
                     </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={busyDeviceId === device.deviceId}
-                      onClick={() => void handleConnect(device)}
+                    {/* 已配对即自动保活（docs/paired-devices §7.3），不再需要手动连接；这里只显示状态。 */}
+                    <span
+                      className="flex shrink-0 items-center gap-1.5 text-ui-xs text-muted-foreground"
+                      data-testid="paired-device-dialog-status"
+                      data-connection-status={connectionStatus[device.deviceId] ?? "offline"}
                     >
-                      {intl.formatMessage({ id: "pairedDevices.connect" })}
-                    </Button>
+                      <span
+                        aria-hidden="true"
+                        className={`size-2 rounded-full ${PAIRED_DEVICE_STATUS_DOT_CLASS[connectionStatus[device.deviceId] ?? "offline"]}`}
+                      />
+                      {intl.formatMessage({
+                        id: `pairedDevices.status.${connectionStatus[device.deviceId] ?? "offline"}`,
+                      })}
+                    </span>
                     <Button
                       type="button"
                       size="sm"
@@ -601,12 +577,16 @@ function IncomingPairingRequest({
   );
 }
 
-/** 侧栏入口：只在桌面端且平台提供配对设备能力时渲染。 */
+/**
+ * 配对设备的全局职责（多设备统一管理）：入站配对请求的确认弹窗、配对管理弹窗。
+ * 4.0.7 起不再渲染左下角的图标按钮——入口统一为侧栏顶部的设备切换器
+ * （PairedDeviceSwitcher），管理弹窗由切换器下拉里的「管理设备」经 store 打开。
+ */
 export function PairedDevicesTrigger() {
-  const { intl } = useZCodeIntl();
   const platform = useOptionalPlatform();
-  const [open, setOpen] = useState(false);
   const [incoming, setIncoming] = useState<PairingRequest | null>(null);
+  const manageOpen = usePairedDeviceSwitcherStore((state) => state.manageDialogOpen);
+  const setManageOpen = usePairedDeviceSwitcherStore((state) => state.setManageDialogOpen);
 
   useEffect(() => {
     if (!platform?.onPairedDevicePairingRequested) return;
@@ -614,22 +594,9 @@ export function PairedDevicesTrigger() {
   }, [platform]);
 
   if (!platform?.listPairedDevices) return null;
-  const title = intl.formatMessage({ id: "pairedDevices.trigger" });
   return (
     <>
-      <ControlHintTooltip title={title}>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-lg"
-          aria-label={title}
-          data-testid="paired-devices-trigger"
-          onClick={() => setOpen(true)}
-        >
-          <MonitorSmartphone className="size-4" />
-        </Button>
-      </ControlHintTooltip>
-      <PairedDevicesDialog open={open} onOpenChange={setOpen} />
+      <PairedDevicesDialog open={manageOpen} onOpenChange={setManageOpen} />
       {incoming ? (
         <IncomingPairingRequest request={incoming} onDone={() => setIncoming(null)} />
       ) : null}

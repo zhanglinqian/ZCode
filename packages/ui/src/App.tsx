@@ -1,7 +1,7 @@
 import { GitStatusRepositoryContext } from "@/hooks/useGitRepository.js";
 import { PluginUiWorkspaceProvider } from "@/plugin-ui/index.js";
 /* eslint-disable max-lines -- App 当前集中编排 workspace 级状态、导航、Git 派生数据和 shell wiring；已将新增 side pane memory 桥接抽出，剩余拆分需要按 shell 边界单独重构。 */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { resolveWorkspaceKey, type GitChangeSourceId, type WorkspacePurpose } from "@zcode/shared";
 import { useZCodeStore } from "@/store/StoreProvider.js";
@@ -55,6 +55,7 @@ import {
   type SettingsSectionId,
 } from "@/lib/settingsNavigation.js";
 import { runWorkspaceVisibleCommand } from "@/lib/workspaceVisibleCommand.js";
+import { pairedDeviceHostId, pairedDeviceTarget } from "@/paired-devices/index.js";
 import { ZCODE_PRODUCT_DOCS_URL } from "@/lib/productDocs.js";
 import appLogoUrl from "@/assets/provider-icons/logo-zai.svg";
 import { resolveTheme } from "@/useTheme.js";
@@ -887,9 +888,97 @@ export function App({
       listPlugins: (params) => services.zcodeAgentService.listPlugins(params),
       getPluginReferenceCatalog: (params) =>
         services.zcodeAgentService.getPluginReferenceCatalog(params),
+      // 配对设备运行时验证入口（docs/paired-devices §7.4）：只调用并原样返回结果，
+      // 不做判定，让 E2E / 可重复运行时场景自己断言。
+      listPairedDevicesForTest: async () => (await platform?.listPairedDevices?.()) ?? [],
+      connectPairedDeviceHost: async (deviceId) => {
+        // 与设备切换器「为该设备确保连接」同一条路径：saveHost + connectHost。
+        const remoteProjectService = (services.windowProjectDirectory ?? services)
+          .remoteProjectService;
+        if (!remoteProjectService) return { ok: false, error: "remote-project.service-unavailable" };
+        try {
+          const device = ((await platform?.listPairedDevices?.()) ?? []).find(
+            (item) => item.deviceId === deviceId,
+          );
+          if (!device) return { ok: false, error: "paired-device.notPaired" };
+          const target = pairedDeviceTarget(device);
+          if (!target) return { ok: false, error: "paired-device.noEndpoint" };
+          await remoteProjectService.saveHost({ id: pairedDeviceHostId(device), target });
+          await remoteProjectService.connectHost(pairedDeviceHostId(device));
+          return { ok: true, error: null };
+        } catch (error) {
+          return { ok: false, error: error instanceof Error ? error.message : String(error) };
+        }
+      },
+      readPairedDeviceTree: async (deviceId) => {
+        // hostId 由设备 id 推导（与设备切换器同一规则），不让调用方自己拼。
+        const projectService = (services.windowProjectDirectory ?? services).projectService;
+        if (!projectService) throw new Error("project.service-unavailable");
+        return projectService.readTree({
+          hostId: pairedDeviceHostId({ deviceId }),
+          includeDeleted: true,
+          includeDeletedTasks: true,
+        });
+      },
+      readLocalProjectTreeForTest: async () => {
+        const projectService = (services.windowProjectDirectory ?? services).projectService;
+        if (!projectService) throw new Error("project.service-unavailable");
+        return projectService.readTree({ includeDeleted: true, includeDeletedTasks: true });
+      },
+      saveLocalProjectForTest: async (rootPath) => {
+        // 只在本机登记一个已存在的目录为项目，供隔离实例构造对端数据；不建任务、不调模型。
+        const projectService = services.projectService;
+        if (!projectService) return { ok: false, error: "project.service-unavailable" };
+        try {
+          await projectService.saveProject({
+            roots: [rootPath],
+            reuseExistingRoot: true,
+          });
+          return { ok: true, error: null };
+        } catch (error) {
+          return { ok: false, error: error instanceof Error ? error.message : String(error) };
+        }
+      },
+      createLocalTaskForTest: async (input) => {
+        // 只在本机建一条任务记录（不调模型、不发消息），供隔离实例构造对端数据。
+        try {
+          const created = await services.zcodeTaskService.createTask({
+            workspacePath: input.workspacePath,
+            projectId: input.projectId ?? null,
+            deferPersistenceUntilFirstPrompt: false,
+          });
+          const taskId = created.taskId?.trim() || null;
+          return taskId
+            ? { ok: true, taskId, error: null }
+            : { ok: false, taskId: null, error: "createTask returned no taskId" };
+        } catch (error) {
+          return { ok: false, taskId: null, error: error instanceof Error ? error.message : String(error) };
+        }
+      },
+      openPairedDeviceTask: async (input) => {
+        try {
+          const selectTask = selectTaskRef.current;
+          if (!selectTask) return { ok: false, error: "selectTask unavailable" };
+          await Promise.resolve(
+            selectTask(input.workspacePath, input.taskId, input.workspaceIdentity),
+          );
+          // selectTask 不返回结果；以会话存储里的活动任务为准判断是否真的打开了。
+          const state = useZCodeSessionStore.getState().getWorkspaceState(
+            input.workspacePath,
+            input.workspaceIdentity,
+          );
+          return state.activeTaskId === input.taskId
+            ? { ok: true, error: null }
+            : { ok: false, error: `activeTaskId=${String(state.activeTaskId)}` };
+        } catch (error) {
+          return { ok: false, error: error instanceof Error ? error.message : String(error) };
+        }
+      },
     }),
     [
       locale,
+      services,
+      platform,
       services.botsService,
       services.zcodeTaskService,
       services.zcodeAgentService,
@@ -900,6 +989,7 @@ export function App({
     ],
   );
   useTestActions(testActions);
+  const selectTaskRef = useRef<typeof handleSelectTask | null>(null);
   const [workspaceMainView, setWorkspaceMainView] = useState<WorkspaceMainView>("chat");
   const [openAutomationId, setOpenAutomationId] = useState<string | null>(null);
   const [openAutomationTab, setOpenAutomationTab] = useState<NonNullable<
@@ -938,11 +1028,6 @@ export function App({
     preserveNextSettingsExit();
     setWorkspaceMainView("plugin-store");
   }, [preserveNextSettingsExit]);
-  // 已配对设备页：纯视图切换，不进任务导航历史（顶栏返回键与插件市场一样直接回聊天）。
-  const handleNavigateToPairedDevicesMain = useCallback(() => {
-    preserveNextSettingsExit();
-    setWorkspaceMainView("paired-devices");
-  }, [preserveNextSettingsExit]);
   const handleOpenAutomationConsumed = useCallback(() => {
     setOpenAutomationId(null);
     setOpenAutomationTab(null);
@@ -970,6 +1055,11 @@ export function App({
     onNavigateToAutomations: handleNavigateToAutomationsMain,
     onNavigateToPluginStore: handleNavigateToPluginStoreMain,
   });
+  // handleSelectTask 声明在 testActions 之后；验证入口经 ref 调用，避免「先用后声明」。
+  // useLayoutEffect 在首帧提交前同步写入，不存在首帧拿到空 ref 的窗口。
+  useLayoutEffect(() => {
+    selectTaskRef.current = handleSelectTask;
+  }, [handleSelectTask]);
   // 完成卡「已保存」芯片的落点（docs/dynamic-workflow/transcript-and-notifications.md「Saving the
   // run, and running it again」）：走「自动化」入口的同一条导航（进历史、切主视图），落在「工作流」
   // 标签，再由深链把中枢定位到那一页。项目档按 workspaceKey 找组，全局档只要名字。
@@ -1320,7 +1410,6 @@ export function App({
             onOpenAutomationConsumed={handleOpenAutomationConsumed}
             handleOpenAutomations={handleOpenAutomations}
             handleOpenPluginStore={handleOpenPluginStoreForScope}
-            handleOpenPairedDevices={handleNavigateToPairedDevicesMain}
             onConnectRemote={onConnectRemote}
             onSelectRemoteProject={onSelectRemoteProject}
             onCancelRemoteProject={onCancelRemoteProject}

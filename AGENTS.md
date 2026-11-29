@@ -83,6 +83,13 @@ App 业务单测已退役，不新增或恢复 App 业务单测 test/spec 或 `c
 - 远程链路贯穿传递 `workspaceIdentity` 与 `remoteSessionId`，不得仅按路径匹配。
 - 新接口保留本地路径 fallback；远程 identity 复用现有构造和解析工具，不在业务代码中手写格式。
 
+## Fen Jue 发布（增量更新）
+
+- 发布流程以 `docs/desktop/fen-jue-product-identity.md` 的「发布流程」为准：先传版本目录 `fenjue-releases/<ver>/<platform-arch>/`，**最后**才切 `current/<platform-arch>/` 的清单；历史版本目录与 blockmap 不得删除。
+- **Windows 包由 ROG-9 直接上传中枢殿**（`scp` 到 `aliyun-hz`），不要先取回 mac 再从 mac 上传。mac 只负责签 Windows 包：需要签名时把 `.exe` 取回、签完把 `.sig` 传到 ROG-9，随包一起从 ROG-9 上传。
+- mac 包由 mac 构建机直接上传中枢殿。
+- 上传前核对两端产物的 sha512 与清单一致；清单内的相对 url 必须改写为绝对 URL。
+
 ## 日志
 
 - UI 使用 `packages/ui/src/logger.ts`，不直接使用 `console.log` 或 `window.zcode?.log`。

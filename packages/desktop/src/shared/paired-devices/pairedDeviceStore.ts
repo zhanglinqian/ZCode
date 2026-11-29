@@ -16,6 +16,12 @@ const RECORDS_CREDENTIAL_KEY = "paired-devices:records:v1";
  */
 export interface PairedDeviceStore {
   list(): Promise<PairedDeviceRecord[]>;
+  /**
+   * 丢弃进程内缓存并从凭据文件重读，返回最新目录。
+   * 写入只发生在 Main 进程；Host 进程是只读方，长驻缓存会看不到之后新增/撤销的配对，
+   * 因此 Host 侧每次连接前、列目录前都要走这里（docs/paired-devices §7.3.2）。
+   */
+  reload(): Promise<PairedDeviceRecord[]>;
   /** 同一 deviceId 以新记录覆盖（重新配对即轮换公钥）。 */
   upsert(record: PairedDeviceRecord): Promise<void>;
   remove(deviceId: PairedDeviceId): Promise<void>;
@@ -75,6 +81,12 @@ export function createIsolatedPairedDeviceStore(): PairedDeviceStore {
 
   return {
     list: read,
+    // 写链在飞行中时等它落盘，避免 reload 读到旧值后又被在途写入的缓存覆盖。
+    reload: async () => {
+      await writeChain;
+      cache = undefined;
+      return read();
+    },
     upsert: (record) =>
       mutate((current) => [record, ...current.filter((item) => item.deviceId !== record.deviceId)]),
     remove: (deviceId) => mutate((current) => current.filter((item) => item.deviceId !== deviceId)),

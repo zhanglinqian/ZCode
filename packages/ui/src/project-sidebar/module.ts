@@ -8,6 +8,9 @@ export const projectSidebarModule = {
     "resource-manager",
     "services",
     "shared",
+    // 设备切换器：展示层按所选设备过滤项目树，需判定配对设备 host 并推导其 hostId
+    // （docs/paired-devices §3.6）。
+    "paired-devices",
     "ui",
     "conversation-workspace-target",
     "web-remote-control-ui",

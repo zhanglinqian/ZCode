@@ -37,18 +37,25 @@
 
 三种入口都要经过目标端用户批准。带配对码时码必须有效且未用过（无效直接拒绝，不打扰用户）；不带码（发现）时一定需要批准。配对码 5 分钟有效、只能用一次。
 
-## 3.6 设备切换页（侧栏「已配对设备」）
+## 3.6 设备切换器（侧栏顶部下拉）
 
-入口在项目侧栏顶部导航、「插件市场」之后（与「自动化」「插件市场」同一组按钮，手机远控下隐藏），对应主视图 `paired-devices`。左下角的配对图标按钮保留，入站配对请求的确认弹窗仍挂在它上面。
+4.0.7 起取代 4.0.5/4.0.6 的「设备页 + 添加到项目列表」交互。方案见 `documents/方案设计/多设备侧栏设备切换器方案.md`。
 
-页面是控制端的本地视图，不持有任何业务状态：
+入口在侧栏顶部导航的最上方（「新建任务」之前），是一个下拉框：`本机` + 各已配对设备（平台图标、名称、连接状态点）。选哪台设备，下方的「项目 / 任务列表」就只显示那台的内容。未配对任何设备时只显示「本机」且不可展开。下拉底部「管理设备…」打开配对管理弹窗（配对码、改名、移除）；左下角原来的配对图标按钮已移除，入站配对请求的确认弹窗仍常驻。
 
-1. 设备列表来自 `listPairedDevices`（本机配对目录）。
-2. 「连接」= 保存主机 + `connectHost`，与配对弹窗里的连接完全相同。
-3. 连接成功后用 `readTree({ hostId })` 列出对端的项目——与 SSH 远程主机的「添加远程项目」同一个调用，经配对连接落到对端 Host 的 project service。
-4. 点「添加到项目列表」= `addEntry({ hostId, project })`，与 SSH 远程项目同一条登记路径。之后该项目出现在左侧「项目」分组：展开是对端 Host 提供的任务，点任务进入对端会话。本机只缓存入口，任务与对话的事实源始终是对端。
+| 规则 | 实现 |
+| --- | --- |
+| 当前所选设备是控制端 UI 的**本地导航状态**，不持久化，每次启动回本机 | `store/pairedDeviceSwitcherStore.ts`（`selectedDeviceId: string \| null`） |
+| 读取层**始终读全部设备**；只在发布给侧栏时按所选设备过滤 | `project-sidebar/view.ts` 的 `selectDeviceView`；`useProjectTree` 的发布值是过滤后的树，`factTree` 仍是全量 |
+| 角标只算当前所选设备 | 角标与侧栏蓝点同源（`ProjectDirectoryProvider`），共用过滤后的树 |
+| 对端显示它的**全部**项目，不经过 `directory.entries` 门槛 | `mergeProjectTrees` 对配对设备 host 单独分支 |
+| 对端项目与任务统一赋控制端的 hostId | 同上；对端树上它们的 hostId 是对端自己的 `local`，而下游 `selectProjectRows` / `projectHasUnread` / 归档检测全靠 `project.hostId === task.hostId` 匹配，两者必须一致 |
+| 选中对端时隐藏「自动化」「插件市场」 | `ProjectSidebarNavigation`（它们是本机概念，产品决定） |
+| 选中对端时「新建任务」落在对端 | 侧栏 `start()` 在未显式指定 hostId 时带上所选设备的 hostId；`useRootWorkspaceActions` 已支持按 `hostId` 路由 |
+| 所选设备离线/连接中时列表区显示状态而不是空白 | `index.tsx` 的 `selectedDeviceNotice`，文案带设备名 |
+| 设备目录与连接状态的**单一写入方是切换器**，侧栏与弹窗只读 | store 的 `devices` / `connectionStatus` |
 
-不在本期范围：从设备页直接打开任务、设备在线状态、断开按钮。
+配对设备 host 的判定用 `isPairedDeviceServerTarget(host.target)`；hostId 由 `pairedDeviceHostId(device)` 推导（与 Host 侧同一规则）。
 
 ## 4. 连接时序
 
@@ -139,7 +146,68 @@
 - `revoke` 同时删除配对关系与两个方向的声明。
 - 中继未开启（本机未配置中继地址）时不声明，也没有中继可用，行为一致。
 
-**流类错误必须上抛**：中继拒绝开流时回的 `error` 以 `streamId` 作为 `requestId`。客户端收到后要立刻以 `paired-device.relay.<code>` 终止该流，握手方在握手完成前遇到流 `error` / `close` 要立即失败，不能等到握手超时。
+## 7.3 自动保活
+
+已配对设备**不需要手动连接**：控制端 Host 对配对目录里的每台设备维持一条连接，断线后自动重连。
+
+### 7.3.1 所有者与事件顺序
+
+```text
+控制端 Host（windowRemoteConnectionRegistry）            目标端
+  connectPairedDevice(target) ───────────────────────────▶ 握手
+  handle 就绪：connection / services / 订阅 state:projects
+  注册表：entry.state = online
+        │
+        │ 对端重启 / 断网 / 中继掉线
+        ▼
+  物理连接 onClose ──▶ 注册表 handleConnectionClosed(recoverable: true)
+        │              entry.state = disconnected, closePhase = recovering
+        │              （注册表等 onDidReconnect；不会复用其它条目顶替）
+        ▼
+  迷你管理器：退避重连 1s → 2s → … → 30s
+        │  失败：继续退避（不通知注册表，条目保持 recovering）
+        │ 成功：替换 connection → 重建 services → refreshResourceTelemetry
+        │       → 清 lastNotifiedRecoveryAttempt → 重新订阅 state:projects
+        ▼
+  通知 reconnectListeners ──▶ 注册表 handleConnectionReconnected
+                              entry.state = online，断开的 session 换到新连接
+```
+
+不变量：
+
+- **物理连接的唯一所有者是迷你管理器**；注册表只持有 handle（逻辑租约），不主动重连配对设备。
+- **`recoverable: true` 的前提是有人真的重连**。只有当该连接被显式释放（`dispose` / 取消 / 撤销配对 / Host 关闭）时，才向注册表报终态。
+- 重连期间条目保持 `recovering`：对端项目的读取会得到「离线」而不是「不存在」，UI 显示「正在连接」而不是空列表。
+- 退避上限 30 s；没有重试次数上限（对端可能关机很久），但每次重试前检查连接是否已被释放。
+
+- **断线重连**在 `host/index.ts` 配对分支的连接回调内（`runPairedReconnect`）：按退避重连 1 s → 2 s → … 上限 30 s，与 `relayClient` 的 `RECONNECT_BASE_MS / RECONNECT_MAX_MS` 一致。重连逻辑必须操作该回调闭包里的 `connection` / `services` / `reconnectListeners`，所以不另起文件。
+- **启动保活复用已有机制**：Host 本地服务就绪后的 `runStartupReconnectBatch` 会对 remote-projects 目录里所有 `kind === "server"` 的主机调 `connectHost`，配对设备就在其中。前提是配对设备进了目录——由切换器在重读配对目录时对**尚未登记或地址变了**的设备调 `saveHost`（幂等，按字段比较避免每次刷新都触发目录变更广播）。
+- **目录变化的通知**：没有跨进程的「配对目录变化」IPC。配对管理弹窗是唯一写入入口，它在配对/撤销/改名并重读后 bump store 的 `directoryVersion`，切换器据此重跑 `reload`（补登记 + 刷新连接状态）。
+- 重连成功后做与 Source Server 的 Manager 重连回调相同的 5 件事（`host/index.ts` 的 `managerReconnectSubscription`）：替换 `connection` → 重建 `services` 集合 → `refreshResourceTelemetry()` → 清 `lastNotifiedRecoveryAttempt` → 通知 `reconnectListeners`；并**重新订阅** `state:projects` 广播（它绑在当前连接的 `broadcastService` 上，不重订阅则对端项目变化不刷新侧栏）。
+- 恢复流程复用连接注册表现有的 `handleConnectionReconnected / replaceDisconnectedSessions`。为此配对连接断开时向注册表报 `recoverable: true`（注册表据此把条目置于「恢复中」等重连）——这与 Source 一致；**前提是必须有人真的去重连**，否则条目永久卡在恢复中（见 §9）。
+- `sync()`：Host 启动时、配对目录变化（新增配对 / 撤销）时调用；撤销时断开该设备。
+- 入站侧（目标端 acceptor）不变。
+
+### 7.3.2 配对目录的跨进程一致性
+
+配对目录存在系统凭据密文里，**写入只发生在 Main 进程**（配对、撤销、改名）；Host 进程只读（连接时查对端公钥、自动保活时列出要维持连接的设备）。目录在每个进程里带一份**进程内缓存**，因此：
+
+- Host 侧**不能信任长驻缓存**。每次连接前、每次为自动保活列目录时，必须经 `reload()` 丢弃缓存并从凭据文件重读（`loadMany` 只读一个 JSON 并解密一次，成本可接受）。
+- 修复依据：此前 Host 的缓存在进程内永不过期。Host 启动后新配对的设备，Host 查不到公钥 → 连接报 `paired-device.notPaired`；撤销同理。真机未暴露只因每次新配对后恰好重启过应用。
+- Main 进程是唯一写入方，自己的缓存始终是最新的，不需要 reload。
+
+## 7.4 验证入口（`__testActions`）
+
+配对设备的运行时验证与 E2E 需要**从渲染层直接调到对端服务**。`window.__testActions` 在构建期开关 `VITE_ZCODE_E2E_STORE_BRIDGE=1` 下注册（production 包默认不注册），在其中提供：
+
+| 动作 | 作用 |
+| --- | --- |
+| `connectPairedDeviceHost(deviceId)` | 等价于侧栏为该设备确保连接：`remote-projects.connectHost`，返回连接状态 |
+| `readPairedDeviceTree(hostId)` | 经 `projectService.readTree({ hostId })` 读对端项目树，原样返回（不做展示层过滤） |
+| `openPairedDeviceTask(hostId, taskId)` | 按对端任务的 identity 打开对话，返回首屏消息数 |
+
+这些入口只做「调用 + 原样返回」，不替被测逻辑做任何判定；E2E 与可重复运行时场景据此断言。**不要用 `window.zcode.connectRemote` 做重连验证**：它带 `requestId` 幂等与 `reusedConnection` 语义，会复用现有连接而掩盖「没有真正重连」的问题。
+
 
 ## 8. 验证状态（2026-11-29，4.0.4 真机 + 4.0.5 门禁）
 
@@ -178,3 +246,9 @@
 | Mac 直连 ROG-9 的入站端口（47310/回退端口）全部不通 | Windows 防火墙未放行；连接自动回退中继——中继路径不受影响，但直连优先的延迟多 1.5 秒 | 真机验收时按需放行；本版不做防火墙配置 |
 | 设备页恒显示「此设备上没有已有项目」（对端明明有项目） | 页面按 `project.hostId === 配对 hostId` 过滤；但 `readTree({hostId})` 已经路由到那一台主机，返回的是**对端自己的**项目树，项目的 hostId 是对端主机 id（配对设备侧是 "local"），过滤把它们全丢掉 | 不按 hostId 过滤：`readTree({hostId})` 的返回天然只属于那一台主机 |
 | 两端算出的 workspace identity 不一致 | 身份 authority 由「被访问设备」决定（`paired-device-<目标端 id>`），但目标端原先用**对端** id 派生，两端 authority 相反 | scope 增加 `localDeviceId`（本机 id），目标端按它派生 |
+| 对端重启后控制端连续报「远程连接当前不可用，remoteSessionId=host-connection」（1–4 ms 内失败） | 连接断开时向注册表报 `recoverable: true`，注册表把条目置于「恢复中」等 Source Server 的 Manager 重连；配对设备没有 Manager，条目永久卡在恢复中，之后每次连接都复用这个死条目，根本不发起网络连接（`windowRemoteConnectionRegistry.ts` 的 `resolveEntry` 复用条件包含「恢复中且保活」） | 配对分支自己重连（§7.3）。注意：`recoverable: true` 的**前提是有人真的去重连**；曾改成 `recoverable: false` 是错的，已撤回 |
+| 「添加到项目列表」成功后侧栏仍看不到对端的任务 | `mergeProjectTrees` 只收 `directory.entries` 里登记过的远端项目，且按 `task.hostId === hostId` 过滤任务；配对设备项目的 hostId 是对端自己的 `local`，任务全部被丢弃 | 配对设备走单独分支：绕过 entries 门槛、项目与任务统一赋控制端 hostId（§3.6） |
+| Host 启动后新配对的设备，Host 连接时报 `paired-device.notPaired` | 配对目录写入只发生在 Main 进程，Host 只读；Host 的目录缓存进程内永不过期，看不到之后新增/撤销的配对。真机未暴露只因每次新配对后恰好重启过应用 | store 增加 `reload()`，Host 连接前重读（§7.3.2） |
+| 隔离实例停在登录页，渲染层的验证入口（`__testActions`）拿不到 | 不是「没登录」：`__testActions` 只在构建期开关 `VITE_ZCODE_E2E_STORE_BRIDGE=1` 下注册，production 身份的包不注册；且 E2E 身份是 `ZCODE_ENV=test` | 隔离验证包必须用 `ZCODE_ENV=test VITE_ZCODE_E2E_STORE_BRIDGE=1` 构建，并在两个窗口各点一次「跳过登录」 |
+| 用 `window.zcode.connectRemote` 验证重连，结果 PASS 但无效 | 它带 `requestId` 幂等与 `reusedConnection` 语义，会复用现有连接，没真正重连 | 验证入口走 `remote-projects.connectHost`（§7.4） |
+| 验证脚本里任务相关的断言「全部通过」但其实什么都没验 | 对端树里 0 个任务时 `every()` 对空数组恒真 | 空数据记 FAIL 并注明「空验」，不记 PASS（`step0a.mjs`） |

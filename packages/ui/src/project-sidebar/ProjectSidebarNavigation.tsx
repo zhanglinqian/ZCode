@@ -1,12 +1,13 @@
-import { Blocks, CalendarClock, MonitorSmartphone } from "lucide-react";
+import { Blocks, CalendarClock } from "lucide-react";
 import { memo } from "react";
-import { TID_AUTOMATIONS_OPEN, TID_PAIRED_DEVICES_OPEN } from "@zcode/shared/test-ids";
+import { TID_AUTOMATIONS_OPEN } from "@zcode/shared/test-ids";
 import type { ProjectSidebarProps } from "@/project-sidebar/contract.js";
 import { Button } from "@/components/ui/button.js";
 import { NewTaskButtonGroup } from "@/NewTaskButtonGroup.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { WebRemoteControlDeviceHeader } from "@/web-remote-control/WebRemoteControlDeviceHeader.js";
 import { NavPrimarySlot } from "@/extension-slots/index.js";
+import { PairedDeviceSwitcher, useIsLocalDeviceSelected } from "@/paired-devices/index.js";
 
 /** 顶部导航只展示 Shell 的选中状态，路由仍由 Shell 唯一持有。 */
 // 展开偏好会更新侧栏父组件；导航按原 props 和稳定命令隔离，避免无关菜单跟随渲染。
@@ -21,8 +22,6 @@ export const ProjectSidebarNavigation = memo(function ProjectSidebarNavigation({
     | "automationsActive"
     | "onOpenPluginStore"
     | "pluginStoreActive"
-    | "onOpenPairedDevices"
-    | "pairedDevicesActive"
     | "webRemoteControlWorkspaceSwitcher"
     | "navPrimarySlot"
     | "workspacePath"
@@ -33,6 +32,9 @@ export const ProjectSidebarNavigation = memo(function ProjectSidebarNavigation({
 }) {
   const { intl } = useZCodeIntl();
   const deviceNavigation = props.webRemoteControlWorkspaceSwitcher?.deviceNavigation;
+  // 自动化 / 插件市场是本机概念：选中对端设备时先隐藏（docs/paired-devices §3.6，产品决定）。
+  const isLocalDevice = useIsLocalDeviceSelected();
+  const showLocalOnlyEntries = !props.isWebRemoteControl && isLocalDevice;
   return (
     <div
       data-testid="sidebar-primary-navigation"
@@ -40,9 +42,11 @@ export const ProjectSidebarNavigation = memo(function ProjectSidebarNavigation({
     >
       {/* Relay V2 远控：当前电脑是项目与任务的上一级，放在导航首行；手机端占用原顶部留白。 */}
       {deviceNavigation ? <WebRemoteControlDeviceHeader navigation={deviceNavigation} /> : null}
+      {/* 设备切换器在「新建任务」上方：它决定下方项目/任务列表显示哪台设备的内容。 */}
+      {!props.isWebRemoteControl ? <PairedDeviceSwitcher /> : null}
       <NewTaskButtonGroup onCreateTask={onCreate} />
       {/* 远控主视图会把自动化和插件市场重置为聊天；入口必须一同隐藏，避免点击无效。 */}
-      {!props.isWebRemoteControl && props.onOpenAutomations ? (
+      {showLocalOnlyEntries && props.onOpenAutomations ? (
         <Button
           variant="ghost"
           size="lg"
@@ -56,7 +60,7 @@ export const ProjectSidebarNavigation = memo(function ProjectSidebarNavigation({
           {intl.formatMessage({ id: "workspace.openScheduledSettings" })}
         </Button>
       ) : null}
-      {!props.isWebRemoteControl ? (
+      {showLocalOnlyEntries ? (
         <Button
           variant="ghost"
           size="lg"
@@ -67,19 +71,6 @@ export const ProjectSidebarNavigation = memo(function ProjectSidebarNavigation({
         >
           <Blocks className="size-4" />
           {intl.formatMessage({ id: "workspace.openPluginsSettings" })}
-        </Button>
-      ) : null}
-      {!props.isWebRemoteControl && props.onOpenPairedDevices ? (
-        <Button
-          variant="ghost"
-          size="lg"
-          className={`w-full justify-start gap-2 ${props.pairedDevicesActive ? "bg-selected text-foreground" : ""}`}
-          aria-pressed={props.pairedDevicesActive ?? false}
-          data-testid={TID_PAIRED_DEVICES_OPEN}
-          onClick={() => props.onOpenPairedDevices?.()}
-        >
-          <MonitorSmartphone className="size-4" />
-          {intl.formatMessage({ id: "pairedDevices.page.title" })}
         </Button>
       ) : null}
       {/* 扩展导航条目（nav.primary）：手机远控与「插件市场」一同隐藏；逻辑都在 extension-slots。 */}

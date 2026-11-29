@@ -286,6 +286,7 @@ modules:
       - resource-manager
       - services
       - shared
+      - paired-devices
       - ui
       - conversation-workspace-target
       - web-remote-control-ui
@@ -2745,7 +2746,8 @@ exceptions:
       - packages/desktop/src/shared/paired-devices/pairingClient.ts
       - packages/ui/src/paired-devices/index.ts
       - packages/ui/src/paired-devices/PairedDevicesDialog.tsx
-      - packages/ui/src/paired-devices/PairedDevicesPage.tsx
+      - packages/ui/src/paired-devices/PairedDeviceSwitcher.tsx
+      - packages/ui/src/store/pairedDeviceSwitcherStore.ts
       - packages/ui/src/project-sidebar/ProjectSidebarNavigation.tsx
       - packages/ui/src/app-shell/types.ts
       - packages/ui/src/lib/taskNavigationHistory.ts

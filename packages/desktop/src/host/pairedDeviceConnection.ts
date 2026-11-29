@@ -129,7 +129,9 @@ export async function connectPairedDevice(
   if (!paired) throw new Error("paired-device.target.invalid");
   options.signal?.throwIfAborted();
   const identity = await getOrCreateDeviceIdentity();
-  const peer = (await createPairedDeviceStore().list()).find(
+  // 目录写入只发生在 Main 进程；Host 是只读方，连接前必须重读而不是信长驻缓存
+  // （否则 Host 启动后新配对的设备会被判 notPaired，docs/paired-devices §7.3.2）。
+  const peer = (await createPairedDeviceStore().reload()).find(
     (record) => record.deviceId === paired.deviceId,
   );
   if (!peer) throw new Error("paired-device.notPaired");
