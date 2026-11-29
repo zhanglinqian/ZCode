@@ -3258,6 +3258,8 @@ const enUS: Record<string, string> = {
   "pairedDevices.page.addToSidebar": "Add to project list",
   "pairedDevices.page.addFailed": "Failed to add: {error}",
   "pairedDevices.page.addSuccess": "Added \"{name}\" to the project list",
+  "pairedDevices.page.addedHint":
+    "{count} project(s) added: expand them in the project list on the left to see that device's tasks and conversations.",
   "pairedDevices.manage": "Manage",
   "webRemoteControl.trigger": "Mobile remote control",
   "webRemoteControl.triggerStatus.idle": "Remote control is off",

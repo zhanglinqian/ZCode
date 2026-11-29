@@ -3027,6 +3027,8 @@ const zhCN: Record<string, string> = {
   "pairedDevices.page.addToSidebar": "添加到项目列表",
   "pairedDevices.page.addFailed": "添加失败：{error}",
   "pairedDevices.page.addSuccess": "已把「{name}」加入左侧项目列表",
+  "pairedDevices.page.addedHint":
+    "已添加 {count} 个项目：到左侧「项目」列表里展开它，就能看到这台设备上的任务与对话。",
   "pairedDevices.manage": "管理",
   "webRemoteControl.trigger": "移动端远程控制",
   "webRemoteControl.triggerStatus.idle": "远程控制未开启",

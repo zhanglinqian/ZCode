@@ -81,6 +81,10 @@
 - **出方向**（目标 → 控制端）：只改写复合 topic 串与 `workspaceId` / `workspaceKey` / `workspaceIdentity` 字段。canonical key 是裸路径，若整串替换会把文件路径、Git root、cwd 改写成 identity。
 - 登记：控制端经 `source-server-workspace.resolveWorkspace({workspacePath})` 触发，目标端同时登记发来的路径与 realpath（后者仅用于出方向）。
 - 分片 topic 帧复用 `mapTopicWireEvent` 的重组与重编码，不另写一套。
+- **authority 取「被访问设备」**：身份串是 `remote:server:paired-device-<被访问设备 id>:<path>`。
+  控制端按目标端 id 派生（`buildPairedDeviceServerTarget` 的 `serverId`），目标端必须用**自己的** id 派生，
+  否则两端算出的 authority 相反、同一 workspace 得到两个身份。scope 因此带两个设备 id：
+  `deviceId`（对端/控制端）与 `localDeviceId`（本机/目标端）。
 
 > 出方向字段清单是否覆盖真实 RPC 载荷尚未经端到端验证，见 §8。
 
@@ -172,3 +176,5 @@
 | 真机 Mac→ROG-9 握手超时（ROG-9 端零入站痕迹，中继侧 `NOT_PAIRED`） | 局域网码配对不经中继，中继配对表没有这对关系，`handleStreamOpen` 的 `isPaired` 拒绝；客户端把流类 `error` 只打到 stderr，握手方只能等 15 秒超时 | 新增 `pair-sync`（§7.2，两侧声明才登记）+ 流错误上抛为 `paired-device.relay.<code>`、握手前流关闭立即失败 |
 | 局域网码配对的两台设备走中继被拒（配对明明成功） | 同上一条的中继侧：中继只知道「经中继配对」的关系 | 同上 |
 | Mac 直连 ROG-9 的入站端口（47310/回退端口）全部不通 | Windows 防火墙未放行；连接自动回退中继——中继路径不受影响，但直连优先的延迟多 1.5 秒 | 真机验收时按需放行；本版不做防火墙配置 |
+| 设备页恒显示「此设备上没有已有项目」（对端明明有项目） | 页面按 `project.hostId === 配对 hostId` 过滤；但 `readTree({hostId})` 已经路由到那一台主机，返回的是**对端自己的**项目树，项目的 hostId 是对端主机 id（配对设备侧是 "local"），过滤把它们全丢掉 | 不按 hostId 过滤：`readTree({hostId})` 的返回天然只属于那一台主机 |
+| 两端算出的 workspace identity 不一致 | 身份 authority 由「被访问设备」决定（`paired-device-<目标端 id>`），但目标端原先用**对端** id 派生，两端 authority 相反 | scope 增加 `localDeviceId`（本机 id），目标端按它派生 |

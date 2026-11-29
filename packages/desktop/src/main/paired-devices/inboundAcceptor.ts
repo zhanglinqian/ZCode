@@ -209,7 +209,13 @@ export function startInboundPairedDeviceAcceptor(
           requestId: attachRequestId,
           attachmentId: attachRequestId,
           clientMode: "desktop-continuous",
-          scope: { kind: "paired-device", deviceId },
+          scope: {
+            kind: "paired-device",
+            deviceId,
+            // 身份 authority 取「被访问设备」：控制端按 paired-device-<本机 id> 派生，
+            // 目标端必须用同一个 id，否则两端算出的 workspace identity 不一致。
+            localDeviceId: identity.deviceId,
+          },
         },
         [port2],
       );
