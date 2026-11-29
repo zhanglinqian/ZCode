@@ -7,10 +7,12 @@
 !ifndef ZCODE_INSTALLER_ELEVATED_LOG_PATH
   !define ZCODE_INSTALLER_ELEVATED_LOG_PATH "$WINDIR\Logs\ZCode-installer.log"
 !endif
+; 修复原因：夹具可自行定义 ZCODE_INSTALLER_IS_ELEVATED_INNER 模拟内层实例，
+; 此时上面的 !ifndef 会跳过 UAC.nsh，宏里的 ${UAC_IsAdmin} 会因未定义而编译失败；
+; UAC.nsh 由 electron-builder 的 include 目录提供，无条件引入不影响正式构建。
+!include UAC.nsh
 !ifndef ZCODE_INSTALLER_IS_ELEVATED_INNER
-  ; 修复原因：来源只在测试夹具模拟内层，正式默认恒假会让提权进程继续使用调用方 /LOG。
-  ; 使用 electron-builder 同一 UAC 判据；隔离夹具仍可显式替换，不改变真正的提权流程。
-  !include UAC.nsh
+  ; 正式默认恒假会让提权进程继续使用调用方 /LOG；使用 electron-builder 同一 UAC 判据。
   !define ZCODE_INSTALLER_IS_ELEVATED_INNER `${UAC_IsInnerInstance}`
 !endif
 
@@ -264,10 +266,52 @@
   ; 解压之前中止，留下「注册表项已删、新文件未写入」的半完成状态（2026-11-28 实测）。
   ; 更新流程必须在任何改动之前确认安装目录可写；不可写且未提权时以管理员身份重启自身。
   ; 只处理更新流程：它跳过目录页，外层已解析出最终的 $INSTDIR 与安装模式，可直接传给新进程。
+  ; 判定方式用 $CMDLINE 搜 "--updated"（electron-updater 拉起安装器时会带），避免依赖
+  ; FileFunc.nsh 的 GetOptions（部分夹具场景未 include）。ClearErrors 清掉搜索失败标志。
+  Function ZCodeCmdlineContains
+    Exch $R0 ; needle
+    Exch
+    Exch $R1 ; haystack
+    Push $R2
+    Push $R3
+    Push $R4
+    StrLen $R2 $R0
+    StrCpy $R3 0
+    zcodeCmdlineContainsLoop:
+      StrCpy $R4 $R1 $R2 $R3
+      StrCmp $R4 $R0 zcodeCmdlineContainsFound
+      StrCmp $R4 "" zcodeCmdlineContainsDone
+      IntOp $R3 $R3 + 1
+      Goto zcodeCmdlineContainsLoop
+    zcodeCmdlineContainsFound:
+      StrCpy $R1 $R1 "" $R3
+      Goto zcodeCmdlineContainsReturn
+    zcodeCmdlineContainsDone:
+      StrCpy $R1 ""
+    zcodeCmdlineContainsReturn:
+      Pop $R4
+      Pop $R3
+      Pop $R2
+      Pop $R0
+      Exch $R1
+  FunctionEnd
+
   !macro ZCodeElevateWhenInstallDirNotWritable
+    ; 只处理更新流程（$CMDLINE 含 --updated，electron-updater 拉起安装器时会带）：
+    ; 手动覆盖安装走 assisted 页面，由 electron-builder 在模式页提权，行为不变。
     ; 内层提权实例或已是管理员时无需处理；UAC_IsAdmin 同时覆盖「以管理员身份直接启动」的外层进程。
-    ${If} ${isUpdated}
-    ${AndIfNot} ${ZCODE_INSTALLER_IS_ELEVATED_INNER}
+    ; 判定用 ZCodeCmdlineContains 搜 $CMDLINE（自带函数，不依赖 FileFunc 的 GetOptions，
+    ; 部分夹具场景未 include）。
+    Push $CMDLINE
+    Push "--updated"
+    Call ZCodeCmdlineContains
+    Pop $R1
+    StrCmp $R1 "" zcodeElevateNotUpdated
+    Goto zcodeElevateUpdated
+    zcodeElevateNotUpdated:
+      Goto zcodeElevateDone
+    zcodeElevateUpdated:
+    ${IfNot} ${ZCODE_INSTALLER_IS_ELEVATED_INNER}
     ${AndIfNot} ${UAC_IsAdmin}
       Push $R0
       Push $R1
@@ -296,15 +340,15 @@
         ; 更新会被装到 Program Files 并注册到 HKLM（2026-11-28 实测）。改为以管理员身份重新启动
         ; 安装器自身，用命令行带上本次的安装模式与目录；新进程不是内层实例且 UAC_IsAdmin 为真，
         ; 不会再进这里。外层随即退出：单实例互斥要求外层先释放互斥量，新进程才能通过 .onInit。
-        ${GetParameters} $R0
+        ${GetParameters} $R9
         ${if} $installMode == "all"
-          StrCpy $R0 "$R0 /allusers"
+          StrCpy $R9 "$R9 /allusers"
         ${else}
-          StrCpy $R0 "$R0 /currentuser"
+          StrCpy $R9 "$R9 /currentuser"
         ${endIf}
         ; NSIS 约定：/D= 必须是最后一个参数，路径含空格也不加引号。
-        StrCpy $R0 "$R0 /D=$INSTDIR"
-        ExecShell "runas" "$EXEPATH" "$R0"
+        StrCpy $R9 "$R9 /D=$INSTDIR"
+        ExecShell "runas" "$EXEPATH" "$R9"
         ; ExecShell 不报告 UAC 被拒绝的结果，这里只能如实记为「已请求」。
         !insertmacro ZCodeReportInstallerStage "elevation-requested mode=$installMode"
         Quit
@@ -312,6 +356,7 @@
         Pop $R2
         Pop $R1
         Pop $R0
+      zcodeElevateDone:
     ${EndIf}
   !macroend
 

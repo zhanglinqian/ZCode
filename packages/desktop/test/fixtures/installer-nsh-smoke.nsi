@@ -9,6 +9,7 @@ SilentInstall silent
 !addincludedir "${ELECTRON_BUILDER_NSIS_INCLUDE_DIR}"
 
 !include "LogicLib.nsh"
+!include "FileFunc.nsh"
 !ifndef BUILD_UNINSTALLER
   !include "MUI2.nsh"
   !include "StrContains.nsh"
