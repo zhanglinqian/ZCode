@@ -15,7 +15,7 @@ async function runFixture(resultPath) {
   const { default: assert } = await import("node:assert/strict");
   const { writeFile } = await import("node:fs/promises");
   const { createAccountProjectTokenClient } =
-    await import("../services/src/model-provider/accountProjectTokenClient.ts");
+    await import("../../services/src/model-provider/accountProjectTokenClient.ts");
   const results = [];
   let requests = [],
     scenario = "";
