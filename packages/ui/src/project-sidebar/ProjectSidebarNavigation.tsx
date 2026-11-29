@@ -1,6 +1,6 @@
-import { Blocks, CalendarClock } from "lucide-react";
+import { Blocks, CalendarClock, MonitorSmartphone } from "lucide-react";
 import { memo } from "react";
-import { TID_AUTOMATIONS_OPEN } from "@zcode/shared/test-ids";
+import { TID_AUTOMATIONS_OPEN, TID_PAIRED_DEVICES_OPEN } from "@zcode/shared/test-ids";
 import type { ProjectSidebarProps } from "@/project-sidebar/contract.js";
 import { Button } from "@/components/ui/button.js";
 import { NewTaskButtonGroup } from "@/NewTaskButtonGroup.js";
@@ -21,6 +21,8 @@ export const ProjectSidebarNavigation = memo(function ProjectSidebarNavigation({
     | "automationsActive"
     | "onOpenPluginStore"
     | "pluginStoreActive"
+    | "onOpenPairedDevices"
+    | "pairedDevicesActive"
     | "webRemoteControlWorkspaceSwitcher"
     | "navPrimarySlot"
     | "workspacePath"
@@ -65,6 +67,19 @@ export const ProjectSidebarNavigation = memo(function ProjectSidebarNavigation({
         >
           <Blocks className="size-4" />
           {intl.formatMessage({ id: "workspace.openPluginsSettings" })}
+        </Button>
+      ) : null}
+      {!props.isWebRemoteControl && props.onOpenPairedDevices ? (
+        <Button
+          variant="ghost"
+          size="lg"
+          className={`w-full justify-start gap-2 ${props.pairedDevicesActive ? "bg-selected text-foreground" : ""}`}
+          aria-pressed={props.pairedDevicesActive ?? false}
+          data-testid={TID_PAIRED_DEVICES_OPEN}
+          onClick={() => props.onOpenPairedDevices?.()}
+        >
+          <MonitorSmartphone className="size-4" />
+          {intl.formatMessage({ id: "pairedDevices.page.title" })}
         </Button>
       ) : null}
       {/* 扩展导航条目（nav.primary）：手机远控与「插件市场」一同隐藏；逻辑都在 extension-slots。 */}

@@ -136,8 +136,6 @@ export async function connectPairedDevice(
 
   const socket = await openPairedDeviceStream(paired, options.signal);
   socket.setNoDelay();
-  socket.once("close", () => options.onClose?.());
-
   const own = createDeviceSessionHandshake({
     identity,
     peerDeviceId: paired.deviceId as PairedDeviceId,
@@ -153,6 +151,12 @@ export async function connectPairedDevice(
     rejectReady(new Error("paired-device.handshake.timeout"));
     socket.destroy();
   }, HANDSHAKE_TIMEOUT_MS);
+  // 握手完成前流就断了（中继拒绝开流、对端立刻关闭）：立即失败并带上原因，不等握手超时。
+  // 握手已成功时 ready 已落定，这里的 reject 是空操作。
+  socket.once("close", () => {
+    rejectReady(new Error("paired-device.stream.closed"));
+    options.onClose?.();
+  });
 
   // 协议层订阅之前到达的消息必须排队：对端会在回 hello 的同一时刻开始发 RPC 初始化，
   // 丢弃其中任何一条都会让后续请求永久挂起。
@@ -201,7 +205,11 @@ export async function connectPairedDevice(
       fail(error);
     }
   });
-  socket.on("error", () => socket.destroy());
+  socket.on("error", (error) => {
+    // 中继以带原因的 destroy 终止被拒的流（如 NOT_PAIRED）；把原因交给等待握手的调用方。
+    rejectReady(error instanceof Error ? error : new Error(String(error)));
+    socket.destroy();
+  });
   socket.write(encodeFrame({ type: "hello", hello: own.hello }));
   await ready;
 

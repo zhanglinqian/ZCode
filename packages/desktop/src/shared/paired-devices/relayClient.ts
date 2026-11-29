@@ -21,7 +21,9 @@ export interface ByteStream {
   readonly destroyed: boolean;
   write(chunk: Buffer): void;
   on(event: "data", listener: (chunk: Buffer) => void): unknown;
-  on(event: "close" | "error", listener: () => void): unknown;
+  /** 流被带原因终止（中继拒绝开流等）；error 监听者收到后流随后关闭。 */
+  on(event: "error", listener: (error: Error) => void): unknown;
+  on(event: "close", listener: () => void): unknown;
   once(event: "close" | "error" | "data", listener: (chunk?: Buffer) => void): unknown;
   off(event: "close" | "error" | "data", listener: (chunk?: Buffer) => void): unknown;
   setNoDelay(): void;
@@ -59,7 +61,9 @@ export class RelayStream extends EventEmitter {
   }
 
   on(event: "data", listener: (chunk: Buffer) => void): this;
-  on(event: "close" | "error", listener: () => void): this;
+  // 与 net.Socket 的签名保持一致：ByteStream 是两者的联合类型，调用方按同一种写法监听。
+  on(event: "error", listener: (error: Error) => void): this;
+  on(event: "close", listener: () => void): this;
   on(event: string, listener: never): this {
     super.on(event, listener);
     return this;
@@ -127,6 +131,8 @@ export interface RelayClientOptions {
   onPresence?: (deviceId: PairedDeviceId, online: boolean) => void;
   /** 对端经中继撤销了与本机的配对。 */
   onRevoked?: (byDeviceId: PairedDeviceId) => void;
+  /** 每次鉴权成功后回调；调用方应在这里把本机配对目录全量 syncPair 一遍。 */
+  onOnline?: () => void;
   logger: { info: (...args: unknown[]) => void; warn: (...args: unknown[]) => void };
 }
 
@@ -144,6 +150,11 @@ export interface RelayClient {
   openStream(targetDeviceId: PairedDeviceId): RelayStream;
   /** 经中继撤销与某台设备的配对；中继未连上时抛错，调用方应仍完成本机撤销。 */
   revoke(targetDeviceId: PairedDeviceId): void;
+  /**
+   * 向中继声明本机已与该设备配对（局域网配对不经中继，中继并不知道）。
+   * 两侧都声明后中继才登记配对关系；中继未连上时静默跳过，上线后由全量同步补齐。
+   */
+  syncPair(targetDeviceId: PairedDeviceId): void;
 }
 
 interface Pending {
@@ -224,6 +235,7 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
         for (const entry of onlineWaiters) entry.resolve(undefined);
         onlineWaiters.clear();
         options.logger.info(`[paired-devices][relay] online device=${message.deviceId}`);
+        options.onOnline?.();
         return;
       }
       case "pong":
@@ -269,9 +281,22 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
         streams.get(message.streamId)?.remoteClosed();
         streams.delete(message.streamId);
         return;
-      case "error":
-        if (message.error.requestId) {
-          settle(`code:${message.error.requestId}`, (entry) =>
+      case "error": {
+        // 开流被拒时中继以 streamId 作为 requestId 回错：必须终止对应的流并带上原因，
+        // 否则握手方只会等到超时（2026-11-29 真机：局域网配对的设备被拒 NOT_PAIRED 却表现为握手超时）。
+        const requestId = message.error.requestId;
+        const stream = requestId ? streams.get(requestId) : undefined;
+        if (stream && requestId) {
+          streams.delete(requestId);
+          // destroy(error) 会 emit("error")；没有监听者的 EventEmitter 会因此抛出，此时只关流。
+          stream.destroy(
+            stream.listenerCount("error") > 0
+              ? new Error(`paired-device.relay.${message.error.code}`)
+              : undefined,
+          );
+        }
+        if (requestId) {
+          settle(`code:${requestId}`, (entry) =>
             entry.reject(new Error(`paired-device.relay.${message.error.code}`)),
           );
         }
@@ -279,6 +304,7 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
           `[paired-devices][relay] error code=${message.error.code} message=${message.error.message}`,
         );
         return;
+      }
     }
   };
 
@@ -450,6 +476,13 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
     },
     revoke(targetDeviceId) {
       send({ type: "revoke", targetDeviceId });
+    },
+    syncPair(targetDeviceId) {
+      try {
+        send({ type: "pair-sync", targetDeviceId });
+      } catch {
+        // 中继未连上：不阻塞本机的配对流程，上线后全量同步会补上。
+      }
     },
     openStream(targetDeviceId) {
       const stream = new RelayStream(randomUUID(), send, () => streams.delete(stream?.streamId));

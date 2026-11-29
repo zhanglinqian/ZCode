@@ -57,7 +57,8 @@ export function pairedDeviceTarget(device: PairedDeviceRecord): RemoteTarget | n
   });
 }
 
-function PairedDevicesDialog({
+/** 配对设备弹窗：本机码、添加设备、设备列表与入站裁决共享一个面板；侧栏触发器与设备页共用。 */
+export function PairedDevicesDialog({
   open,
   onOpenChange,
 }: {

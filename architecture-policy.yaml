@@ -2745,4 +2745,8 @@ exceptions:
       - packages/desktop/src/shared/paired-devices/pairingClient.ts
       - packages/ui/src/paired-devices/index.ts
       - packages/ui/src/paired-devices/PairedDevicesDialog.tsx
+      - packages/ui/src/paired-devices/PairedDevicesPage.tsx
+      - packages/ui/src/project-sidebar/ProjectSidebarNavigation.tsx
+      - packages/ui/src/app-shell/types.ts
+      - packages/ui/src/lib/taskNavigationHistory.ts
     reason: 多设备配对（documents/方案设计/多设备统一管理与配对方案.md）——目标端 Host 为 paired-device attachment 增加非对称 workspace identity 映射与凭据拒绝，控制端 Host 增加端到端会话连接；src/shared/paired-devices 放 Main 与 Host 都需要的设备身份、会话加密、帧编解码、配对设备目录与中继客户端（单独的 tsconfig.paired-devices.json 工程）。UI 只做配对发起/裁决与「把设备加入项目侧栏」，设备上的项目、对话、任务经既有 server 设备的远程连接链路呈现；这些文件不新增业务状态 owner（项目/会话/任务仍归各设备自己的 local services 与 runtime），传输接缝按仓库惯例留在 host 目录；botGroupTaskScope 仅让该 scope 与 local 同处理。wire 契约与入站 acceptor 在受管模块 paired-devices / desktop-paired-devices 内，本次不接管整个 desktop 未受管模块。

@@ -95,6 +95,31 @@ aHost.send({ type: "stream-frame", streamId, data: payload });
 assert((await b.next((m) => m.type === "stream-frame")).data === payload, "host→main 字节流转发");
 b.send({ type: "stream-frame", streamId, data: Buffer.from("back").toString("base64") });
 assert((await aHost.next((m) => m.type === "stream-frame")).data === Buffer.from("back").toString("base64"), "main→host 字节流回传");
+
+// pair-sync：局域网配对的设备不经中继配对，两侧都声明后中继才登记配对关系。
+const c = new Device(mk(), "C");
+const d = new Device(mk(), "D");
+assert((await c.auth()).type === "auth_ack", "C(main) 鉴权通过");
+assert((await d.auth()).type === "auth_ack", "D(main) 鉴权通过");
+const syncStream = "55555555-5555-4555-8555-555555555555";
+const openSyncStream = async () => {
+  c.send({ type: "stream-open", streamId: syncStream, targetDeviceId: d.identity.deviceId });
+  return c.next((m) => m.type === "error" && m.error.requestId === syncStream, 3000);
+};
+assert((await openSyncStream()).error.code === "NOT_PAIRED", "未声明的两台设备不能建流（NOT_PAIRED）");
+c.send({ type: "pair-sync", targetDeviceId: d.identity.deviceId });
+assert((await openSyncStream()).error.code === "NOT_PAIRED", "只有一侧声明时不登记配对关系");
+d.send({ type: "pair-sync", targetDeviceId: c.identity.deviceId });
+// 声明与开流走两条连接，服务端处理顺序不保证；等声明落地后再开流。
+await new Promise((r) => setTimeout(r, 500));
+c.send({ type: "stream-open", streamId: syncStream, targetDeviceId: d.identity.deviceId });
+assert((await d.next((m) => m.type === "stream-open")).sourceDeviceId === c.identity.deviceId, "两侧都声明后放行字节流");
+d.send({ type: "revoke", targetDeviceId: c.identity.deviceId });
+assert((await c.next((m) => m.type === "revoked")).byDeviceId === d.identity.deviceId, "撤销后通知对端");
+assert((await openSyncStream()).error.code === "NOT_PAIRED", "撤销后不能再建流");
+c.send({ type: "pair-sync", targetDeviceId: d.identity.deviceId });
+assert((await openSyncStream()).error.code === "NOT_PAIRED", "撤销会清掉声明，单侧重新声明不恢复配对");
+
 aHost.ws.terminate();
 a.ws.terminate();
 b.ws.terminate();

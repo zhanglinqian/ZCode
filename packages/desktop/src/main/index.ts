@@ -1013,7 +1013,11 @@ function createPairedDeviceAcceptor(port: number): PairedDeviceInboundAcceptor {
   return startInboundPairedDeviceAcceptor({
     identity: getOrCreateDeviceIdentity,
     resolvePeerPublicKey: pairedDeviceStore.resolvePublicKey,
-    savePeer: (record) => pairedDeviceStore.upsert(record),
+    savePeer: (record) =>
+      pairedDeviceStore.upsert(record).then(() => {
+        // 局域网配对不经中继：本机落库后向中继声明这条配对关系（docs/paired-devices §7.2）。
+        syncPairedDeviceToRelay(record.deviceId);
+      }),
     onPairingRequest: (pending) =>
       presentIncomingPairedDevicePairing(pending.request, pending.resolve),
     getPrimaryHostProcess: () => {
@@ -1110,6 +1114,10 @@ app.on("will-quit", () => {
 ipcMain.handle(PlatformChannels.ListPairedDevices, () => pairedDeviceStore.list());
 // 中枢殿中继客户端（Main 侧）：承担「被配对」与「被连接」的入站方向；发起方的出站连接由 Host 自己的客户端完成。
 let pairedDeviceRelay: RelayClient | undefined;
+/** 把一条已在本机落库的配对关系声明给中继；两侧都声明后中继才放行字节流。中继未连上时静默跳过。 */
+function syncPairedDeviceToRelay(deviceId: PairedDeviceRecord["deviceId"]): void {
+  pairedDeviceRelay?.syncPair(deviceId);
+}
 function startPairedDeviceRelay(): void {
   pairedDeviceRelay?.stop();
   pairedDeviceRelay = undefined;
@@ -1121,6 +1129,17 @@ function startPairedDeviceRelay(): void {
         role: "main",
         identity: getOrCreateDeviceIdentity,
         logger,
+        onOnline: () => {
+          // 声明表只在中继内存里：每次鉴权成功（含重连、中继重启）都把本机配对目录全量重新声明。
+          void pairedDeviceStore
+            .list()
+            .then((records) => {
+              for (const record of records) syncPairedDeviceToRelay(record.deviceId);
+            })
+            .catch((error: unknown) =>
+              logger.warn("[paired-devices] failed to sync pairs to relay", error),
+            );
+        },
         onIncomingStream: (stream) =>
           pairedDeviceInboundAcceptorRef.current.handleRelayStream(stream),
         onPairingRequest: (pending) => {
@@ -1233,6 +1252,8 @@ ipcMain.handle(
             }
           : undefined,
       });
+      // 发起方配对成功：本机已落库，向中继声明（经中继配对时中继已直接登记，这里的声明是幂等的）。
+      syncPairedDeviceToRelay(device.deviceId);
       return { success: true, device };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

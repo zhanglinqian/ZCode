@@ -94,6 +94,9 @@ type server struct {
 	pairReqs  map[string]*pairRequest
 	pairCodes map[string]*pairCode // key: code
 	streams   map[string]*stream
+	// pairClaims：设备单方的配对声明（键为「声明方→目标」，有向）。两侧都声明后才写 Pairs，
+	// 防止任何已鉴权设备单方宣称与别人配对。不落盘，设备每次鉴权后全量重新声明。
+	pairClaims map[string]bool
 }
 
 // onlineKey：在线表按「设备|角色」建键。
@@ -145,6 +148,34 @@ func (s *server) isPaired(a, b string) bool {
 		return false
 	}
 	return s.state.Pairs[pairKey(a, b)]
+}
+
+// claimKey：配对声明的键，有向（谁声明与谁配对）。
+func claimKey(from, to string) string { return from + ">" + to }
+
+// handlePairSync：设备声明自己已与 targetID 配对（局域网配对不经中继，中继无从得知）。
+// 只有对端也声明过时才登记配对关系；否则只记下这一侧的声明，等对端上线后补齐。
+func (s *server) handlePairSync(dev *device, targetID string) {
+	if targetID == "" || targetID == dev.id {
+		return
+	}
+	s.mu.Lock()
+	s.pairClaims[claimKey(dev.id, targetID)] = true
+	if !s.pairClaims[claimKey(targetID, dev.id)] {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.pairClaims, claimKey(dev.id, targetID))
+	delete(s.pairClaims, claimKey(targetID, dev.id))
+	key := pairKey(dev.id, targetID)
+	if s.state.Pairs[key] {
+		s.mu.Unlock()
+		return
+	}
+	s.state.Pairs[key] = true
+	s.saveLocked()
+	s.mu.Unlock()
+	log.Printf("pair established (sync) %s <-> %s", dev.id, targetID)
 }
 
 func (s *server) saveLocked() {
@@ -687,6 +718,8 @@ func (s *server) handleStreamClose(dev *device, streamID string) {
 func (s *server) handleRevoke(dev *device, targetID string) {
 	s.mu.Lock()
 	key := pairKey(dev.id, targetID)
+	delete(s.pairClaims, claimKey(dev.id, targetID))
+	delete(s.pairClaims, claimKey(targetID, dev.id))
 	_, wasPaired := s.state.Pairs[key]
 	if wasPaired {
 		delete(s.state.Pairs, key)
@@ -823,6 +856,8 @@ func (s *server) serveWS(w http.ResponseWriter, r *http.Request) {
 			s.handleStreamClose(dev, msg.StreamID)
 		case "revoke":
 			s.handleRevoke(dev, msg.TargetID)
+		case "pair-sync":
+			s.handlePairSync(dev, msg.TargetID)
 		default:
 			s.sendError(dev, "PROTOCOL", "unknown message type", msg.RequestID)
 		}
@@ -839,12 +874,13 @@ func main() {
 		statePath = "device-relay-state.json"
 	}
 	s := &server{
-		state:     loadState(statePath),
-		statePath: statePath,
-		online:    map[string]*device{},
-		pairReqs:  map[string]*pairRequest{},
-		pairCodes: map[string]*pairCode{},
-		streams:   map[string]*stream{},
+		state:      loadState(statePath),
+		statePath:  statePath,
+		online:     map[string]*device{},
+		pairReqs:   map[string]*pairRequest{},
+		pairCodes:  map[string]*pairCode{},
+		streams:    map[string]*stream{},
+		pairClaims: map[string]bool{},
 	}
 	go func() {
 		for range time.Tick(30 * time.Second) {

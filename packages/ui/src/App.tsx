@@ -938,6 +938,11 @@ export function App({
     preserveNextSettingsExit();
     setWorkspaceMainView("plugin-store");
   }, [preserveNextSettingsExit]);
+  // 已配对设备页：纯视图切换，不进任务导航历史（顶栏返回键与插件市场一样直接回聊天）。
+  const handleNavigateToPairedDevicesMain = useCallback(() => {
+    preserveNextSettingsExit();
+    setWorkspaceMainView("paired-devices");
+  }, [preserveNextSettingsExit]);
   const handleOpenAutomationConsumed = useCallback(() => {
     setOpenAutomationId(null);
     setOpenAutomationTab(null);
@@ -1315,6 +1320,7 @@ export function App({
             onOpenAutomationConsumed={handleOpenAutomationConsumed}
             handleOpenAutomations={handleOpenAutomations}
             handleOpenPluginStore={handleOpenPluginStoreForScope}
+            handleOpenPairedDevices={handleNavigateToPairedDevicesMain}
             onConnectRemote={onConnectRemote}
             onSelectRemoteProject={onSelectRemoteProject}
             onCancelRemoteProject={onCancelRemoteProject}

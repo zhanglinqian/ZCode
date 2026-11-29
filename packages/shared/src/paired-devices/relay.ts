@@ -121,6 +121,11 @@ export const relayClientMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("stream-close"), streamId: streamIdSchema }).strict(),
   /** 撤销与某台设备的配对；中继删除配对关系并通知对方。 */
   z.object({ type: z.literal("revoke"), targetDeviceId: pairedDeviceIdSchema }).strict(),
+  /**
+   * 向中继声明「本机已与 targetDeviceId 配对」（局域网配对不经中继，中继并不知道）。
+   * 两侧都声明后中继才登记配对关系并放行字节流；设备每次鉴权成功后全量重新声明。
+   */
+  z.object({ type: z.literal("pair-sync"), targetDeviceId: pairedDeviceIdSchema }).strict(),
 ]);
 export type RelayClientMessage = z.infer<typeof relayClientMessageSchema>;
 
