@@ -297,6 +297,7 @@ export { createSourceServerWorkspaceService } from "./source-server-workspace/so
 export {
   SourceServerWorkspaceIdentityChannelServer,
   SourceServerWorkspaceIdentityMapper,
+  mapTopicWireEvent,
 } from "./source-server-workspace/sourceServerWorkspaceIdentityChannelServer.js";
 export {
   SourceServerWorkspaceAliasRepo,

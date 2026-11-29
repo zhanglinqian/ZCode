@@ -1,0 +1,876 @@
+// paired-device relay：中枢殿上的配对设备中继。
+//
+// 职责严格限定为：设备鉴权与登记、短配对码、配对申请转交、在线状态、设备间字节流转发。
+// 它不解析也不保存任何 RPC / 项目 / 会话内容：转发的字节已经过设备间端到端会话加密。
+// 只使用标准库（WebSocket 按 RFC 6455 最小实现），便于交叉编译成单个静态二进制部署。
+package main
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	wsGUID                = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+	pairCodeAlphabet      = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+	pairCodeTTL           = 5 * time.Minute
+	pairRequestTTL        = 90 * time.Second
+	authWindow            = 5 * time.Minute
+	maxMessageBytes       = 1 << 20
+	maxStreamChunkBytes   = 512 * 1024
+	maxStreamsPerDevice   = 8
+	pairRequestsPerMinute = 20
+)
+
+// ---------------------------------------------------------------------------
+// 持久化状态
+// ---------------------------------------------------------------------------
+
+type storedDevice struct {
+	PublicKey   string `json:"publicKey"`
+	DisplayName string `json:"displayName"`
+	Platform    string `json:"platform"`
+	AppVersion  string `json:"appVersion"`
+}
+
+type state struct {
+	Devices map[string]storedDevice `json:"devices"`
+	// 配对关系用 "a|b"（a < b）表示，无向。
+	Pairs map[string]bool `json:"pairs"`
+}
+
+type pairRequest struct {
+	ID   string
+	From string
+	// 发起方连接的角色：配对结果要回到发起它的那条连接（通常是 host）。
+	FromRole  string
+	To        string
+	Request   json.RawMessage
+	ExpiresAt time.Time
+}
+
+type pairCode struct {
+	Code      string
+	DeviceID  string
+	ExpiresAt time.Time
+}
+
+type stream struct {
+	ID string
+	A  string
+	B  string
+}
+
+type device struct {
+	id string
+	// role：main（接收入站）或 host（发起出站）。同一设备每种角色只保留一条连接。
+	role    string
+	stored  storedDevice
+	conn    *wsConn
+	pairReq int
+	pairWin time.Time
+}
+
+type server struct {
+	mu        sync.Mutex
+	state     state
+	statePath string
+	online    map[string]*device
+	pairReqs  map[string]*pairRequest
+	pairCodes map[string]*pairCode // key: code
+	streams   map[string]*stream
+}
+
+// onlineKey：在线表按「设备|角色」建键。
+func onlineKey(deviceID, role string) string { return deviceID + "|" + role }
+
+// mainOf：设备上负责接收入站（配对申请、字节流）的那条连接。
+func (s *server) mainOf(deviceID string) *device { return s.online[onlineKey(deviceID, "main")] }
+
+// hostOf：设备上负责发起出站连接的那条连接。
+func (s *server) hostOf(deviceID string) *device { return s.online[onlineKey(deviceID, "host")] }
+
+// anyOnline：设备任一角色在线。
+func (s *server) anyOnline(deviceID string) bool {
+	return s.mainOf(deviceID) != nil || s.hostOf(deviceID) != nil
+}
+
+// onlineCount：按设备去重的在线数。
+func (s *server) onlineCount() int {
+	seen := map[string]bool{}
+	for key := range s.online {
+		seen[strings.SplitN(key, "|", 2)[0]] = true
+	}
+	return len(seen)
+}
+
+// streamPeer：字节流里「me 的对端连接」。发起方（host 角色）与目标方（main 角色）角色不同，
+// 投递时要按对端在流里的位置选对应角色的连接。
+func (s *server) streamPeer(st *stream, me string) *device {
+	if st.A == me {
+		return s.mainOf(st.B)
+	}
+	// 发起方通常是 host 角色；它没有 host 连接时（例如只以 main 身份连着的简化客户端）
+	// 回落到它的 main 连接，保证关流等通知不会丢。
+	if peer := s.hostOf(st.A); peer != nil {
+		return peer
+	}
+	return s.mainOf(st.A)
+}
+
+func pairKey(a, b string) string {
+	if a > b {
+		a, b = b, a
+	}
+	return a + "|" + b
+}
+
+func (s *server) isPaired(a, b string) bool {
+	if a == b {
+		return false
+	}
+	return s.state.Pairs[pairKey(a, b)]
+}
+
+func (s *server) saveLocked() {
+	tmp := s.statePath + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		log.Printf("state write open failed: %v", err)
+		return
+	}
+	if err := json.NewEncoder(f).Encode(s.state); err != nil {
+		log.Printf("state write failed: %v", err)
+	}
+	f.Close()
+	if err := os.Rename(tmp, s.statePath); err != nil {
+		log.Printf("state rename failed: %v", err)
+	}
+}
+
+func loadState(path string) state {
+	st := state{Devices: map[string]storedDevice{}, Pairs: map[string]bool{}}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return st
+	}
+	var loaded state
+	if json.Unmarshal(raw, &loaded) != nil {
+		log.Printf("state file unreadable, starting empty: %s", path)
+		return st
+	}
+	if loaded.Devices != nil {
+		st.Devices = loaded.Devices
+	}
+	if loaded.Pairs != nil {
+		st.Pairs = loaded.Pairs
+	}
+	return st
+}
+
+// ---------------------------------------------------------------------------
+// WebSocket（RFC 6455 服务端最小实现：文本帧 + ping/pong + close）
+// ---------------------------------------------------------------------------
+
+type wsConn struct {
+	net.Conn
+	rw  io.ReadWriter
+	mu  sync.Mutex
+	seq int
+}
+
+func (c *wsConn) writeFrame(opcode byte, payload []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.seq++
+	header := []byte{0x80 | opcode}
+	n := len(payload)
+	switch {
+	case n < 126:
+		header = append(header, byte(n))
+	case n <= 0xFFFF:
+		header = append(header, 126, byte(n>>8), byte(n))
+	default:
+		header = append(header, 127)
+		var len8 [8]byte
+		binary.BigEndian.PutUint64(len8[:], uint64(n))
+		header = append(header, len8[:]...)
+	}
+	if _, err := c.rw.Write(header); err != nil {
+		return err
+	}
+	if _, err := c.rw.Write(payload); err != nil {
+		return err
+	}
+	// rw 是握手时劫持来的带缓冲读写器：不刷新的话小帧会一直留在缓冲区里发不出去。
+	if flusher, ok := c.rw.(interface{ Flush() error }); ok {
+		return flusher.Flush()
+	}
+	return nil
+}
+
+func (c *wsConn) writeText(payload []byte) error { return c.writeFrame(0x1, payload) }
+
+func (c *wsConn) readMessage() (opcode byte, data []byte, err error) {
+	var message []byte
+	for {
+		var header [2]byte
+		if _, err = io.ReadFull(c.rw, header[:]); err != nil {
+			return
+		}
+		fin := header[0]&0x80 != 0
+		opcode = header[0] & 0x0F
+		masked := header[1]&0x80 != 0
+		length := uint64(header[1] & 0x7F)
+		switch length {
+		case 126:
+			var ext [2]byte
+			if _, err = io.ReadFull(c.rw, ext[:]); err != nil {
+				return
+			}
+			length = uint64(binary.BigEndian.Uint16(ext[:]))
+		case 127:
+			var ext [8]byte
+			if _, err = io.ReadFull(c.rw, ext[:]); err != nil {
+				return
+			}
+			length = binary.BigEndian.Uint64(ext[:])
+		}
+		if length > maxMessageBytes {
+			err = errors.New("frame too large")
+			return
+		}
+		var maskKey [4]byte
+		if masked {
+			if _, err = io.ReadFull(c.rw, maskKey[:]); err != nil {
+				return
+			}
+		}
+		payload := make([]byte, length)
+		if _, err = io.ReadFull(c.rw, payload); err != nil {
+			return
+		}
+		if masked {
+			for i := range payload {
+				payload[i] ^= maskKey[i%4]
+			}
+		}
+		switch opcode {
+		case 0x8: // close
+			_ = c.writeFrame(0x8, nil)
+			err = io.EOF
+			return
+		case 0x9: // ping
+			_ = c.writeFrame(0xA, payload)
+			continue
+		case 0xA: // pong
+			continue
+		}
+		message = append(message, payload...)
+		if len(message) > maxMessageBytes {
+			err = errors.New("message too large")
+			return
+		}
+		if fin {
+			return opcode, message, nil
+		}
+	}
+}
+
+func wsUpgrade(w http.ResponseWriter, r *http.Request) (*wsConn, bool) {
+	if r.Method != http.MethodGet || !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		http.Error(w, "websocket required", http.StatusUpgradeRequired)
+		return nil, false
+	}
+	key := r.Header.Get("Sec-WebSocket-Key")
+	if key == "" {
+		http.Error(w, "missing key", http.StatusBadRequest)
+		return nil, false
+	}
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+		return nil, false
+	}
+	h := sha1.New()
+	io.WriteString(h, key+wsGUID)
+	accept := base64.StdEncoding.EncodeToString(h.Sum(nil))
+	conn, rw, err := hj.Hijack()
+	if err != nil {
+		return nil, false
+	}
+	fmt.Fprintf(rw, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", accept)
+	rw.Flush()
+	return &wsConn{Conn: conn, rw: rw}, true
+}
+
+func send(conn *wsConn, value any) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return
+	}
+	if err := conn.writeText(raw); err != nil {
+		conn.Close()
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 协议
+// ---------------------------------------------------------------------------
+
+type authMsg struct {
+	Type      string `json:"type"`
+	DeviceID  string `json:"deviceId"`
+	Role      string `json:"role"`
+	Nonce     string `json:"nonce"`
+	Timestamp int64  `json:"timestamp"`
+	Signature string `json:"signature"`
+	Device    *struct {
+		DisplayName string `json:"displayName"`
+		Platform    string `json:"platform"`
+		AppVersion  string `json:"appVersion"`
+		PublicKey   string `json:"publicKey"`
+	} `json:"device"`
+}
+
+type requester struct {
+	DeviceID    string `json:"deviceId"`
+	DisplayName string `json:"displayName"`
+	Platform    string `json:"platform"`
+	AppVersion  string `json:"appVersion"`
+	PublicKey   string `json:"publicKey"`
+}
+
+type pairRequestMsg struct {
+	Type      string `json:"type"`
+	RequestID string `json:"requestId"`
+	Code      string `json:"code"`
+	// 原样转发给目标设备；服务端只读取下面的字段做验签，不重排、不改写。
+	Request json.RawMessage `json:"request"`
+}
+
+type pairRequestInner struct {
+	PairRequestID string    `json:"pairRequestId"`
+	Requester     requester `json:"requester"`
+	RequestedAt   int64     `json:"requestedAt"`
+	Signature     string    `json:"signature"`
+}
+
+type envelope struct {
+	Type          string          `json:"type"`
+	RequestID     string          `json:"requestId"`
+	PairRequestID string          `json:"pairRequestId"`
+	Accept        bool            `json:"accept"`
+	Device        json.RawMessage `json:"device"`
+	StreamID      string          `json:"streamId"`
+	TargetID      string          `json:"targetDeviceId"`
+	Data          string          `json:"data"`
+}
+
+// pairResult 只带 pairRequestId：配对结果靠它关联，requestId 只用于发起当次的错误回报。
+func pairResult(pairRequestID, outcome string, peer json.RawMessage) map[string]any {
+	result := map[string]any{"type": "pair-result", "pairRequestId": pairRequestID, "outcome": outcome}
+	if len(peer) > 0 {
+		result["peer"] = peer
+	}
+	return result
+}
+
+func relayError(code, message, requestID string) map[string]any {
+	return map[string]any{"type": "error", "error": map[string]any{"code": code, "message": message, "requestId": requestID}}
+}
+
+func parseEd25519(spkiBase64 string) (ed25519.PublicKey, bool) {
+	der, err := base64.StdEncoding.DecodeString(spkiBase64)
+	if err != nil || len(der) != 44 {
+		return nil, false
+	}
+	// SPKI（Ed25519，共 44 字节）：SEQUENCE(30 2a) { SEQUENCE(30 05 06 03 2b 65 70) , BIT STRING(03 21 00 | 32 字节公钥) }
+	validPrefix := []byte{0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00}
+	if !bytes.Equal(der[:12], validPrefix) {
+		return nil, false
+	}
+	return ed25519.PublicKey(der[12:]), true
+}
+
+func verify(pub ed25519.PublicKey, message, sigBase64 string) bool {
+	sig, err := base64.StdEncoding.DecodeString(sigBase64)
+	if err != nil {
+		return false
+	}
+	return len(pub) == ed25519.PublicKeySize && ed25519.Verify(pub, []byte(message), sig)
+}
+
+func newPairCode() string {
+	// 每个字符取一个随机字节的低 5 位：256 能被 32 整除，分布均匀；25 字符共 125 bit 熵。
+	raw := make([]byte, 25)
+	if _, err := rand.Read(raw); err != nil {
+		log.Fatalf("pair code entropy unavailable: %v", err)
+	}
+	groups := make([]string, 5)
+	for i := range groups {
+		g := make([]byte, 5)
+		for j := range g {
+			g[j] = pairCodeAlphabet[int(raw[i*5+j]&0x1F)]
+		}
+		groups[i] = string(g)
+	}
+	return strings.Join(groups, "-")
+}
+
+func (s *server) sendError(dev *device, code, message, requestID string) {
+	send(dev.conn, relayError(code, message, requestID))
+}
+
+// notifyPresenceLocked 向 a 的已配对对端通报 a 的在线状态；调用方持锁。
+func (s *server) notifyPresenceLocked(a string, online bool) {
+	for key := range s.state.Pairs {
+		parts := strings.SplitN(key, "|", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		var peerID string
+		if parts[0] == a {
+			peerID = parts[1]
+		} else if parts[1] == a {
+			peerID = parts[0]
+		} else {
+			continue
+		}
+		if peer := s.mainOf(peerID); peer != nil && peerID != a {
+			send(peer.conn, map[string]any{"type": "presence", "deviceId": a, "online": online})
+		}
+	}
+}
+
+func (s *server) handleAuth(dev *device, msg authMsg) error {
+	if dev.id != "" {
+		return errors.New("already authenticated")
+	}
+	now := time.Now().UnixMilli()
+	if msg.Timestamp <= 0 || now-msg.Timestamp > authWindow.Milliseconds() || msg.Timestamp-now > authWindow.Milliseconds() {
+		return errors.New("auth timestamp outside window")
+	}
+	if msg.Role != "main" && msg.Role != "host" {
+		return errors.New("auth role invalid")
+	}
+	payload := "zcode-paired-relay-auth/v1\n" + msg.DeviceID + "\n" + msg.Nonce + "\n" + fmt.Sprint(msg.Timestamp)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stored, known := s.state.Devices[msg.DeviceID]
+	publicKey := ""
+	if known {
+		publicKey = stored.PublicKey
+	} else if msg.Device != nil {
+		publicKey = msg.Device.PublicKey
+	}
+	pub, ok := parseEd25519(publicKey)
+	if !ok || !verify(pub, payload, msg.Signature) {
+		return errors.New("auth failed")
+	}
+	if !known {
+		if msg.Device == nil || msg.Device.DisplayName == "" {
+			return errors.New("device metadata required for first registration")
+		}
+		s.state.Devices[msg.DeviceID] = storedDevice{
+			PublicKey:   msg.Device.PublicKey,
+			DisplayName: msg.Device.DisplayName,
+			Platform:    msg.Device.Platform,
+			AppVersion:  msg.Device.AppVersion,
+		}
+		s.saveLocked()
+		log.Printf("device registered id=%s name=%q", msg.DeviceID, msg.Device.DisplayName)
+	} else if msg.Device != nil && msg.Device.DisplayName != "" {
+		// 已登记设备只允许更新显示信息；公钥不可经中继替换。
+		stored.DisplayName = msg.Device.DisplayName
+		stored.Platform = msg.Device.Platform
+		stored.AppVersion = msg.Device.AppVersion
+		s.state.Devices[msg.DeviceID] = stored
+		s.saveLocked()
+	}
+	key := onlineKey(msg.DeviceID, msg.Role)
+	if previous := s.online[key]; previous != nil && previous.conn != dev.conn {
+		// 同一设备同一角色重复上线：旧连接被替换。另一角色的连接不受影响。
+		send(previous.conn, relayError("AUTH_FAILED", "superseded by a newer connection", ""))
+		previous.conn.Close()
+	}
+	dev.id = msg.DeviceID
+	dev.role = msg.Role
+	dev.stored = s.state.Devices[msg.DeviceID]
+	s.online[key] = dev
+	send(dev.conn, map[string]any{"type": "auth_ack", "deviceId": msg.DeviceID, "serverTs": now})
+	for key := range s.state.Pairs {
+		parts := strings.SplitN(key, "|", 2)
+		if len(parts) == 2 && (parts[0] == msg.DeviceID || parts[1] == msg.DeviceID) {
+			peerID := parts[0]
+			if peerID == msg.DeviceID {
+				peerID = parts[1]
+			}
+			send(dev.conn, map[string]any{"type": "presence", "deviceId": peerID, "online": s.anyOnline(peerID) && peerID != msg.DeviceID})
+		}
+	}
+	s.notifyPresenceLocked(msg.DeviceID, true)
+	return nil
+}
+
+func (s *server) handlePairCodeCreate(dev *device, requestID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// 同一设备同时只保留一个有效码。
+	for code, entry := range s.pairCodes {
+		if entry.DeviceID == dev.id || entry.ExpiresAt.Before(time.Now()) {
+			delete(s.pairCodes, code)
+		}
+	}
+	code := &pairCode{Code: newPairCode(), DeviceID: dev.id, ExpiresAt: time.Now().Add(pairCodeTTL)}
+	s.pairCodes[code.Code] = code
+	send(dev.conn, map[string]any{"type": "pair-code", "requestId": requestID, "code": code.Code, "expiresAt": code.ExpiresAt.UnixMilli()})
+}
+
+func (s *server) handlePairRequest(dev *device, msg pairRequestMsg, requestID string) {
+	if time.Now().Before(dev.pairWin) {
+		dev.pairReq++
+	} else {
+		dev.pairWin, dev.pairReq = time.Now().Add(time.Minute), 1
+	}
+	if dev.pairReq > pairRequestsPerMinute {
+		s.sendError(dev, "RATE_LIMITED", "too many pairing requests", requestID)
+		return
+	}
+	var inner pairRequestInner
+	if json.Unmarshal(msg.Request, &inner) != nil || inner.PairRequestID == "" {
+		s.sendError(dev, "PROTOCOL", "malformed pair-request", msg.RequestID)
+		return
+	}
+	req := inner.Requester
+	pub, ok := parseEd25519(req.PublicKey)
+	payload := "zcode-paired-pair/v1\n" + req.DeviceID + "\n" + req.DisplayName + "\n" + req.Platform + "\n" + req.AppVersion + "\n" + req.PublicKey
+	if !ok || !verify(pub, payload, inner.Signature) || req.DeviceID != dev.id {
+		s.sendError(dev, "AUTH_FAILED", "pairing request signature invalid", msg.RequestID)
+		return
+	}
+	entry, valid := s.pairCodes[msg.Code]
+	if !valid || entry.ExpiresAt.Before(time.Now()) {
+		delete(s.pairCodes, msg.Code)
+		s.sendError(dev, "PAIR_CODE_INVALID", "pairing code is invalid or expired", requestID)
+		return
+	}
+	target, online := s.mainOf(entry.DeviceID), s.mainOf(entry.DeviceID) != nil
+	if !online || entry.DeviceID == dev.id {
+		s.sendError(dev, "TARGET_OFFLINE", "target device is offline", requestID)
+		return
+	}
+	delete(s.pairCodes, msg.Code)
+	s.pairReqs[inner.PairRequestID] = &pairRequest{
+		ID: inner.PairRequestID, From: dev.id, FromRole: dev.role, To: entry.DeviceID,
+		Request:   append(json.RawMessage(nil), msg.Request...),
+		ExpiresAt: time.Now().Add(pairRequestTTL),
+	}
+	send(target.conn, map[string]any{"type": "pair-incoming", "pairRequestId": inner.PairRequestID, "request": msg.Request})
+	send(dev.conn, map[string]any{"type": "pair-result", "requestId": requestID, "pairRequestId": inner.PairRequestID, "outcome": "delivered"})
+}
+
+func (s *server) handlePairResolve(dev *device, pairRequestID string, accept bool, deviceRecord json.RawMessage) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	req := s.pairReqs[pairRequestID]
+	if req == nil || req.To != dev.id || req.ExpiresAt.Before(time.Now()) {
+		s.sendError(dev, "PAIR_CODE_EXPIRED", "pairing request is unknown or expired", pairRequestID)
+		return
+	}
+	delete(s.pairReqs, pairRequestID)
+	requesterDev := s.online[onlineKey(req.From, req.FromRole)]
+	if !accept {
+		if requesterDev != nil {
+			send(requesterDev.conn, pairResult(pairRequestID, "rejected", nil))
+		}
+		return
+	}
+	if len(deviceRecord) == 0 {
+		s.sendError(dev, "PROTOCOL", "device record required to accept", pairRequestID)
+		return
+	}
+	s.state.Pairs[pairKey(req.From, req.To)] = true
+	s.saveLocked()
+	log.Printf("pair established %s <-> %s", req.From, req.To)
+	if requesterDev != nil {
+		send(requesterDev.conn, pairResult(pairRequestID, "accepted", deviceRecord))
+	}
+}
+
+func (s *server) otherSide(st *stream, me string) string {
+	if st.A == me {
+		return st.B
+	}
+	return st.A
+}
+
+func (s *server) handleStreamOpen(dev *device, streamID, targetID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.isPaired(dev.id, targetID) {
+		s.sendError(dev, "NOT_PAIRED", "devices are not paired", streamID)
+		return
+	}
+	target, online := s.mainOf(targetID), s.mainOf(targetID) != nil
+	if !online {
+		s.sendError(dev, "TARGET_OFFLINE", "target device is offline", streamID)
+		return
+	}
+	count := 0
+	for _, st := range s.streams {
+		if st.A == dev.id || st.B == dev.id {
+			count++
+		}
+	}
+	if count >= maxStreamsPerDevice {
+		s.sendError(dev, "RATE_LIMITED", "too many open streams", streamID)
+		return
+	}
+	if _, exists := s.streams[streamID]; exists {
+		s.sendError(dev, "PROTOCOL", "stream id already in use", streamID)
+		return
+	}
+	s.streams[streamID] = &stream{ID: streamID, A: dev.id, B: targetID}
+	send(target.conn, map[string]any{"type": "stream-open", "streamId": streamID, "sourceDeviceId": dev.id})
+}
+
+func (s *server) handleStreamFrame(dev *device, streamID, data string) {
+	if len(data) > base64.StdEncoding.EncodedLen(maxStreamChunkBytes) {
+		s.sendError(dev, "PROTOCOL", "stream chunk too large", streamID)
+		return
+	}
+	s.mu.Lock()
+	st := s.streams[streamID]
+	if st == nil {
+		s.mu.Unlock()
+		return
+	}
+	peer := s.streamPeer(st, dev.id)
+	s.mu.Unlock()
+	if peer != nil && (st.A == dev.id || st.B == dev.id) {
+		send(peer.conn, map[string]any{"type": "stream-frame", "streamId": streamID, "data": data})
+	}
+}
+
+func (s *server) handleStreamClose(dev *device, streamID string) {
+	s.mu.Lock()
+	st := s.streams[streamID]
+	if st == nil || (st.A != dev.id && st.B != dev.id) {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.streams, streamID)
+	peer := s.streamPeer(st, dev.id)
+	s.mu.Unlock()
+	if peer != nil {
+		send(peer.conn, map[string]any{"type": "stream-close", "streamId": streamID})
+	}
+}
+
+// handleRevoke：一端撤销配对。中继删除配对关系、关掉两端之间的流，并通知对方。
+func (s *server) handleRevoke(dev *device, targetID string) {
+	s.mu.Lock()
+	key := pairKey(dev.id, targetID)
+	_, wasPaired := s.state.Pairs[key]
+	if wasPaired {
+		delete(s.state.Pairs, key)
+		s.saveLocked()
+	}
+	var closed []*stream
+	for id, st := range s.streams {
+		if (st.A == dev.id && st.B == targetID) || (st.A == targetID && st.B == dev.id) {
+			closed = append(closed, st)
+			delete(s.streams, id)
+		}
+	}
+	target := s.mainOf(targetID)
+	s.mu.Unlock()
+	for _, st := range closed {
+		if peer := s.streamPeer(st, dev.id); peer != nil {
+			send(peer.conn, map[string]any{"type": "stream-close", "streamId": st.ID})
+		}
+	}
+	if target != nil {
+		send(target.conn, map[string]any{"type": "revoked", "byDeviceId": dev.id})
+	}
+	if wasPaired {
+		log.Printf("pair revoked %s -> %s", dev.id, targetID)
+	}
+}
+
+func (s *server) disconnect(dev *device) {
+	s.mu.Lock()
+	key := onlineKey(dev.id, dev.role)
+	owned := dev.id != "" && s.online[key] == dev
+	if owned {
+		delete(s.online, key)
+		for id, req := range s.pairReqs {
+			if req.From == dev.id || req.To == dev.id {
+				delete(s.pairReqs, id)
+			}
+		}
+		for key := range s.state.Pairs {
+			parts := strings.SplitN(key, "|", 2)
+			if len(parts) == 2 && (parts[0] == dev.id || parts[1] == dev.id) {
+				peerID := parts[0]
+				if peerID == dev.id {
+					peerID = parts[1]
+				}
+				if peer := s.mainOf(peerID); peer != nil && !s.anyOnline(dev.id) {
+					send(peer.conn, map[string]any{"type": "presence", "deviceId": dev.id, "online": false})
+				}
+			}
+		}
+	}
+	var orphans []*stream
+	for id, st := range s.streams {
+		if st.A == dev.id || st.B == dev.id {
+			orphans = append(orphans, st)
+			delete(s.streams, id)
+		}
+	}
+	s.mu.Unlock()
+	for _, st := range orphans {
+		s.mu.Lock()
+		peer := s.streamPeer(st, dev.id)
+		s.mu.Unlock()
+		if peer != nil {
+			send(peer.conn, map[string]any{"type": "stream-close", "streamId": st.ID})
+		}
+	}
+}
+
+func (s *server) serveWS(w http.ResponseWriter, r *http.Request) {
+	conn, ok := wsUpgrade(w, r)
+	if !ok {
+		return
+	}
+	dev := &device{conn: conn}
+	_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+	first := true
+	defer func() {
+		s.disconnect(dev)
+		conn.Close()
+	}()
+	for {
+		opcode, data, err := conn.readMessage()
+		if err != nil || opcode != 0x1 {
+			return
+		}
+		var msg envelope
+		if json.Unmarshal(data, &msg) != nil {
+			send(conn, relayError("PROTOCOL", "malformed message", ""))
+			return
+		}
+		if first {
+			first = false
+			if msg.Type != "auth" {
+				send(conn, relayError("AUTH_FAILED", "first message must be auth", ""))
+				return
+			}
+			var auth authMsg
+			if json.Unmarshal(data, &auth) != nil {
+				send(conn, relayError("AUTH_FAILED", "malformed auth", ""))
+				return
+			}
+			if err := s.handleAuth(dev, auth); err != nil {
+				log.Printf("auth rejected: %v", err)
+				send(conn, relayError("AUTH_FAILED", "authentication failed", ""))
+				return
+			}
+			_ = conn.SetReadDeadline(time.Time{})
+			continue
+		}
+		switch msg.Type {
+		case "ping":
+			var ping struct {
+				ClientTs int64 `json:"clientTs"`
+			}
+			_ = json.Unmarshal(data, &ping)
+			send(conn, map[string]any{"type": "pong", "clientTs": ping.ClientTs})
+		case "pair-code-create":
+			s.handlePairCodeCreate(dev, msg.RequestID)
+		case "pair-request":
+			var pr pairRequestMsg
+			if json.Unmarshal(data, &pr) != nil {
+				s.sendError(dev, "PROTOCOL", "malformed pair-request", msg.RequestID)
+				continue
+			}
+			s.handlePairRequest(dev, pr, msg.RequestID)
+		case "pair-resolve":
+			s.handlePairResolve(dev, msg.PairRequestID, msg.Accept, msg.Device)
+		case "stream-open":
+			s.handleStreamOpen(dev, msg.StreamID, msg.TargetID)
+		case "stream-frame":
+			s.handleStreamFrame(dev, msg.StreamID, msg.Data)
+		case "stream-close":
+			s.handleStreamClose(dev, msg.StreamID)
+		case "revoke":
+			s.handleRevoke(dev, msg.TargetID)
+		default:
+			s.sendError(dev, "PROTOCOL", "unknown message type", msg.RequestID)
+		}
+	}
+}
+
+func main() {
+	listen := os.Getenv("RELAY_LISTEN")
+	if listen == "" {
+		listen = "127.0.0.1:48731"
+	}
+	statePath := os.Getenv("RELAY_STATE_FILE")
+	if statePath == "" {
+		statePath = "device-relay-state.json"
+	}
+	s := &server{
+		state:     loadState(statePath),
+		statePath: statePath,
+		online:    map[string]*device{},
+		pairReqs:  map[string]*pairRequest{},
+		pairCodes: map[string]*pairCode{},
+		streams:   map[string]*stream{},
+	}
+	go func() {
+		for range time.Tick(30 * time.Second) {
+			now := time.Now()
+			s.mu.Lock()
+			for id, req := range s.pairReqs {
+				if req.ExpiresAt.Before(now) {
+					delete(s.pairReqs, id)
+				}
+			}
+			for code, entry := range s.pairCodes {
+				if entry.ExpiresAt.Before(now) {
+					delete(s.pairCodes, code)
+				}
+			}
+			s.mu.Unlock()
+		}
+	}()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		fmt.Fprintf(w, "ok devices=%d online=%d streams=%d\n", len(s.state.Devices), s.onlineCount(), len(s.streams))
+	})
+	mux.HandleFunc("/v1/ws", s.serveWS)
+	log.Printf("paired-device relay listening on %s", listen)
+	log.Fatal(http.ListenAndServe(listen, mux))
+}

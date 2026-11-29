@@ -4,6 +4,12 @@ import {
   type PreinstalledToolsCommand,
   type PreinstalledToolsState,
 } from "@zcode/shared/preinstalled-tools";
+import {
+  pairingRequestSchema,
+  type PairingRequest,
+  type PairedDeviceRecord,
+} from "@zcode/shared/paired-devices";
+import type { PairedDeviceSelf } from "@zcode/shared/paired-devices";
 import { installPluginSandboxHostBridge } from "./pluginSandbox/hostBridge.js";
 import type {
   ExtensionNotificationClick,
@@ -319,6 +325,39 @@ contextBridge.exposeInMainWorld("zcode", {
       requestId,
       ...(context ? context : {}),
     }),
+  listPairedDevices: async (): Promise<PairedDeviceRecord[]> =>
+    ipcRenderer.invoke(PlatformChannels.ListPairedDevices),
+  getPairedDeviceSelf: async (): Promise<PairedDeviceSelf> =>
+    ipcRenderer.invoke(PlatformChannels.GetPairedDeviceSelf),
+  createPairedDevicePairingCode: async () =>
+    ipcRenderer.invoke(PlatformChannels.CreatePairedDevicePairingCode),
+  listDiscoveredPairedDevices: async (): Promise<
+    { deviceId: string; displayName: string; host: string; port: number }[]
+  > => ipcRenderer.invoke(PlatformChannels.ListDiscoveredPairedDevices),
+  onDiscoveredPairedDevicesChanged: (callback: () => void) => {
+    const handler = () => callback();
+    ipcRenderer.on(PlatformChannels.DiscoveredPairedDevicesChanged, handler);
+    return () => ipcRenderer.removeListener(PlatformChannels.DiscoveredPairedDevicesChanged, handler);
+  },
+  setPairedDeviceRelayUrl: (options: { url: string }) =>
+    ipcRenderer.invoke(PlatformChannels.SetPairedDeviceRelayUrl, options),
+  renamePairedDevice: (options: { deviceId: string; displayName: string }) =>
+    ipcRenderer.invoke(PlatformChannels.RenamePairedDevice, options),
+  requestPairedDevicePairing: (options: { code?: string; host?: string; port?: number }) =>
+    ipcRenderer.invoke(PlatformChannels.RequestPairedDevicePairing, options),
+  resolvePairedDevicePairing: (options: { pairRequestId: string; accept: boolean }) =>
+    ipcRenderer.invoke(PlatformChannels.ResolvePairedDevicePairing, options),
+  removePairedDevice: (options: { deviceId: string }) =>
+    ipcRenderer.invoke(PlatformChannels.RemovePairedDevice, options),
+  onPairedDevicePairingRequested: (callback: (request: PairingRequest) => void) => {
+    const handler = (_event: unknown, value: unknown) => {
+      const parsed = pairingRequestSchema.safeParse(value);
+      if (parsed.success) callback(parsed.data);
+    };
+    ipcRenderer.on(PlatformChannels.PairedDevicePairingRequested, handler);
+    return () =>
+      ipcRenderer.removeListener(PlatformChannels.PairedDevicePairingRequested, handler);
+  },
   requestSourceSettingsAttachment: (sourceServerId: string) =>
     ipcRenderer.invoke(PlatformChannels.RequestSourceSettingsAttachment, {
       sourceServerId,

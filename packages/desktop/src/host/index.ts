@@ -193,6 +193,9 @@ import {
 import { connectServerRemote, type ServerRemoteConnection } from "./serverRemoteConnection.js";
 import { bindBotGroupTaskScope } from "./botGroupTaskScope.js";
 import { createWindowHostAttachmentRegistry } from "./windowHostAttachmentRegistry.js";
+import { createPairedDeviceAttachmentServer } from "./pairedDeviceWorkspaceIdentity.js";
+import { connectPairedDevice } from "./pairedDeviceConnection.js";
+import { parsePairedDeviceServerTarget } from "@zcode/shared/paired-devices";
 import {
   exposeWindowHostAttachmentServices,
   createWindowHostTerminalOwners,
@@ -2053,7 +2056,19 @@ async function createWindowRemoteConnectionHandle(params: {
       getBots: () => activeServices?.getOptional(IBotsService),
     });
     try {
-      connection = await connectServerRemote(admission.target, {
+      const pairedDevice = parsePairedDeviceServerTarget(params.target);
+      if (pairedDevice) {
+        // 配对设备：桌面 Host ↔ 桌面 Host 的端到端会话。它复用 server 目标与 server 分支的
+        // 服务集合 / registry / attachment 装配，但不走 Source Server 的部署、探测与升级链。
+        connection = await connectPairedDevice(params.target, {
+          signal: params.signal,
+          onClose: () => {
+            sourceClosed = true;
+            detachOwnSourceSettings();
+            notifyClose({ exitCode: null, signal: null, recoverable: true });
+          },
+        });
+      } else connection = await connectServerRemote(admission.target, {
         signal: params.signal,
         fetchImpl: requireActiveHostApiNetworkTransport().fetch,
         commitMembership: admission.commit,
@@ -2883,8 +2898,17 @@ function exposeServicesOnMessagePort(
   const webRemoteProjectTreeRetention = isWebRemoteAttachment
     ? webRemoteProjectTreeActivity.retain()
     : undefined;
+  // paired-device scope 的 identity 映射与凭据拒绝都包在 ChannelServer 外层，
+  // 使下方的 attachment 装配逻辑与 local scope 保持同一条路径。
+  const pairedDeviceServer =
+    attachmentScope.kind === "paired-device"
+      ? createPairedDeviceAttachmentServer({
+          inner: server,
+          deviceId: attachmentScope.deviceId,
+        })
+      : server;
   exposeWindowHostAttachmentServices({
-    server,
+    server: pairedDeviceServer,
     services,
     overrides,
     clientMode,
@@ -2968,6 +2992,14 @@ const windowHostAttachmentRegistry = createWindowHostAttachmentRegistry<
             ?.listStates()
             .find((state) => state.sourceServerId === scope.sourceServerId)?.updatedAt ?? 1,
       };
+    }
+    if (scope.kind === "paired-device") {
+      // 配对设备 attachment 复用本机 local services（项目/会话/任务的事实源），但 scope kind
+      // 不是 local，因此 exposeServicesOnMessagePort 不会授予 local-desktop 的凭据恢复权限。
+      if (!activeServices) {
+        throw new Error("local services 尚未初始化");
+      }
+      return { services: activeServices, generation: 1 };
     }
     const session = windowRemoteConnectionRegistry.getSession(scope.remoteSessionId);
     if (!session) {

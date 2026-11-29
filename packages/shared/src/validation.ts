@@ -791,6 +791,9 @@ export const windowHostAttachmentScopeSchema = z.discriminatedUnion("kind", [
       workspaceIdentity: nonEmptyStringSchema,
     })
     .strict(),
+  // 配对设备 attachment：复用 local services，但 scope kind 不是 local，
+  // 因此不获得 local-desktop 的凭据恢复权限（见 windowHostAttachmentRpcPolicy）。
+  z.object({ kind: z.literal("paired-device"), deviceId: nonEmptyStringSchema }).strict(),
 ]);
 export type WindowHostAttachmentScope = z.infer<typeof windowHostAttachmentScopeSchema>;
 

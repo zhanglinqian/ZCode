@@ -1,0 +1,122 @@
+/**
+ * paired-devices 对外契约：设备身份、配对、中枢殿中继 wire 与端到端会话帧。
+ *
+ * 不变量：
+ * - 私钥永不离开设备；这里出现的只有公钥、设备 ID 与短期配对码。
+ * - 中继只路由 `frame`，不解析 `payload`；业务 RPC 永远以密文出现在中继上。
+ * - 所有 schema 均 strict；服务端新增字段必须先在这里登记，否则客户端 fail-closed。
+ */
+import { z } from "zod";
+
+/** 设备 ID：设备首次启用时在本机生成的随机 32 位 hex，与密钥对一一对应。 */
+export const pairedDeviceIdSchema = z.string().regex(/^[0-9a-f]{32}$/);
+export type PairedDeviceId = z.infer<typeof pairedDeviceIdSchema>;
+
+/** SPKI 公钥的 base64（无换行）；算法固定为 Ed25519。 */
+export const pairedDevicePublicKeySchema = z
+  .string()
+  .min(1)
+  .max(1024)
+  .regex(/^[A-Za-z0-9+/]+={0,2}$/);
+export type PairedDevicePublicKey = z.infer<typeof pairedDevicePublicKeySchema>;
+
+export const pairedDevicePlatformSchema = z.enum(["darwin", "win32", "linux"]);
+export type PairedDevicePlatform = z.infer<typeof pairedDevicePlatformSchema>;
+
+/** 控制端本地持久化的一个已配对设备。公钥是后续认证的唯一依据。 */
+export const pairedDeviceRecordSchema = z.object({
+  deviceId: pairedDeviceIdSchema,
+  displayName: z.string().trim().min(1).max(80),
+  platform: pairedDevicePlatformSchema,
+  appVersion: z.string().max(40),
+  publicKey: pairedDevicePublicKeySchema,
+  /** Unix 毫秒。 */
+  pairedAt: z.number().int().nonnegative(),
+  /** 局域网直连入口；由发起方记录自己连过的地址。经中继配对或地址未知时缺省。 */
+  lanEndpoint: z
+    .object({ host: z.string().min(1).max(255), port: z.number().int().min(1).max(65535) })
+    .strict()
+    .optional(),
+});
+export type PairedDeviceRecord = z.infer<typeof pairedDeviceRecordSchema>;
+
+/**
+ * 配对码：125 bit 熵的 base32（Crockford 字母表，去 I/L/O/U），分 5 组便于手动输入。
+ * 短时、单次成功后失效；服务端只保存其 SHA-256。
+ */
+export const PAIRING_CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+export const PAIRING_CODE_PATTERN = /^[0-9A-HJKMNP-TV-Z]{5}(-[0-9A-HJKMNP-TV-Z]{5}){4}$/;
+
+/** 把用户输入归一成标准配对码；长度或字母表不合法返回 null。 */
+export function normalizePairingCodeInput(input: string): string | null {
+  const normalized = input
+    .toUpperCase()
+    .replace(/[^0-9A-Z]/g, "")
+    .split("")
+    .map((char) => ({ O: "0", I: "1", L: "1", U: "V" })[char] ?? char)
+    .join("");
+  if (normalized.length !== 25) {
+    return null;
+  }
+  const code = normalized.match(/.{5}/g)?.join("-") ?? "";
+  return PAIRING_CODE_PATTERN.test(code) ? code : null;
+}
+
+export const pairingCodeSchema = z
+  .object({
+    code: z.string().regex(PAIRING_CODE_PATTERN),
+    /** Unix 毫秒；过期后服务端拒绝且客户端不得继续展示。 */
+    expiresAt: z.number().int().positive(),
+  })
+  .strict();
+export type PairingCode = z.infer<typeof pairingCodeSchema>;
+
+/** 配对申请中被申请方看到的内容；全部来自发起方自己的声明与签名公钥。 */
+export const pairingRequestSchema = z
+  .object({
+    pairRequestId: z.string().min(8).max(80),
+    requester: z
+      .object({
+        deviceId: pairedDeviceIdSchema,
+        displayName: z.string().trim().min(1).max(80),
+        platform: pairedDevicePlatformSchema,
+        appVersion: z.string().max(40),
+        publicKey: pairedDevicePublicKeySchema,
+      })
+      .strict(),
+    /** Unix 毫秒。 */
+    requestedAt: z.number().int().positive(),
+    /** 发起方设备私钥对 pairingRequestSigningPayload(requester) 的 Ed25519 签名（base64）。 */
+    signature: z.string().min(1).max(200),
+  })
+  .strict();
+export type PairingRequest = z.infer<typeof pairingRequestSchema>;
+export type PairingRequester = PairingRequest["requester"];
+
+/** 配对申请的签名对象：字段顺序固定，两端与中继都用同一个函数拼。 */
+export function pairingRequestSigningPayload(requester: PairingRequester): string {
+  return [
+    "zcode-paired-pair/v1",
+    requester.deviceId,
+    requester.displayName,
+    requester.platform,
+    requester.appVersion,
+    requester.publicKey,
+  ].join("\n");
+}
+
+/** 本机设备信息：用于设置页展示与让对端发起配对。inboundPort 为 null 表示本机未开启入站监听。 */
+export const pairedDeviceSelfSchema = z
+  .object({
+    deviceId: pairedDeviceIdSchema,
+    displayName: z.string().min(1).max(80),
+    platform: pairedDevicePlatformSchema,
+    publicKey: pairedDevicePublicKeySchema,
+    inboundPort: z.number().int().positive().nullable(),
+    /** 中枢殿中继地址；未配置为 null。 */
+    relayUrl: z.string().url().nullable(),
+    /** 中继当前是否已完成鉴权。 */
+    relayOnline: z.boolean(),
+  })
+  .strict();
+export type PairedDeviceSelf = z.infer<typeof pairedDeviceSelfSchema>;

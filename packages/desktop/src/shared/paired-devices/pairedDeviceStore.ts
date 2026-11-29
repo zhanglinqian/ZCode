@@ -1,0 +1,86 @@
+import { createCredentialService } from "@zcode/services/node";
+import {
+  pairedDeviceRecordSchema,
+  type PairedDeviceId,
+  type PairedDevicePublicKey,
+  type PairedDeviceRecord,
+} from "@zcode/shared/paired-devices";
+
+const RECORDS_CREDENTIAL_KEY = "paired-devices:records:v1";
+
+/**
+ * 已配对设备目录（Main 进程唯一 owner）。
+ *
+ * 放在系统凭据密文里而不是 AppSettings：AppSettings 会被旧版本整份写回而丢弃未知字段，
+ * 配对关系一旦丢失对端就需要重新批准；凭据文件没有这种回写路径。
+ */
+export interface PairedDeviceStore {
+  list(): Promise<PairedDeviceRecord[]>;
+  /** 同一 deviceId 以新记录覆盖（重新配对即轮换公钥）。 */
+  upsert(record: PairedDeviceRecord): Promise<void>;
+  remove(deviceId: PairedDeviceId): Promise<void>;
+  /** 入站握手用的查表：未配对或已撤销返回 undefined。 */
+  resolvePublicKey(deviceId: PairedDeviceId): Promise<PairedDevicePublicKey | undefined>;
+}
+
+let singletonStore: PairedDeviceStore | undefined;
+
+/**
+ * 进程内唯一实例。目录带内存缓存，若每个调用点各建一份，写入与读取会落在不同缓存上，
+ * 表现为「改名/撤销返回成功但列表不变」。需要独立实例的测试可用 createIsolatedPairedDeviceStore。
+ */
+export function createPairedDeviceStore(): PairedDeviceStore {
+  singletonStore ??= createIsolatedPairedDeviceStore();
+  return singletonStore;
+}
+
+export function createIsolatedPairedDeviceStore(): PairedDeviceStore {
+  const credentials = createCredentialService();
+  let cache: Promise<PairedDeviceRecord[]> | undefined;
+  let writeChain: Promise<unknown> = Promise.resolve();
+
+  const read = (): Promise<PairedDeviceRecord[]> => {
+    cache ??= (async () => {
+      const stored = await credentials.loadMany([RECORDS_CREDENTIAL_KEY]);
+      const raw = stored[RECORDS_CREDENTIAL_KEY];
+      if (!raw) return [];
+      try {
+        // 单条损坏不应丢掉整份配对关系：逐条校验，跳过非法项。
+        const items: unknown = JSON.parse(raw);
+        if (!Array.isArray(items)) return [];
+        return items.flatMap((item) => {
+          const record = pairedDeviceRecordSchema.safeParse(item);
+          return record.success ? [record.data] : [];
+        });
+      } catch {
+        return [];
+      }
+    })();
+    return cache;
+  };
+
+  const mutate = (
+    change: (current: PairedDeviceRecord[]) => PairedDeviceRecord[],
+  ): Promise<void> => {
+    // 串行化写操作；缓存在写入成功后才替换，失败时保留旧值。
+    const operation = writeChain.then(async () => {
+      const current = await read();
+      const next = change(current);
+      await credentials.updateMany({ [RECORDS_CREDENTIAL_KEY]: JSON.stringify(next) });
+      cache = Promise.resolve(next);
+    });
+    writeChain = operation.catch(() => undefined);
+    return operation;
+  };
+
+  return {
+    list: read,
+    upsert: (record) =>
+      mutate((current) => [record, ...current.filter((item) => item.deviceId !== record.deviceId)]),
+    remove: (deviceId) => mutate((current) => current.filter((item) => item.deviceId !== deviceId)),
+    async resolvePublicKey(deviceId) {
+      const record = (await read()).find((item) => item.deviceId === deviceId);
+      return record?.publicKey;
+    },
+  };
+}

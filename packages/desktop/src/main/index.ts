@@ -332,6 +332,26 @@ import {
 // “System credential storage is unavailable”，分不清模块加载、系统库读写还是文件层，
 // 排查需要多轮用户侧探针。Main 是系统库唯一 owner，在首次访问凭据前注册观察者：
 // 每次密钥加载失败记录一条受控诊断（阶段 + 错误码），不含密钥、路径或原生错误正文。
+import {
+  createLanDiscovery,
+  createPairedDeviceStore,
+  createRelayClient,
+  getOrCreateDeviceIdentity,
+  getPairedDeviceRelayUrl,
+  renamePairedDevice,
+  requestPairedDevicePairing,
+  revokePairedDevice,
+  setPairedDeviceRelayUrl,
+  startInboundPairedDeviceAcceptor,
+  type LanDiscovery,
+  type PairedDeviceInboundAcceptor,
+  type RelayClient,
+} from "./paired-devices/index.js";
+import type { PairedDeviceRecord, PairingRequest } from "@zcode/shared/paired-devices";
+// 修复原因：3.18.2 Windows 用户 Credential Manager 已满时 CredWrite 失败，日志只有统一的
+// “System credential storage is unavailable”，分不清模块加载、系统库读写还是文件层，
+// 排查需要多轮用户侧探针。Main 是系统库唯一 owner，在首次访问凭据前注册观察者：
+// 每次密钥加载失败记录一条受控诊断（阶段 + 错误码），不含密钥、路径或原生错误正文。
 observeCredentialKeyFailures((diagnostic) =>
   logger.warn("[credential] 系统凭据库密钥加载失败", diagnostic),
 );
@@ -981,6 +1001,296 @@ const webRemoteControlSharedHostAttachments = createWebRemoteControlSharedHostAt
   attachRemoteWorkspaceSessionHost: remoteSessionManager.attachRemoteWorkspaceSessionHost,
   logger,
 });
+// 配对设备入站入口（多设备统一管理）。桌面端默认开启：没有它本机就不能被其他设备配对。
+// 固定端口让已配对的对端在重启后仍能直连；端口被占用时退回系统分配端口（配对码里会带实际端口）。
+const DEFAULT_PAIRED_DEVICE_PORT = 47310;
+const pairedDeviceStore = createPairedDeviceStore();
+const configuredPairedDevicePort = Number.parseInt(
+  process.env["ZCODE_PAIRED_DEVICES_INBOUND_PORT"] ?? "",
+  10,
+);
+function createPairedDeviceAcceptor(port: number): PairedDeviceInboundAcceptor {
+  return startInboundPairedDeviceAcceptor({
+    identity: getOrCreateDeviceIdentity,
+    resolvePeerPublicKey: pairedDeviceStore.resolvePublicKey,
+    savePeer: (record) => pairedDeviceStore.upsert(record),
+    onPairingRequest: (pending) =>
+      presentIncomingPairedDevicePairing(pending.request, pending.resolve),
+    getPrimaryHostProcess: () => {
+      const [primaryWindow] = BrowserWindow.getAllWindows();
+      return primaryWindow ? windowHostProcessMap.get(primaryWindow.webContents.id) : undefined;
+    },
+    port,
+    logger,
+  });
+}
+const pairedDeviceInboundAcceptor = createPairedDeviceAcceptor(
+  Number.isInteger(configuredPairedDevicePort) && configuredPairedDevicePort > 0
+    ? configuredPairedDevicePort
+    : DEFAULT_PAIRED_DEVICE_PORT,
+);
+// 端口冲突回退后 acceptor 实例会更换，所有入口都经这个引用取当前实例。
+const pairedDeviceInboundAcceptorRef: { current: PairedDeviceInboundAcceptor } = {
+  current: pairedDeviceInboundAcceptor,
+};
+let pairedDeviceInboundPortValue: number | null = null;
+// 等待用户裁决的配对申请；acceptor 的 60 秒超时会自行清理并关闭连接，这里只做幂等删除。
+const incomingPairingResolvers = new Map<string, (accept: boolean) => Promise<boolean>>();
+void pairedDeviceInboundAcceptor
+  .start()
+  .catch(async (error: unknown) => {
+    logger.warn(
+      `[paired-devices] default port unavailable, falling back to an OS-assigned port: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    // 端口冲突：换成系统分配端口再启动一次；仍失败只记录，不影响应用其余功能。
+    await pairedDeviceInboundAcceptor.stop();
+    const retry = createPairedDeviceAcceptor(0);
+    pairedDeviceInboundAcceptorRef.current = retry;
+    return retry.start();
+  })
+  .then((result) => {
+    pairedDeviceInboundPortValue = result?.port ?? null;
+    if (pairedDeviceInboundPortValue) startPairedDeviceLanDiscovery(pairedDeviceInboundPortValue);
+  })
+  .catch((error: unknown) => {
+    logger.error("[paired-devices] failed to start inbound acceptor", error);
+  });
+// 局域网发现：广播本机的直连端口，并跟踪已配对设备的当前地址（换网/换 IP 后直连仍然可用）。
+let pairedDeviceLanDiscovery: LanDiscovery | undefined;
+function startPairedDeviceLanDiscovery(port: number): void {
+  if (pairedDeviceLanDiscovery) return;
+  void getOrCreateDeviceIdentity()
+    .then((identity) => {
+      pairedDeviceLanDiscovery = createLanDiscovery({ identity, logger });
+      pairedDeviceLanDiscovery.advertise(port);
+      pairedDeviceLanDiscovery.onUpdated(() => {
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!win.isDestroyed())
+            win.webContents.send(PlatformChannels.DiscoveredPairedDevicesChanged);
+        }
+        // 已配对设备出现在局域网里：更新它的直连地址，连接时优先直连。
+        const found = pairedDeviceLanDiscovery?.list() ?? [];
+        void pairedDeviceStore
+          .list()
+          .then((records) =>
+            Promise.all(
+              records.flatMap((record) => {
+                const hit = found.find((item) => item.deviceId === record.deviceId);
+                return hit &&
+                  (record.lanEndpoint?.host !== hit.host || record.lanEndpoint?.port !== hit.port)
+                  ? [
+                      pairedDeviceStore.upsert({
+                        ...record,
+                        lanEndpoint: { host: hit.host, port: hit.port },
+                      }),
+                    ]
+                  : [];
+              }),
+            ),
+          )
+          .catch((error: unknown) =>
+            logger.warn("[paired-devices] lan endpoint refresh failed", error),
+          );
+      });
+      return pairedDeviceLanDiscovery;
+    })
+    .catch((error: unknown) => {
+      logger.warn("[paired-devices] lan discovery unavailable", error);
+    });
+}
+ipcMain.handle(PlatformChannels.ListDiscoveredPairedDevices, () =>
+  (pairedDeviceLanDiscovery?.list() ?? []).map((item) => ({ ...item })),
+);
+app.on("will-quit", () => {
+  pairedDeviceLanDiscovery?.stop();
+  void pairedDeviceInboundAcceptorRef.current.stop();
+});
+
+// 配对设备的 renderer ↔ main 通道。Main 只做设备目录、配对裁决与 acceptor 的转发，不持业务状态。
+ipcMain.handle(PlatformChannels.ListPairedDevices, () => pairedDeviceStore.list());
+// 中枢殿中继客户端（Main 侧）：承担「被配对」与「被连接」的入站方向；发起方的出站连接由 Host 自己的客户端完成。
+let pairedDeviceRelay: RelayClient | undefined;
+function startPairedDeviceRelay(): void {
+  pairedDeviceRelay?.stop();
+  pairedDeviceRelay = undefined;
+  void getPairedDeviceRelayUrl()
+    .then((url) => {
+      if (!url) return;
+      const client = createRelayClient({
+        url,
+        role: "main",
+        identity: getOrCreateDeviceIdentity,
+        logger,
+        onIncomingStream: (stream) =>
+          pairedDeviceInboundAcceptorRef.current.handleRelayStream(stream),
+        onPairingRequest: (pending) => {
+          void presentRelayPairingRequest(pending).catch((error: unknown) => {
+            logger.warn("[paired-devices] relay pairing request failed", error);
+            void pending.resolve(false);
+          });
+        },
+        onRevoked: (byDeviceId) => {
+          // 对端撤销了配对：只删除本机记录，不再回传撤销（否则两端会互相通知个不停）。
+          logger.info(`[paired-devices] pairing revoked by remote device=${byDeviceId}`);
+          void pairedDeviceStore
+            .remove(byDeviceId)
+            .catch((error: unknown) =>
+              logger.warn("[paired-devices] failed to apply remote revoke", error),
+            );
+        },
+      });
+      pairedDeviceRelay = client;
+      client.start();
+    })
+    .catch((error: unknown) => {
+      logger.warn("[paired-devices] failed to read relay url", error);
+    });
+}
+/** 经中继收到的配对申请：与局域网申请走同一个用户裁决弹窗，批准时把本机记录带回给发起方。 */
+async function presentRelayPairingRequest(pending: {
+  request: PairingRequest;
+  resolve: (accept: boolean, device?: PairedDeviceRecord) => Promise<void>;
+}): Promise<void> {
+  presentIncomingPairedDevicePairing(pending.request, async (accept) => {
+    if (!accept) {
+      await pending.resolve(false);
+      return false;
+    }
+    const identity = await getOrCreateDeviceIdentity();
+    await pending.resolve(true, {
+      deviceId: identity.deviceId,
+      displayName: identity.displayName,
+      platform: identity.platform,
+      appVersion: identity.appVersion,
+      publicKey: identity.publicKey,
+      pairedAt: Date.now(),
+    });
+    return true;
+  });
+}
+startPairedDeviceRelay();
+
+ipcMain.handle(PlatformChannels.GetPairedDeviceSelf, async () => {
+  const identity = await getOrCreateDeviceIdentity();
+  return {
+    deviceId: identity.deviceId,
+    displayName: identity.displayName,
+    platform: identity.platform,
+    publicKey: identity.publicKey,
+    inboundPort: pairedDeviceInboundPortValue,
+    relayUrl: (await getPairedDeviceRelayUrl()) ?? null,
+    relayOnline: pairedDeviceRelay?.online === true,
+  };
+});
+ipcMain.handle(PlatformChannels.CreatePairedDevicePairingCode, async () => {
+  try {
+    const { code, expiresAt } = await pairedDeviceInboundAcceptorRef.current.createPairingCode();
+    // 中继码只在已配置且已鉴权时提供；拿不到不影响局域网卡。
+    const relayCode = pairedDeviceRelay?.online
+      ? await Promise.race([
+          pairedDeviceRelay.createPairingCode(),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+        ])
+      : null;
+    return {
+      success: true,
+      code,
+      expiresAt,
+      ...(relayCode ? { relayCode: relayCode.code, relayExpiresAt: relayCode.expiresAt } : {}),
+    };
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : String(error) };
+  }
+});
+ipcMain.handle(
+  PlatformChannels.SetPairedDeviceRelayUrl,
+  async (_event, payload: { url: string }) => {
+    if (payload.url.trim() && !/^wss?:\/\//i.test(payload.url.trim())) {
+      return { success: false, error: "paired-device.relay.invalidUrl" };
+    }
+    try {
+      await setPairedDeviceRelayUrl(payload.url);
+      startPairedDeviceRelay();
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  },
+);
+ipcMain.handle(
+  PlatformChannels.RequestPairedDevicePairing,
+  async (_event, payload: { code?: string; host?: string; port?: number }) => {
+    try {
+      const relay = pairedDeviceRelay;
+      const device = await requestPairedDevicePairing({
+        code: payload.code,
+        host: payload.host,
+        port: payload.port,
+        viaRelay: relay
+          ? async (code) => {
+              await relay.whenOnline();
+              return relay.requestPair(code);
+            }
+          : undefined,
+      });
+      return { success: true, device };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.warn(`[paired-devices] pair request failed error=${message}`);
+      return { success: false, error: message };
+    }
+  },
+);
+ipcMain.handle(
+  PlatformChannels.ResolvePairedDevicePairing,
+  async (_event, payload: { pairRequestId: string; accept: boolean }) => {
+    const resolve = incomingPairingResolvers.get(payload.pairRequestId);
+    if (!resolve) return { resolved: false };
+    incomingPairingResolvers.delete(payload.pairRequestId);
+    return { resolved: await resolve(payload.accept === true) };
+  },
+);
+ipcMain.handle(
+  PlatformChannels.RenamePairedDevice,
+  async (_event, payload: { deviceId: string; displayName: string }) => {
+    try {
+      await renamePairedDevice(payload.deviceId, payload.displayName);
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  },
+);
+ipcMain.handle(
+  PlatformChannels.RemovePairedDevice,
+  async (_event, payload: { deviceId: string }) => {
+    // 先经中继通知对端（它不在线时中继仍会删除配对关系，之后不再把双方视为已配对），
+    // 再做本机撤销与局域网通知；中继这一步失败不阻止本机撤销。
+    if (pairedDeviceRelay?.online) {
+      try {
+        pairedDeviceRelay.revoke(payload.deviceId);
+      } catch (error) {
+        logger.warn("[paired-devices] relay revoke failed", error);
+      }
+    }
+    await revokePairedDevice(payload.deviceId);
+  },
+);
+function presentIncomingPairedDevicePairing(
+  request: PairingRequest,
+  resolve: (accept: boolean) => Promise<boolean>,
+): void {
+  const [primaryWindow] = BrowserWindow.getAllWindows();
+  if (!primaryWindow || primaryWindow.isDestroyed()) {
+    // 没有窗口就没有人能批准；立即拒绝，不让发起方等到超时。
+    void resolve(false);
+    return;
+  }
+  incomingPairingResolvers.set(request.pairRequestId, resolve);
+  const timer = setTimeout(() => incomingPairingResolvers.delete(request.pairRequestId), 65_000);
+  timer.unref();
+  primaryWindow.webContents.send(PlatformChannels.PairedDevicePairingRequested, request);
+}
 const deviceMid = ensureDesktopDeviceMidSync();
 // 帮助和灰度共用当前凭据来源，但分别维护各自裁剪后的配置缓存。
 const readHelpConfig = createDesktopHelpConfigReader({

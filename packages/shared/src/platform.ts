@@ -913,6 +913,48 @@ export interface IPlatformService {
   /** 检查目录是否已在其他窗口打开；如果是则激活该窗口并切到对应 tab */
   activateOrSetWorkspace(path: string): Promise<{ activated: boolean }>;
 
+  /** 配对设备（多设备统一管理）。仅 Desktop 提供；Web 平台不实现。 */
+  listPairedDevices?(): Promise<import("./paired-devices/index.js").PairedDeviceRecord[]>;
+  getPairedDeviceSelf?(): Promise<import("./paired-devices/index.js").PairedDeviceSelf>;
+  createPairedDevicePairingCode?(): Promise<
+    | {
+        success: true;
+        code: string;
+        expiresAt: number;
+        relayCode?: string;
+        relayExpiresAt?: number;
+      }
+    | { success: false; error: string }
+  >;
+  /** 同一局域网内发现的其他设备及其当前直连地址。 */
+  listDiscoveredPairedDevices?(): Promise<
+    { deviceId: string; displayName: string; host: string; port: number }[]
+  >;
+  onDiscoveredPairedDevicesChanged?(callback: () => void): () => void;
+  /** 设置中枢殿中继地址；空字符串表示不使用中继。 */
+  setPairedDeviceRelayUrl?(options: {
+    url: string;
+  }): Promise<{ success: true } | { success: false; error: string }>;
+  renamePairedDevice?(options: {
+    deviceId: string;
+    displayName: string;
+  }): Promise<{ success: true } | { success: false; error: string }>;
+  requestPairedDevicePairing?(options: {
+    /** 对端展示的配对码：局域网长码或中继短码。 */
+    code?: string;
+    /** 局域网里发现的设备：按当前地址直连发起，对方仍需批准。 */
+    host?: string;
+    port?: number;
+  }): Promise<
+    | { success: true; device: import("./paired-devices/index.js").PairedDeviceRecord }
+    | { success: false; error: string }
+  >;
+  resolvePairedDevicePairing?(options: { pairRequestId: string; accept: boolean }): Promise<boolean>;
+  removePairedDevice?(options: { deviceId: string }): Promise<void>;
+  onPairedDevicePairingRequested?(
+    callback: (request: import("./paired-devices/index.js").PairingRequest) => void,
+  ): () => void;
+
   /** 建立远程连接（Desktop: 在当前窗口创建远程 session；Web: HTTP API） */
   connectRemote(
     options: RemoteTarget,

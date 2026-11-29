@@ -9,7 +9,8 @@ export function bindBotGroupTaskScope<T extends object>(
   if (scope.kind === "source-settings") {
     throw new Error("Source settings attachment does not provide bot task routing");
   }
-  return scope.kind === "local"
+  // 配对设备 attachment 复用本机 local services，路由字段由调用参数自带，与 local 同处理。
+  return scope.kind === "local" || scope.kind === "paired-device"
     ? params
     : {
         ...params,

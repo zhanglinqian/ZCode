@@ -85,3 +85,13 @@ apps/zcode-cli/packages/adapters/backup/
 
 # ZCode 运行时在本仓库根产生的会话计划目录（本地运行产物，非源码）
 .zcode/
+
+# paired-devices：项目引用构建会在源码目录旁输出声明产物（与上游 electronPort.* 同源现象），不入库
+packages/desktop/src/shared/paired-devices/*.d.ts
+packages/desktop/src/shared/paired-devices/*.d.ts.map
+packages/desktop/src/shared/paired-devices/*.js.map
+packages/desktop/src/shared/paired-devices/*.js
+packages/desktop/src/main/paired-devices/*.d.ts
+packages/desktop/src/main/paired-devices/*.d.ts.map
+packages/desktop/src/main/paired-devices/*.js.map
+packages/desktop/src/main/paired-devices/*.js

@@ -136,7 +136,7 @@ export function exposeWindowHostAttachmentServices(params: {
   services: ServiceCollection;
   clientMode: ZCodeAgentV4ClientMode;
   overrides?: ReadonlyMap<string, unknown>;
-  attachmentScope?: { kind: "local" | "remote" | "source-settings" };
+  attachmentScope?: { kind: "local" | "remote" | "source-settings" | "paired-device" };
   windowServices?: ServiceCollection;
   /** 手机窗口目录与 project 频道同样叠加实时交互，避免远端 scope 下列表缺「待处理」。 */
   decorateWindowProjectService?: (service: IProjectService) => IProjectService;

@@ -1,0 +1,28 @@
+/**
+ * paired-devices 对外契约：调用方要想正确调用就必须知道的一切都写在这里；其余对外不可见。
+ * 前置/后置与幂等性：
+ * - `startInboundPairedDeviceAcceptor`：同一时刻只允许一个监听；重复 start 抛错；stop 幂等。
+ * - 对端必须先通过设备签名握手，才会向主窗口 Host 请求 attachment；握手失败只关闭该连接。
+ * - 同一时刻只允许一个控制端；新控制端到来时旧连接被关闭（首期产品决定）。
+ */
+import type { PairedDeviceId } from "@zcode/shared/paired-devices";
+import type { ByteStream } from "../../shared/paired-devices/index.js";
+
+export interface PairedDeviceInboundPeer {
+  deviceId: PairedDeviceId;
+  sessionId: string;
+}
+
+export interface PairedDeviceInboundAcceptor {
+  /** 监听 LAN 端口；resolve 时已完成 bind。 */
+  start(): Promise<{ port: number }>;
+  stop(): Promise<void>;
+  /** 新的对端连接通过握手并挂到主窗口 Host 后触发。 */
+  onPeerAttached(listener: (peer: PairedDeviceInboundPeer) => void): () => void;
+  /** 处理一条经中枢殿中继到达的入站字节流（由中继客户端在收到 stream-open 时调用）。 */
+  handleRelayStream(stream: ByteStream): void;
+  /** 生成一枚本机的局域网配对码（短时、一次性）；acceptor 未启动时抛错。 */
+  createPairingCode(): Promise<{ code: string; expiresAt: number }>;
+  /** 裁决一条等待中的配对申请；该申请已超时或不存在时返回 false。 */
+  resolvePairing(pairRequestId: string, accept: boolean): Promise<boolean>;
+}
