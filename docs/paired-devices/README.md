@@ -141,3 +141,4 @@
 | 中继鉴权在服务器侧通过，客户端却收不到回帧 | WebSocket 握手劫持来的读写器带缓冲，写帧后没有刷新 | 每帧写完后 `Flush()` |
 | 经中继配对时发起方把「已批准」判为不合法 | 中继在这条消息里回了空 `requestId`，而契约要求至少 8 字符 | `requestId` 改为可选，结果只靠 `pairRequestId` 关联 |
 | 经中继的通道刚建好就断（`ChannelClient disposed`） | 中继把同一设备的第二条连接当成重复上线并踢掉第一条；而每台设备按设计有 main / host 两条连接 | 连接带角色，同一角色才替换，入站只投递给 main |
+| 正式安装后侧栏没有「已配对设备」入口（无报错、无日志） | 渲染层的 `platform` 不是 preload 的透传，而是 `createDesktopPlatform()` 逐个手工映射的；配对的 11 个方法只在 preload 和 `IPlatformService` 里加了，这一层没加，入口组件判断 `listPairedDevices` 为空后直接不渲染 | 在 `createDesktopPlatform()` 补齐映射。新增 bridge 的检查清单是四层：preload → shared 接口 → `desktopPlatform.ts` → Main 的 handler；「打包产物里能搜到字面量」不能证明入口会渲染 |
