@@ -1,4 +1,5 @@
 import { sanitizeRemoteConnectionLog, remoteConnectionFailureLogLevel } from "@zcode/shared";
+import { isPairedDeviceServerTarget } from "@zcode/shared/paired-devices";
 /* eslint-disable max-lines -- Main 的完整薄转发契约集中维护请求与端口关联。 */
 import { randomUUID } from "node:crypto";
 import { BrowserWindow, MessageChannelMain } from "electron";
@@ -598,15 +599,19 @@ export function createRemoteWorkspaceSessionManager(options: {
     };
     routesBySessionId.set(descriptor.remoteSessionId, route);
     const environmentKey = buildRemoteEnvironmentKey(descriptor.target);
-    const registration = providerProvisioningCoordinator.register(
-      environmentKey,
-      descriptor.remoteSessionId,
-      (trigger) =>
-        executeProviderProvisioning(child, descriptor.remoteSessionId, environmentKey, trigger),
-      descriptor.sourceServerId,
-    );
-    route.providerProvisioningDispose = registration.dispose;
-    route.initialAttachmentReady = registration.initialSync.then(() =>
+    // 配对设备是另一台用户自己的 ZCode，模型配置归它自己；不登记 Provider Provisioning，
+    // 否则首连会被目标端按设计拒绝的下发通道卡成失败。
+    const registration = isPairedDeviceServerTarget(descriptor.target)
+      ? undefined
+      : providerProvisioningCoordinator.register(
+          environmentKey,
+          descriptor.remoteSessionId,
+          (trigger) =>
+            executeProviderProvisioning(child, descriptor.remoteSessionId, environmentKey, trigger),
+          descriptor.sourceServerId,
+        );
+    if (registration) route.providerProvisioningDispose = registration.dispose;
+    route.initialAttachmentReady = (registration?.initialSync ?? Promise.resolve()).then(() =>
       attachRendererPort(pending.win, route, "connect"),
     );
     void route.initialAttachmentReady
@@ -666,25 +671,29 @@ export function createRemoteWorkspaceSessionManager(options: {
     // 配置变更由此补齐）；重连不是首连发布屏障，失败只记录 warning，不拆除已恢复的 Workspace。
     route.providerProvisioningDispose?.();
     const environmentKey = buildRemoteEnvironmentKey(descriptor.target);
-    const registration = providerProvisioningCoordinator.register(
-      environmentKey,
-      descriptor.remoteSessionId,
-      (trigger) =>
-        executeProviderProvisioning(child, descriptor.remoteSessionId, environmentKey, trigger),
-      descriptor.sourceServerId,
-    );
-    route.providerProvisioningDispose = registration.dispose;
-    registration.initialSync.catch((error: unknown) => {
-      options.logger.warn(
-        "[provider-provisioning] Environment resync after reconnect did not apply",
-        {
+    const registration = isPairedDeviceServerTarget(descriptor.target)
+      ? undefined
+      : providerProvisioningCoordinator.register(
           environmentKey,
-          previousRemoteSessionId,
-          remoteSessionId: descriptor.remoteSessionId,
-          error: error instanceof Error ? error.message : String(error),
-        },
-      );
-    });
+          descriptor.remoteSessionId,
+          (trigger) =>
+            executeProviderProvisioning(child, descriptor.remoteSessionId, environmentKey, trigger),
+          descriptor.sourceServerId,
+        );
+    if (registration) {
+      route.providerProvisioningDispose = registration.dispose;
+      registration.initialSync.catch((error: unknown) => {
+        options.logger.warn(
+          "[provider-provisioning] Environment resync after reconnect did not apply",
+          {
+            environmentKey,
+            previousRemoteSessionId,
+            remoteSessionId: descriptor.remoteSessionId,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        );
+      });
+    }
     void (
       route.mobileOnly
         ? Promise.resolve()

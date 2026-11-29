@@ -168,6 +168,9 @@ export interface ProjectSidebarProps {
   onOpenPluginStore?: () => void;
   automationsActive?: boolean;
   pluginStoreActive?: boolean;
+  /** 已配对设备页入口（§3.6）；手机远控下与自动化/插件市场一同隐藏。 */
+  onOpenPairedDevices?: () => void;
+  pairedDevicesActive?: boolean;
   /** 「插件市场」之后的扩展导航条目（docs/plugins/extension-host.md §16.4）；Shell 提供打开入口。 */
   navPrimarySlot?: import("@/extension-slots/contract.js").NavPrimarySlotHost;
   onFileTreeOpenChange?: (open: boolean) => void;

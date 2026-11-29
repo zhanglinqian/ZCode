@@ -274,6 +274,20 @@ export const PlatformChannels = {
   ActivateOrSetWorkspace: "zcode:activate-or-set-workspace",
   /** 建立 SSH 远程连接 */
   ConnectRemote: "zcode:connect-remote",
+  /** 配对设备（多设备统一管理）：renderer ↔ main */
+  ListPairedDevices: "zcode:paired-devices:list",
+  GetPairedDeviceSelf: "zcode:paired-devices:self",
+  CreatePairedDevicePairingCode: "zcode:paired-devices:create-pairing-code",
+  RenamePairedDevice: "zcode:paired-devices:rename",
+  SetPairedDeviceRelayUrl: "zcode:paired-devices:set-relay-url",
+  ListDiscoveredPairedDevices: "zcode:paired-devices:list-discovered",
+  /** main → renderer：局域网内发现的设备列表发生变化 */
+  DiscoveredPairedDevicesChanged: "zcode:paired-devices:discovered-changed",
+  RequestPairedDevicePairing: "zcode:paired-devices:request-pairing",
+  ResolvePairedDevicePairing: "zcode:paired-devices:resolve-pairing",
+  RemovePairedDevice: "zcode:paired-devices:remove",
+  /** main → renderer：另一台设备请求与本机配对，等待用户裁决 */
+  PairedDevicePairingRequested: "zcode:paired-devices:pairing-requested",
   /** Desktop Renderer → Main：为在线 Source 创建配置专用 attachment */
   RequestSourceSettingsAttachment: "zcode:request-source-settings-attachment",
   /** 取消当前窗口正在进行中的远程连接 */
@@ -954,6 +968,61 @@ export interface PlatformChannelMap {
   [PlatformChannels.OpenWorkspacePath]: {
     request: string;
     response: void;
+  };
+  [PlatformChannels.ListPairedDevices]: {
+    request: void;
+    response: import("./paired-devices/index.js").PairedDeviceRecord[];
+  };
+  [PlatformChannels.GetPairedDeviceSelf]: {
+    request: void;
+    response: import("./paired-devices/index.js").PairedDeviceSelf;
+  };
+  [PlatformChannels.CreatePairedDevicePairingCode]: {
+    request: void;
+    response:
+      | {
+          success: true;
+          /** 局域网配对码：需要粘贴到对端。 */
+          code: string;
+          expiresAt: number;
+          /** 中继短配对码：未配置中继或中继未连上时缺省。 */
+          relayCode?: string;
+          relayExpiresAt?: number;
+        }
+      | { success: false; error: string };
+  };
+  [PlatformChannels.ListDiscoveredPairedDevices]: {
+    request: void;
+    response: {
+      deviceId: string;
+      displayName: string;
+      host: string;
+      port: number;
+    }[];
+  };
+  [PlatformChannels.DiscoveredPairedDevicesChanged]: { event: void };
+  [PlatformChannels.SetPairedDeviceRelayUrl]: {
+    request: { url: string };
+    response: { success: true } | { success: false; error: string };
+  };
+  [PlatformChannels.RenamePairedDevice]: {
+    request: { deviceId: string; displayName: string };
+    response: { success: true } | { success: false; error: string };
+  };
+  [PlatformChannels.RequestPairedDevicePairing]: {
+    request: { code?: string; host?: string; port?: number };
+    response: { success: true; device: import("./paired-devices/index.js").PairedDeviceRecord } | { success: false; error: string };
+  };
+  [PlatformChannels.ResolvePairedDevicePairing]: {
+    request: { pairRequestId: string; accept: boolean };
+    response: { resolved: boolean };
+  };
+  [PlatformChannels.RemovePairedDevice]: {
+    request: { deviceId: string };
+    response: void;
+  };
+  [PlatformChannels.PairedDevicePairingRequested]: {
+    event: import("./paired-devices/index.js").PairingRequest;
   };
   [PlatformChannels.ConnectRemote]: {
     request: ConnectRemoteRequest;

@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "out/paired-devices",
+    "rootDir": "src/shared/paired-devices",
+    "lib": ["es2025", "dom"],
+    "types": ["node", "electron"]
+  },
+  "include": ["src/shared/paired-devices"],
+  "references": [{ "path": "../shared" }, { "path": "../services" }, { "path": "../rpc" }]
+}

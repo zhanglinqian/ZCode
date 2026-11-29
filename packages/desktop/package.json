@@ -87,6 +87,7 @@
     "@zcode/shared": "workspace:*",
     "@zcode/ui": "workspace:*",
     "@zcode/zcode-cua": "workspace:*",
+    "bonjour-service": "^1.4.4",
     "electron-updater": "6.8.10",
     "module-details-from-path": "^1.0.4",
     "node-forge": "^1.4.0",

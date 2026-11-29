@@ -1,0 +1,142 @@
+/** 配对设备之间（及经中继）的会话 wire：直连配对帧、端到端会话帧、在 RemoteTarget 中的表示。 */
+import { z } from "zod";
+import type { RemoteTarget, ServerConnectOptions } from "../remoteTarget.js";
+import {
+  pairedDeviceIdSchema,
+  pairedDeviceRecordSchema,
+  pairingRequestSchema,
+  type PairedDeviceId,
+} from "./contract.js";
+import { lanPairingCodePayloadSchema } from "./pairing-code.js";
+
+/** 设备间直连（LAN）时在会话 hello 之前使用的配对帧；经中继时同样的内容放进 relay 消息。 */
+export const lanPairClientFrameSchema = z
+  .object({
+    type: z.literal("pair-request"),
+    request: pairingRequestSchema,
+    /**
+     * 目标端刚生成的局域网配对码内容；无效或已用过时目标端直接拒绝，不打扰用户。
+     * 经局域网发现发起时可以不带码：这时一定需要目标端用户批准。
+     */
+    code: lanPairingCodePayloadSchema.optional(),
+  })
+  .strict();
+export const lanPairServerFrameSchema = z
+  .object({
+    type: z.literal("pair-result"),
+    pairRequestId: z.string().min(8).max(80),
+    accepted: z.boolean(),
+    /** 仅 accepted 时出现：被申请方的设备记录，供发起方落库。 */
+    device: pairedDeviceRecordSchema.optional(),
+  })
+  .strict();
+export type LanPairServerFrame = z.infer<typeof lanPairServerFrameSchema>;
+
+/** 撤销配对（直连）：一端通知对端删除自己的设备记录。签名对象为 revokeSigningMessage。 */
+export const revokeSigningMessage = (deviceId: string, timestamp: number): string =>
+  ["zcode-paired-revoke/v1", deviceId, String(timestamp)].join("\n");
+
+export const lanRevokeClientFrameSchema = z
+  .object({
+    type: z.literal("revoke"),
+    /** 发起撤销的设备。 */
+    deviceId: pairedDeviceIdSchema,
+    /** Unix 毫秒；目标端拒绝偏离当前时间超过 5 分钟的请求。 */
+    timestamp: z.number().int().positive(),
+    /** 发起方设备私钥对 revokeSigningMessage 的 Ed25519 签名（base64）。 */
+    signature: z.string().min(1).max(200),
+  })
+  .strict();
+export const lanRevokeServerFrameSchema = z
+  .object({
+    type: z.literal("revoke-result"),
+    removed: z.boolean(),
+  })
+  .strict();
+
+// ---------------------------------------------------------------------------
+// 端到端会话（在 frame payload 内，中继不可见）
+// ---------------------------------------------------------------------------
+
+/**
+ * 会话握手：X25519 临时公钥 + 设备签名，双方各自派生相同的 AEAD 密钥。
+ * 签名对象为 `${ownDeviceId}\n${peerDeviceId}\n${ephemeralPublicKey}`，证明临时公钥归属。
+ */
+export const deviceSessionHelloSchema = z
+  .object({
+    protocolVersion: z.literal(1),
+    deviceId: pairedDeviceIdSchema,
+    peerDeviceId: pairedDeviceIdSchema,
+    /** X25519 临时公钥，base64。 */
+    ephemeralPublicKey: z.string().min(32).max(64),
+    /** Ed25519 签名，base64。 */
+    signature: z.string().min(1).max(200),
+  })
+  .strict();
+export type DeviceSessionHello = z.infer<typeof deviceSessionHelloSchema>;
+
+/** 握手完成后的数据帧；`ciphertext` 由两端共享的会话密钥 AEAD 封装。 */
+export const deviceSessionDataFrameSchema = z
+  .object({
+    /** 发送方向单调递增；重复或回退即视为重放并终止会话。nonce 由 counter 与方向派生。 */
+    counter: z.number().int().nonnegative(),
+    /** base64：AEAD 密文 + 16 字节 tag。 */
+    ciphertext: z
+      .string()
+      .min(16)
+      .max(18 * 1024 * 1024),
+  })
+  .strict();
+export type DeviceSessionDataFrame = z.infer<typeof deviceSessionDataFrameSchema>;
+
+// ---------------------------------------------------------------------------
+// 在既有 RemoteTarget 中的表示
+// ---------------------------------------------------------------------------
+
+/**
+ * 配对设备复用 `kind:"server"` 目标（它就是另一台完整运行的 ZCode），用专属 URL 方案区分，
+ * 避免给 RemoteTarget 联合类型新增成员而波及所有穷举分支。
+ * URL：`paired-device://<deviceId>@<host>:<port>`；serverId 固定为 `paired-device-<deviceId>`，
+ * 同时作为 workspace identity 的 authority（`remote:server:paired-device-<deviceId>:<path>`）。
+ */
+export const PAIRED_DEVICE_URL_SCHEME = "paired-device:";
+/** 配对目标 URL 里用这个主机名表示「经中枢殿中继到达」，不对应任何真实地址。 */
+export const PAIRED_DEVICE_RELAY_HOST = "relay";
+
+export function buildPairedDeviceServerTarget(options: {
+  deviceId: PairedDeviceId;
+  host: string;
+  port: number;
+  name?: string;
+}): ServerConnectOptions {
+  return {
+    kind: "server",
+    url: `${PAIRED_DEVICE_URL_SCHEME}//${options.deviceId}@${options.host}:${options.port}`,
+    serverId: `paired-device-${options.deviceId}`,
+    ...(options.name ? { name: options.name } : {}),
+  };
+}
+
+export function parsePairedDeviceServerTarget(
+  target: ServerConnectOptions,
+): { deviceId: PairedDeviceId; host: string; port: number } | null {
+  if (!target.url.trim().toLowerCase().startsWith(PAIRED_DEVICE_URL_SCHEME)) return null;
+  let url: URL;
+  try {
+    url = new URL(target.url.trim());
+  } catch {
+    return null;
+  }
+  const deviceId = url.username;
+  const port = Number.parseInt(url.port, 10);
+  const validDevice = pairedDeviceIdSchema.safeParse(deviceId).success;
+  // 主机名为 relay 表示「只能经中枢殿中继到达」，此时端口无意义。
+  const viaRelay = url.hostname === PAIRED_DEVICE_RELAY_HOST;
+  if (!validDevice || !url.hostname || Number.isNaN(port) || (!viaRelay && port < 1)) return null;
+  return { deviceId: deviceId as PairedDeviceId, host: url.hostname, port };
+}
+
+/** 该远程目标是否是配对设备。配对设备的模型配置归它自己，控制端不向它下发 Provider Provisioning。 */
+export function isPairedDeviceServerTarget(target: RemoteTarget | undefined): boolean {
+  return target?.kind === "server" && parsePairedDeviceServerTarget(target) !== null;
+}

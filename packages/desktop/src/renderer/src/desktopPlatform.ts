@@ -241,5 +241,21 @@ export function createDesktopPlatform(options: {
     setTitleBarTheme: (theme) => window.zcode.setTitleBarTheme(theme),
     getDeviceId: () =>
       (window as Window & { __ZCODE_DEVICE_ID__?: string }).__ZCODE_DEVICE_ID__ ?? "",
+    // 已配对设备：Renderer 只认这里映射过的 bridge，preload 暴露但不映射时入口不会渲染。
+    listPairedDevices: () => window.zcode.listPairedDevices?.() ?? Promise.resolve([]),
+    getPairedDeviceSelf: () => window.zcode.getPairedDeviceSelf?.(),
+    createPairedDevicePairingCode: () => window.zcode.createPairedDevicePairingCode?.(),
+    listDiscoveredPairedDevices: () =>
+      window.zcode.listDiscoveredPairedDevices?.() ?? Promise.resolve([]),
+    onDiscoveredPairedDevicesChanged: (handler) =>
+      window.zcode.onDiscoveredPairedDevicesChanged?.(handler) ?? (() => {}),
+    setPairedDeviceRelayUrl: (options) => window.zcode.setPairedDeviceRelayUrl?.(options),
+    renamePairedDevice: (options) => window.zcode.renamePairedDevice?.(options),
+    requestPairedDevicePairing: (options) => window.zcode.requestPairedDevicePairing?.(options),
+    resolvePairedDevicePairing: (options) =>
+      window.zcode.resolvePairedDevicePairing?.(options) ?? Promise.resolve(false),
+    removePairedDevice: (options) => window.zcode.removePairedDevice?.(options),
+    onPairedDevicePairingRequested: (handler) =>
+      window.zcode.onPairedDevicePairingRequested?.(handler) ?? (() => {}),
   };
 }

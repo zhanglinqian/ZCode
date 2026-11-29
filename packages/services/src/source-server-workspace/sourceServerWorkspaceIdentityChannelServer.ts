@@ -89,9 +89,14 @@ function isTopicWireCandidate(value: unknown): value is TopicWireFrameCandidate 
  * Source Server 内部 CLI wire 使用 canonical storage identity；对外 wire 使用 stable identity。
  * logical frame 一旦已分片，必须先有界重组、映射 logical value，再按对外 envelope 重新分片。
  */
-function mapTopicWireEvent(
+/**
+ * 分片 topic 帧的「有界重组 → 映射 logical value → 重新分片」出口。
+ * 配对设备 attachment 的出方向映射是字段级而非整串替换，因此这里只依赖 mapOutgoing，
+ * 让不同映射策略复用同一套重组/重编码/故障处理，不各自复制。
+ */
+export function mapTopicWireEvent(
   event: Event<unknown>,
-  mapper: SourceServerWorkspaceIdentityMapper,
+  mapper: Pick<SourceServerWorkspaceIdentityMapper, "mapOutgoing">,
   createAssembler: () => TopicWireFrameAssembler<unknown>,
 ): Event<unknown> {
   return (listener) => {

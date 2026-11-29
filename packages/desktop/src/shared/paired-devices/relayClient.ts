@@ -1,0 +1,500 @@
+import { EventEmitter } from "node:events";
+import { randomBytes, randomUUID } from "node:crypto";
+import { WebSocket } from "ws";
+import {
+  RELAY_STREAM_CHUNK_BYTES,
+  pairingRequestSigningPayload,
+  relayAuthSigningPayload,
+  relayServerMessageSchema,
+  type PairedDeviceId,
+  type PairedDeviceRecord,
+  type PairingRequest,
+  type RelayClientMessage,
+  type RelayServerMessage,
+} from "@zcode/shared/paired-devices";
+import { signDeviceMessage, verifyDeviceMessage } from "./deviceIdentity.js";
+import { createPairedDeviceStore } from "./pairedDeviceStore.js";
+import type { PairedDeviceIdentity } from "./contract.js";
+
+/** 会话层需要的 Socket 子集。局域网直连是 net.Socket，经中继时是 RelayStream。 */
+export interface ByteStream {
+  readonly destroyed: boolean;
+  write(chunk: Buffer): void;
+  on(event: "data", listener: (chunk: Buffer) => void): unknown;
+  /** 流被带原因终止（中继拒绝开流等）；error 监听者收到后流随后关闭。 */
+  on(event: "error", listener: (error: Error) => void): unknown;
+  on(event: "close", listener: () => void): unknown;
+  once(event: "close" | "error" | "data", listener: (chunk?: Buffer) => void): unknown;
+  off(event: "close" | "error" | "data", listener: (chunk?: Buffer) => void): unknown;
+  setNoDelay(): void;
+  end(): void;
+  destroy(error?: Error): void;
+}
+
+/** 经中继的一条字节流：对外表现成 ByteStream，让会话层不必关心底层是 TCP 还是中继。 */
+export class RelayStream extends EventEmitter {
+  private closed = false;
+
+  constructor(
+    readonly streamId: string,
+    private readonly send: (message: RelayClientMessage) => void,
+    private readonly onClosed: () => void,
+  ) {
+    super();
+  }
+
+  get destroyed(): boolean {
+    return this.closed;
+  }
+
+  write(chunk: Buffer): void {
+    if (this.closed) return;
+    // 中继单条消息有上限：大块切片后按顺序发送，对端按顺序拼接（流有序）。
+    for (
+      let offset = 0;
+      offset === 0 || offset < chunk.length;
+      offset += RELAY_STREAM_CHUNK_BYTES
+    ) {
+      const piece = chunk.subarray(offset, offset + RELAY_STREAM_CHUNK_BYTES);
+      this.send({ type: "stream-frame", streamId: this.streamId, data: piece.toString("base64") });
+    }
+  }
+
+  on(event: "data", listener: (chunk: Buffer) => void): this;
+  // 与 net.Socket 的签名保持一致：ByteStream 是两者的联合类型，调用方按同一种写法监听。
+  on(event: "error", listener: (error: Error) => void): this;
+  on(event: "close", listener: () => void): this;
+  on(event: string, listener: never): this {
+    super.on(event, listener);
+    return this;
+  }
+
+  once(event: "close" | "error" | "data", listener: (chunk?: Buffer) => void): this {
+    super.once(event, listener as never);
+    return this;
+  }
+
+  off(event: "close" | "error" | "data", listener: (chunk?: Buffer) => void): this {
+    super.off(event, listener as never);
+    return this;
+  }
+
+  setNoDelay(): void {}
+
+  end(): void {
+    this.destroy();
+  }
+
+  destroy(error?: Error): void {
+    if (this.closed) return;
+    this.closed = true;
+    try {
+      this.send({ type: "stream-close", streamId: this.streamId });
+    } catch {
+      // 中继连接已断时无需再通知。
+    }
+    this.onClosed();
+    if (error) this.emit("error", error);
+    this.emit("close");
+  }
+
+  /** 对端关闭或中继连接断开。 */
+  remoteClosed(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.onClosed();
+    this.emit("close");
+  }
+
+  receive(data: string): void {
+    if (!this.closed) this.emit("data", Buffer.from(data, "base64"));
+  }
+}
+
+const RECONNECT_BASE_MS = 1_000;
+const RECONNECT_MAX_MS = 30_000;
+const ONLINE_WAIT_MS = 10_000;
+
+export interface RelayClientOptions {
+  /** 形如 `ws://host:port/v1/ws`。 */
+  url: string;
+  /** main（主进程，接收入站）或 host（发起出站连接）。 */
+  role: "main" | "host";
+  identity: () => Promise<PairedDeviceIdentity>;
+  /** 目标端：收到经中继转来的配对申请；resolve(true, 本机记录) 表示用户批准。 */
+  onPairingRequest?: (pending: {
+    request: PairingRequest;
+    resolve: (accept: boolean, device?: PairedDeviceRecord) => Promise<void>;
+  }) => void;
+  /** 目标端：对端经中继打开了一条字节流。 */
+  onIncomingStream?: (stream: RelayStream, sourceDeviceId: PairedDeviceId) => void;
+  onPresence?: (deviceId: PairedDeviceId, online: boolean) => void;
+  /** 对端经中继撤销了与本机的配对。 */
+  onRevoked?: (byDeviceId: PairedDeviceId) => void;
+  /** 每次鉴权成功后回调；调用方应在这里把本机配对目录全量 syncPair 一遍。 */
+  onOnline?: () => void;
+  logger: { info: (...args: unknown[]) => void; warn: (...args: unknown[]) => void };
+}
+
+export interface RelayClient {
+  start(): void;
+  stop(): void;
+  /** 等待中继鉴权完成；超时或未配置中继时抛错。 */
+  whenOnline(): Promise<void>;
+  readonly online: boolean;
+  /** 目标端：生成一枚短配对码（5 分钟有效、一次性）。 */
+  createPairingCode(): Promise<{ code: string; expiresAt: number }>;
+  /** 发起方：用对端的短配对码发起配对，等到对端批准后返回对端设备记录。 */
+  requestPair(code: string): Promise<PairedDeviceRecord>;
+  /** 打开一条到已配对设备的字节流。 */
+  openStream(targetDeviceId: PairedDeviceId): RelayStream;
+  /** 经中继撤销与某台设备的配对；中继未连上时抛错，调用方应仍完成本机撤销。 */
+  revoke(targetDeviceId: PairedDeviceId): void;
+  /**
+   * 向中继声明本机已与该设备配对（局域网配对不经中继，中继并不知道）。
+   * 两侧都声明后中继才登记配对关系；中继未连上时静默跳过，上线后由全量同步补齐。
+   */
+  syncPair(targetDeviceId: PairedDeviceId): void;
+}
+
+interface Pending {
+  resolve(value: unknown): void;
+  reject(error: unknown): void;
+}
+
+export function createRelayClient(options: RelayClientOptions): RelayClient {
+  let socket: WebSocket | undefined;
+  let stopped = true;
+  let attempts = 0;
+  let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
+  const pending = new Map<string, Pending>();
+  const streams = new Map<string, RelayStream>();
+  const onlineWaiters = new Set<Pending>();
+
+  const send = (message: RelayClientMessage): void => {
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      throw new Error("paired-device.relay.offline");
+    }
+    socket.send(JSON.stringify(message));
+  };
+
+  const failAll = (error: Error) => {
+    for (const entry of pending.values()) entry.reject(error);
+    pending.clear();
+    for (const entry of onlineWaiters) entry.reject(error);
+    onlineWaiters.clear();
+    for (const stream of streams.values()) stream.remoteClosed();
+    streams.clear();
+  };
+
+  const settle = (key: string, run: (entry: Pending) => void) => {
+    const entry = pending.get(key);
+    if (!entry) return;
+    pending.delete(key);
+    run(entry);
+  };
+
+  const handlePairIncoming = async (
+    message: Extract<RelayServerMessage, { type: "pair-incoming" }>,
+  ) => {
+    const { request } = message;
+    const valid = verifyDeviceMessage(
+      request.requester.publicKey,
+      pairingRequestSigningPayload(request.requester),
+      request.signature,
+    );
+    if (!valid || !options.onPairingRequest) {
+      send({ type: "pair-resolve", pairRequestId: message.pairRequestId, accept: false });
+      return;
+    }
+    options.onPairingRequest({
+      request,
+      resolve: async (accept, device) => {
+        send({
+          type: "pair-resolve",
+          pairRequestId: message.pairRequestId,
+          accept,
+          ...(accept && device ? { device } : {}),
+        });
+        if (accept) {
+          // 被申请方不知道对端的局域网地址；经中继配对的设备默认走中继。
+          await createPairedDeviceStore().upsert({
+            ...request.requester,
+            pairedAt: Date.now(),
+          });
+        }
+      },
+    });
+  };
+
+  const handleMessage = (message: RelayServerMessage) => {
+    switch (message.type) {
+      case "auth_ack": {
+        attempts = 0;
+        for (const entry of onlineWaiters) entry.resolve(undefined);
+        onlineWaiters.clear();
+        options.logger.info(`[paired-devices][relay] online device=${message.deviceId}`);
+        options.onOnline?.();
+        return;
+      }
+      case "pong":
+        return;
+      case "pair-code":
+        settle(`code:${message.requestId}`, (entry) =>
+          entry.resolve({ code: message.code, expiresAt: message.expiresAt }),
+        );
+        return;
+      case "pair-result":
+        if (message.outcome === "delivered") return;
+        settle(`pair:${message.pairRequestId ?? message.requestId}`, (entry) => {
+          if (message.outcome === "accepted" && message.peer) entry.resolve(message.peer);
+          else entry.reject(new Error(`paired-device.pair.${message.outcome}`));
+        });
+        return;
+      case "pair-incoming":
+        void handlePairIncoming(message).catch((error: unknown) => {
+          options.logger.warn("[paired-devices][relay] pair-incoming failed", error);
+        });
+        return;
+      case "presence":
+        options.onPresence?.(message.deviceId, message.online);
+        return;
+      case "revoked":
+        for (const stream of streams.values()) stream.remoteClosed();
+        streams.clear();
+        options.onRevoked?.(message.byDeviceId);
+        return;
+      case "stream-open": {
+        const stream = new RelayStream(message.streamId, send, () =>
+          streams.delete(message.streamId),
+        );
+        streams.set(message.streamId, stream);
+        if (options.onIncomingStream) options.onIncomingStream(stream, message.sourceDeviceId);
+        else stream.destroy();
+        return;
+      }
+      case "stream-frame":
+        streams.get(message.streamId)?.receive(message.data);
+        return;
+      case "stream-close":
+        streams.get(message.streamId)?.remoteClosed();
+        streams.delete(message.streamId);
+        return;
+      case "error": {
+        // 开流被拒时中继以 streamId 作为 requestId 回错：必须终止对应的流并带上原因，
+        // 否则握手方只会等到超时（2026-11-29 真机：局域网配对的设备被拒 NOT_PAIRED 却表现为握手超时）。
+        const requestId = message.error.requestId;
+        const stream = requestId ? streams.get(requestId) : undefined;
+        if (stream && requestId) {
+          streams.delete(requestId);
+          // destroy(error) 会 emit("error")；没有监听者的 EventEmitter 会因此抛出，此时只关流。
+          stream.destroy(
+            stream.listenerCount("error") > 0
+              ? new Error(`paired-device.relay.${message.error.code}`)
+              : undefined,
+          );
+        }
+        if (requestId) {
+          settle(`code:${requestId}`, (entry) =>
+            entry.reject(new Error(`paired-device.relay.${message.error.code}`)),
+          );
+        }
+        options.logger.warn(
+          `[paired-devices][relay] error code=${message.error.code} message=${message.error.message}`,
+        );
+        return;
+      }
+    }
+  };
+
+  const connect = async () => {
+    if (stopped) return;
+    const identity = await options.identity();
+    const current = new WebSocket(options.url);
+    socket = current;
+    let authenticated = false;
+    current.on("open", () => {
+      // 鉴权：设备私钥对固定文本签名；首次出现的设备由中继用签名里的公钥登记。
+      const nonce = randomBytes(16).toString("base64");
+      const timestamp = Date.now();
+      const auth: RelayClientMessage = {
+        type: "auth",
+        deviceId: identity.deviceId,
+        role: options.role,
+        nonce,
+        timestamp,
+        signature: signDeviceMessage(
+          identity.privateKey,
+          relayAuthSigningPayload(identity.deviceId, nonce, timestamp),
+        ),
+        device: {
+          displayName: identity.displayName,
+          platform: identity.platform,
+          appVersion: identity.appVersion,
+          publicKey: identity.publicKey,
+        },
+      };
+      current.send(JSON.stringify(auth));
+      // 握手后 10 秒内没有 auth_ack 视为失败并重连。
+      const authTimer = setTimeout(() => {
+        if (!authenticated) current.terminate();
+      }, ONLINE_WAIT_MS);
+      current.once("message", () => clearTimeout(authTimer));
+      heartbeat = setInterval(() => {
+        if (current.readyState === WebSocket.OPEN) {
+          current.send(
+            JSON.stringify({ type: "ping", clientTs: Date.now() } satisfies RelayClientMessage),
+          );
+        }
+      }, 20_000);
+    });
+    current.on("message", (data) => {
+      const parsed = relayServerMessageSchema.safeParse(JSON.parse(String(data)));
+      if (!parsed.success) {
+        // 只记录类型与出错字段的路径，不记录消息内容。
+        options.logger.warn(
+          `[paired-devices][relay] malformed message ignored keys=${Object.keys((JSON.parse(String(data)) as object) ?? {}).join(",")} issues=${parsed.error.issues.map((issue) => `${issue.path.join(".")}:${issue.code}`).join(",")}`,
+        );
+        return;
+      }
+      authenticated = true;
+      try {
+        handleMessage(parsed.data);
+      } catch (error) {
+        options.logger.warn("[paired-devices][relay] message handling failed", error);
+      }
+    });
+    const onDown = () => {
+      clearInterval(heartbeat);
+      if (socket !== current) return;
+      socket = undefined;
+      failAll(new Error("paired-device.relay.disconnected"));
+      if (stopped) return;
+      const delay =
+        Math.min(RECONNECT_BASE_MS * 2 ** attempts, RECONNECT_MAX_MS) * (0.8 + Math.random() * 0.4);
+      attempts++;
+      reconnectTimer = setTimeout(() => void connect().catch(onDown), delay);
+      reconnectTimer.unref?.();
+    };
+    current.on("close", onDown);
+    current.on("error", () => current.terminate());
+  };
+
+  const api: RelayClient = {
+    start() {
+      if (!stopped) return;
+      stopped = false;
+      void connect().catch(() => {
+        if (stopped) return;
+        attempts++;
+        reconnectTimer = setTimeout(() => api.start(), RECONNECT_BASE_MS);
+      });
+    },
+    stop() {
+      stopped = true;
+      clearTimeout(reconnectTimer);
+      clearInterval(heartbeat);
+      const current = socket;
+      socket = undefined;
+      failAll(new Error("paired-device.relay.stopped"));
+      current?.terminate();
+    },
+    async whenOnline() {
+      if (socket?.readyState === WebSocket.OPEN) return;
+      if (stopped) throw new Error("paired-device.relay.stopped");
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          onlineWaiters.delete(entry);
+          reject(new Error("paired-device.relay.timeout"));
+        }, ONLINE_WAIT_MS);
+        const entry: Pending = {
+          resolve: () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          reject: (error) => {
+            clearTimeout(timer);
+            reject(error instanceof Error ? error : new Error(String(error)));
+          },
+        };
+        onlineWaiters.add(entry);
+      });
+    },
+    get online() {
+      return socket?.readyState === WebSocket.OPEN;
+    },
+    async createPairingCode() {
+      await this.whenOnline();
+      const requestId = randomUUID();
+      return (await new Promise<unknown>((resolve, reject) => {
+        pending.set(`code:${requestId}`, { resolve, reject });
+        try {
+          send({ type: "pair-code-create", requestId });
+        } catch (error) {
+          pending.delete(`code:${requestId}`);
+          reject(error);
+        }
+      })) as { code: string; expiresAt: number };
+    },
+    async requestPair(code) {
+      await this.whenOnline();
+      const identity = await options.identity();
+      const requester = {
+        deviceId: identity.deviceId,
+        displayName: identity.displayName,
+        platform: identity.platform,
+        appVersion: identity.appVersion,
+        publicKey: identity.publicKey,
+      };
+      const request: PairingRequest = {
+        pairRequestId: randomUUID(),
+        requester,
+        requestedAt: Date.now(),
+        signature: signDeviceMessage(identity.privateKey, pairingRequestSigningPayload(requester)),
+      };
+      const peer = (await new Promise<unknown>((resolve, reject) => {
+        pending.set(`pair:${request.pairRequestId}`, { resolve, reject });
+        try {
+          send({
+            type: "pair-request",
+            requestId: request.pairRequestId,
+            code,
+            request: {
+              pairRequestId: request.pairRequestId,
+              requester,
+              requestedAt: request.requestedAt,
+              signature: request.signature,
+            },
+          });
+        } catch (error) {
+          pending.delete(`pair:${request.pairRequestId}`);
+          reject(error);
+        }
+      })) as PairedDeviceRecord;
+      return peer;
+    },
+    revoke(targetDeviceId) {
+      send({ type: "revoke", targetDeviceId });
+    },
+    syncPair(targetDeviceId) {
+      try {
+        send({ type: "pair-sync", targetDeviceId });
+      } catch {
+        // 中继未连上：不阻塞本机的配对流程，上线后全量同步会补上。
+      }
+    },
+    openStream(targetDeviceId) {
+      const stream = new RelayStream(randomUUID(), send, () => streams.delete(stream?.streamId));
+      streams.set(stream.streamId, stream);
+      try {
+        send({ type: "stream-open", streamId: stream.streamId, targetDeviceId });
+      } catch (error) {
+        stream.destroy(error instanceof Error ? error : new Error(String(error)));
+        throw error;
+      }
+      return stream;
+    },
+  };
+  return api;
+}

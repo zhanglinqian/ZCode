@@ -1,5 +1,9 @@
 import { join } from "node:path";
-import { TID_AUTOMATIONS_OPEN, TID_TASK_NEW_BUTTON } from "@zcode/shared/test-ids";
+import {
+  TID_AUTOMATIONS_OPEN,
+  TID_PAIRED_DEVICES_OPEN,
+  TID_TASK_NEW_BUTTON,
+} from "@zcode/shared/test-ids";
 import { prepareV4ConversationE2E } from "#e2e/helpers/v4-conversation";
 
 describe("桌面侧栏主导航", () => {
@@ -31,8 +35,13 @@ describe("桌面侧栏主导航", () => {
         await navigation.waitForDisplayed();
         const automation = navigation.$(`[data-testid="${TID_AUTOMATIONS_OPEN}"]`);
         const plugins = navigation.$('[data-testid="plugin-store-sidebar-open"]');
+        // 已配对设备入口必须在「插件市场」之后（docs/paired-devices §3.6）。
+        const paired = navigation.$(`[data-testid="${TID_PAIRED_DEVICES_OPEN}"]`);
         await automation.waitForDisplayed();
         await plugins.waitForDisplayed();
+        await paired.waitForDisplayed();
+        const pluginsY = await plugins.getLocation("y");
+        expect(await paired.getLocation("y")).toBeGreaterThan(pluginsY);
         expect(await navigation.$(`[data-testid="${TID_TASK_NEW_BUTTON}"]`).isDisplayed()).toBe(
           true,
         );
@@ -45,6 +54,13 @@ describe("桌面侧栏主导航", () => {
           async () => (await plugins.getAttribute("aria-pressed")) === "true",
         );
         expect(await automation.getAttribute("aria-pressed")).toBe("false");
+        // 点开已配对设备页：入口激活、页面渲染（无设备时空态），返回键回聊天。
+        await paired.click();
+        await browser.waitUntil(
+          async () => (await paired.getAttribute("aria-pressed")) === "true",
+        );
+        expect(await plugins.getAttribute("aria-pressed")).toBe("false");
+        await $('[data-testid="paired-devices-page-root"]').waitForDisplayed();
         await browser.saveScreenshot(
           join(process.env.ZCODE_E2E_ARTIFACT_DIR!, `sidebar-navigation-${theme}-${locale}.png`),
         );

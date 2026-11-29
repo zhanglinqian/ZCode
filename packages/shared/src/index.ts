@@ -351,6 +351,7 @@ export * from "./tool-plan-adapter.js";
 export * from "./permission-request-preview.js";
 export * from "./web-remote-control.js";
 export * from "#src/web-remote-relay/index.js";
+export * from "#src/paired-devices/index.js";
 
 export * from "./web-remote-control-rpc-transport.js";
 export * from "./settings-sync.js";
