@@ -8,6 +8,7 @@ import {
   readdirSync,
   rmSync,
 } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import process from "node:process";
@@ -33,6 +34,23 @@ function resolveTarArchiveArg(archivePath, cwd) {
   }
 
   return toTarPosixPath(archivePath);
+}
+
+// Windows 上 PATH 里的 tar 可能是 GNU tar（Git Bash）也可能是系统 bsdtar：
+// --force-local 只有 GNU tar 认识，bsdtar 遇到会报 "Option --force-local is not
+// supported" 并以退出码 1 失败（2026-11-29 工程测试实测）。按 tar --version 探测，
+// 仅 GNU tar 追加该参数；探测失败按不支持处理，回退正斜杠路径已能覆盖 bsdtar。
+let supportsForceLocal;
+function tarSupportsForceLocal() {
+  if (supportsForceLocal === undefined) {
+    try {
+      supportsForceLocal = execFileSync("tar", ["--version"], { encoding: "utf8" })
+        .includes("(GNU tar)");
+    } catch {
+      supportsForceLocal = false;
+    }
+  }
+  return supportsForceLocal;
 }
 
 export function extractPrebuiltArchive({ archivePath, archiveExt, extractDir, cwd }) {
@@ -61,7 +79,7 @@ export function extractPrebuiltArchive({ archivePath, archiveExt, extractDir, cw
     "-C",
     toTarPosixPath(extractDir),
   ];
-  if (process.platform === "win32") {
+  if (process.platform === "win32" && tarSupportsForceLocal()) {
     // Bugfix: archive 在 E 盘而 extractDir 在 %TEMP%（C 盘）等跨盘符场景下，
     // relative() 抛错后回退的绝对路径（E:/...）仍会被 GNU tar 当成远程主机名
     // （"Cannot connect to E"）。--force-local 让 tar 把含冒号路径一律当本地文件。
