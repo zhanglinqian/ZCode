@@ -72,8 +72,9 @@ type pairCode struct {
 
 type stream struct {
 	ID string
-	A  string
-	B  string
+	// 流归属绑定创建时的实际连接，不能让同设备其它角色或新代际继承旧流。
+	A *device
+	B *device
 }
 
 type device struct {
@@ -124,16 +125,14 @@ func (s *server) onlineCount() int {
 
 // streamPeer：字节流里「me 的对端连接」。发起方（host 角色）与目标方（main 角色）角色不同，
 // 投递时要按对端在流里的位置选对应角色的连接。
-func (s *server) streamPeer(st *stream, me string) *device {
+func (s *server) streamPeer(st *stream, me *device) *device {
 	if st.A == me {
-		return s.mainOf(st.B)
+		return st.B
 	}
-	// 发起方通常是 host 角色；它没有 host 连接时（例如只以 main 身份连着的简化客户端）
-	// 回落到它的 main 连接，保证关流等通知不会丢。
-	if peer := s.hostOf(st.A); peer != nil {
-		return peer
+	if st.B == me {
+		return st.A
 	}
-	return s.mainOf(st.A)
+	return nil
 }
 
 func pairKey(a, b string) string {
@@ -644,16 +643,14 @@ func (s *server) handlePairResolve(dev *device, pairRequestID string, accept boo
 	}
 }
 
-func (s *server) otherSide(st *stream, me string) string {
-	if st.A == me {
-		return st.B
-	}
-	return st.A
-}
-
 func (s *server) handleStreamOpen(dev *device, streamID, targetID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// 旧连接可能在被替换后仍有在途消息；不能给它建立属于新在线代际的流。
+	if s.online[onlineKey(dev.id, dev.role)] != dev {
+		s.sendError(dev, "AUTH_FAILED", "connection is no longer current", streamID)
+		return
+	}
 	if !s.isPaired(dev.id, targetID) {
 		s.sendError(dev, "NOT_PAIRED", "devices are not paired", streamID)
 		return
@@ -665,7 +662,7 @@ func (s *server) handleStreamOpen(dev *device, streamID, targetID string) {
 	}
 	count := 0
 	for _, st := range s.streams {
-		if st.A == dev.id || st.B == dev.id {
+		if st.A.id == dev.id || st.B.id == dev.id {
 			count++
 		}
 	}
@@ -677,7 +674,7 @@ func (s *server) handleStreamOpen(dev *device, streamID, targetID string) {
 		s.sendError(dev, "PROTOCOL", "stream id already in use", streamID)
 		return
 	}
-	s.streams[streamID] = &stream{ID: streamID, A: dev.id, B: targetID}
+	s.streams[streamID] = &stream{ID: streamID, A: dev, B: target}
 	send(target.conn, map[string]any{"type": "stream-open", "streamId": streamID, "sourceDeviceId": dev.id})
 }
 
@@ -692,9 +689,9 @@ func (s *server) handleStreamFrame(dev *device, streamID, data string) {
 		s.mu.Unlock()
 		return
 	}
-	peer := s.streamPeer(st, dev.id)
+	peer := s.streamPeer(st, dev)
 	s.mu.Unlock()
-	if peer != nil && (st.A == dev.id || st.B == dev.id) {
+	if peer != nil {
 		send(peer.conn, map[string]any{"type": "stream-frame", "streamId": streamID, "data": data})
 	}
 }
@@ -702,12 +699,16 @@ func (s *server) handleStreamFrame(dev *device, streamID, data string) {
 func (s *server) handleStreamClose(dev *device, streamID string) {
 	s.mu.Lock()
 	st := s.streams[streamID]
-	if st == nil || (st.A != dev.id && st.B != dev.id) {
+	if st == nil {
+		s.mu.Unlock()
+		return
+	}
+	peer := s.streamPeer(st, dev)
+	if peer == nil {
 		s.mu.Unlock()
 		return
 	}
 	delete(s.streams, streamID)
-	peer := s.streamPeer(st, dev.id)
 	s.mu.Unlock()
 	if peer != nil {
 		send(peer.conn, map[string]any{"type": "stream-close", "streamId": streamID})
@@ -727,7 +728,7 @@ func (s *server) handleRevoke(dev *device, targetID string) {
 	}
 	var closed []*stream
 	for id, st := range s.streams {
-		if (st.A == dev.id && st.B == targetID) || (st.A == targetID && st.B == dev.id) {
+		if (st.A.id == dev.id && st.B.id == targetID) || (st.A.id == targetID && st.B.id == dev.id) {
 			closed = append(closed, st)
 			delete(s.streams, id)
 		}
@@ -735,9 +736,11 @@ func (s *server) handleRevoke(dev *device, targetID string) {
 	target := s.mainOf(targetID)
 	s.mu.Unlock()
 	for _, st := range closed {
-		if peer := s.streamPeer(st, dev.id); peer != nil {
-			send(peer.conn, map[string]any{"type": "stream-close", "streamId": st.ID})
+		peer := st.A
+		if st.A.id == dev.id {
+			peer = st.B
 		}
+		send(peer.conn, map[string]any{"type": "stream-close", "streamId": st.ID})
 	}
 	if target != nil {
 		send(target.conn, map[string]any{"type": "revoked", "byDeviceId": dev.id})
@@ -773,7 +776,9 @@ func (s *server) disconnect(dev *device) {
 	}
 	var orphans []*stream
 	for id, st := range s.streams {
-		if st.A == dev.id || st.B == dev.id {
+		// 根因：按设备 ID 清理会误关另一角色和新连接的流，引发双端级联重连。
+		// 只释放这条连接实际持有的流，旧连接的迟到 disconnect 不得跨代清理。
+		if st.A == dev || st.B == dev {
 			orphans = append(orphans, st)
 			delete(s.streams, id)
 		}
@@ -781,7 +786,7 @@ func (s *server) disconnect(dev *device) {
 	s.mu.Unlock()
 	for _, st := range orphans {
 		s.mu.Lock()
-		peer := s.streamPeer(st, dev.id)
+		peer := s.streamPeer(st, dev)
 		s.mu.Unlock()
 		if peer != nil {
 			send(peer.conn, map[string]any{"type": "stream-close", "streamId": st.ID})

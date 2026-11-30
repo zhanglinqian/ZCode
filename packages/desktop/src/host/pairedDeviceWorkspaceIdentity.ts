@@ -63,6 +63,10 @@ export class PairedDeviceWorkspaceIdentityMapper {
 
   public register(mapping: PairedWorkspaceMapping): void {
     this.byIdentity.set(mapping.workspaceIdentity, mapping);
+    this.registerOutgoingPath(mapping);
+  }
+
+  public registerOutgoingPath(mapping: PairedWorkspaceMapping): void {
     this.byPath.set(mapping.workspacePath, mapping);
   }
 
@@ -85,9 +89,20 @@ export class PairedDeviceWorkspaceIdentityMapper {
     }
     if (Array.isArray(value)) return value.map((item) => this.mapIncoming(item));
     if (!isTraversable(value)) return value;
-    return Object.fromEntries(
+    const mapped = Object.fromEntries(
       Object.entries(value).map(([key, item]) => [key, this.mapIncoming(item)]),
     );
+    // 配对身份只是控制端路由地址；解包后若 key 已等于本地路径，应恢复路径 fallback。
+    // 冗余显式 identity 会跳过冷恢复上下文，并阻止 CLI 用真实目录证明历史路径归属。
+    if (
+      typeof value.workspaceIdentity === "string" &&
+      this.byIdentity.has(value.workspaceIdentity) &&
+      mapped.workspaceIdentity === mapped.workspacePath &&
+      !mapped.remoteSessionId
+    ) {
+      delete mapped.workspaceIdentity;
+    }
+    return mapped;
   }
 
   /** 出方向：真实路径 → identity，仅限复合 topic 串与身份字段。 */
@@ -189,7 +204,9 @@ export function createPairedDeviceWorkspaceService(params: {
       // 目录不可达时 realpath 失败不阻断：随后的 readdir 准备步骤会给出明确的目录不可用错误。
       const realPath = await realpath(workspacePath).catch(() => null);
       if (realPath && realPath !== workspacePath) {
-        params.mapper.register({ workspacePath: realPath, workspaceIdentity });
+        // 根因：Windows realpath 的反斜杠曾覆盖入站身份，Host/CLI 因而用不同 key 解析同一会话。
+        // 别名只服务返回方向；请求身份必须继续映射到控制端传来的路径表示。
+        params.mapper.registerOutgoingPath({ workspacePath: realPath, workspaceIdentity });
       }
       return sourceServerResolveWorkspaceResultSchema.parse({
         canonicalWorkspaceKey: workspaceIdentity,

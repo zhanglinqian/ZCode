@@ -58,6 +58,7 @@ import {
   IProjectService,
   ITaskGroupService,
   IBroadcastService,
+  type BroadcastMessage,
   IModelSelectionService,
   ISettingService,
   ISourceServerManagementService,
@@ -1885,6 +1886,18 @@ function notifyProjectChange(): void {
     .catch((error) => logger.warn("failed to notify project change", error));
 }
 
+function forwardRemoteProjectChange(event: BroadcastMessage): void {
+  if (event.channel !== "state:projects") return;
+  const payload = event.payload as { remoteInvalidation?: unknown } | null;
+  // 根因：两台桌面互相订阅项目广播，再把对端通知发布成本机变更，形成回环并触发标题 RPC 风暴。
+  // 对端事件只做单跳失效通知；本机事实仍走 notifyProjectChange，不能靠延时或丢弃本机变更止环。
+  if (payload?.remoteInvalidation === true) return;
+  void activeServices
+    ?.get(IBroadcastService)
+    .send({ channel: "state:projects", payload: { remoteInvalidation: true } })
+    .catch((error) => logger.warn("failed to forward remote project change", error));
+}
+
 /** Bot 只取得当前 Source 代际，不拥有连接，也不创建 logical tab。 */
 function resolveBotProjectConnection(hostId: string): BotProjectConnection | undefined {
   const serverId = parseRemoteWorkspaceIdentity(
@@ -2088,8 +2101,7 @@ async function createWindowRemoteConnectionHandle(params: {
         const subscribePairedProjectChanges = () => {
           projectSubscription?.dispose();
           projectSubscription = connection.services.broadcastService.onMessage((event) => {
-            if (!disposed && pairedConnected && event.channel === "state:projects")
-              notifyProjectChange();
+            if (!disposed && pairedConnected) forwardRemoteProjectChange(event);
           });
         };
         // notifyClose 会释放 topicResourceRelay；连接换代后必须按新连接重建，否则它还指着旧实例。
@@ -2196,11 +2208,7 @@ async function createWindowRemoteConnectionHandle(params: {
             // 永久错误（notPaired / selfTarget / target.invalid / 中继 NOT_PAIRED、REVOKED）
             // 立即抛给注册表，条目置 failed、UI 显示离线；瞬时错误（对端离线、网络抖动、
             // 握手超时）保持退避重试不变（docs/paired-devices §7.3「永久错误不重试」）。
-            if (
-              disposed ||
-              params.signal.aborted ||
-              isPermanentPairedDeviceConnectError(error)
-            ) {
+            if (disposed || params.signal.aborted || isPermanentPairedDeviceConnectError(error)) {
               throw error;
             }
             logger.warn("paired device connect failed, retrying", {
@@ -2358,9 +2366,10 @@ async function createWindowRemoteConnectionHandle(params: {
     targetKind: params.target.kind,
     sourceServices: activeServices ?? undefined,
   });
-  if (params.target.kind === "server") {
+  // 配对分支已按物理连接管理订阅；重复登记会覆盖句柄，释放/重连时遗留旧订阅。
+  if (params.target.kind === "server" && !parsePairedDeviceServerTarget(params.target)) {
     projectSubscription = connection.services.broadcastService.onMessage((event) => {
-      if (!disposed && !sourceClosed && event.channel === "state:projects") notifyProjectChange();
+      if (!disposed && !sourceClosed) forwardRemoteProjectChange(event);
     });
   }
   refreshResourceTelemetry();
@@ -2974,9 +2983,7 @@ function exposeServicesOnMessagePort(
   const connectionContext: ZCodeAgentV4ConnectionContext = {
     connectionId: `host-rpc-${randomUUID()}`,
     clientMode,
-    ...(attachmentScope.kind === "paired-device"
-      ? { role: "trusted-host-relay" as const }
-      : {}),
+    ...(attachmentScope.kind === "paired-device" ? { role: "trusted-host-relay" as const } : {}),
   };
   const connectionScope = agentService
     ? createZCodeAgentConnectionScope(agentService, connectionContext)

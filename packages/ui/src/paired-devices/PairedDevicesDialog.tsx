@@ -32,7 +32,7 @@ import {
 import { Input } from "@/components/ui/input.js";
 import { toast } from "@/components/ui/toast.js";
 import { useOptionalPlatform } from "@/hooks/usePlatform.js";
-import { useServices } from "@/hooks/useServices.js";
+import { useBaseWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { logger } from "@/logger.js";
 import {
@@ -70,7 +70,7 @@ export function PairedDevicesDialog({
 }) {
   const { intl } = useZCodeIntl();
   const platform = useOptionalPlatform();
-  const services = useServices();
+  const services = useBaseWorkspaceServices();
   const [self, setSelf] = useState<PairedDeviceSelf | null>(null);
   const [devices, setDevices] = useState<PairedDeviceRecord[]>([]);
   const [codeInput, setCodeInput] = useState("");

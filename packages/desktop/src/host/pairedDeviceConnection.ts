@@ -173,6 +173,7 @@ export async function connectPairedDevice(
     resolveReady = resolve;
     rejectReady = reject;
   });
+  let connectionPublished = false;
   const handshakeTimer = setTimeout(() => {
     rejectReady(new Error("paired-device.handshake.timeout"));
     socket.destroy();
@@ -180,8 +181,10 @@ export async function connectPairedDevice(
   // 握手完成前流就断了（中继拒绝开流、对端立刻关闭）：立即失败并带上原因，不等握手超时。
   // 握手已成功时 ready 已落定，这里的 reject 是空操作。
   socket.once("close", () => {
+    clearTimeout(handshakeTimer);
     rejectReady(new Error("paired-device.stream.closed"));
-    options.onClose?.();
+    // 失败尝试归调用方现有重试循环处理；尚未发布就通知 onClose 会再启动一条竞争重连。
+    if (connectionPublished) options.onClose?.();
   });
 
   // 协议层订阅之前到达的消息必须排队：对端会在回 hello 的同一时刻开始发 RPC 初始化，
@@ -190,8 +193,9 @@ export async function connectPairedDevice(
     current: undefined,
   };
   const inboundBeforeListener: MessagePortPayload[] = [];
+  let rpcListenerReady = false;
   const deliver = (data: MessagePortPayload): void => {
-    if (listener.current) listener.current({ data });
+    if (rpcListenerReady && listener.current) listener.current({ data });
     else inboundBeforeListener.push(data);
   };
   const fail = (error: unknown) =>
@@ -238,6 +242,9 @@ export async function connectPairedDevice(
   });
   socket.write(encodeFrame({ type: "hello", hello: own.hello }));
   await ready;
+  // hello 与关流可能在同批中继消息中到达；ready 已 resolve 后 reject 不会再生效。
+  // 不能把目标 Host 尚未就绪时已经关闭的流发布为 online。
+  if (socket.destroyed) throw new Error("paired-device.stream.closed");
 
   const send = (frame: TransportFrame): void => {
     if (socket.destroyed || !session) return;
@@ -246,7 +253,6 @@ export async function connectPairedDevice(
   const portLike: MessagePortLike = {
     addEventListener: (_type, handler) => {
       listener.current = handler;
-      for (const data of inboundBeforeListener.splice(0)) handler({ data });
     },
     removeEventListener: () => {
       listener.current = undefined;
@@ -271,6 +277,16 @@ export async function connectPairedDevice(
     client.dispose();
     protocol.disconnect();
   });
+  // 根因：hello 与 Initialize 同批到达时，端口监听在 Protocol 构造期注册，早于 ChannelClient。
+  // 此时同步清空缓存会丢掉 Initialize，连接虽在线但所有 RPC 永久等待；消费者注册后才交付。
+  rpcListenerReady = true;
+  for (const data of inboundBeforeListener.splice(0)) deliver(data);
+  if (socket.destroyed) {
+    client.dispose();
+    protocol.disconnect();
+    throw new Error("paired-device.stream.closed");
+  }
+  connectionPublished = true;
 
   const serverInfo: ServerRemoteInfo = {
     // 与目标端 resolveWorkspace 使用的 authority 完全一致，两端派生出同一 workspace identity。

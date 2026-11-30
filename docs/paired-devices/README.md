@@ -103,6 +103,26 @@ server-core 的 WS role header 同一信任层级。local renderer 的连接不�
 - **入方向**（控制端 → 目标）：identity 带独特前缀，整串与 `sessions-index/<id>`、`workspace-config/<id>` 复合串都替换为真实路径。
 - **出方向**（目标 → 控制端）：只改写复合 topic 串与 `workspaceId` / `workspaceKey` / `workspaceIdentity` 字段。canonical key 是裸路径，若整串替换会把文件路径、Git root、cwd 改写成 identity。
 - 登记：控制端经 `source-server-workspace.resolveWorkspace({workspacePath})` 触发，目标端同时登记发来的路径与 realpath（后者仅用于出方向）。
+- realpath 别名不能覆盖 identity → 请求路径的入站映射。Windows 的正斜杠请求路径和原生反斜杠
+  realpath 是同一目录的两种表示，但 Host/CLI 的身份 key 仍须保留原请求表示，不能全局归一 key。
+  登记别名后，入站 `workspaceIdentity`、`workspaceKey` 与复合 topic 仍落到请求路径；返回的
+  原生路径身份字段和 topic 可以折算回同一远程 identity，普通文件路径不改写。
+- 目标 Host 解包后，若已登记的配对 identity 正好等于该请求的本地 workspacePath，且没有
+  remoteSessionId，适配器省略冗余 workspaceIdentity，恢复本地路径 fallback 的原生语义。
+  精确 workspaceKey 不变；未知 identity、不同路径的显式 identity 与 remoteSessionId 不改写。
+  不能把路径 fallback 变成显式身份：前者允许既有 CLI 目录归属证明，后者要求持久化身份精确相同。
+  冷恢复继续通过现有本地分支传递当前 workspace，不修改 Host/CLI 的归属守卫或旧 Source 分支。
+
+  ```text
+  控制端远程 identity → 配对适配器 → 目标 Host 本地路径 fallback
+                                     ↓ V4 查询 + 当前 workspace
+                              CLI 冷恢复并回调相同 workspaceKey
+                                     ↓
+                              Host 精确 owner/session 校验
+  ```
+
+  workspace 事实和 session 生命周期仍归目标 Host/CLI；不改变 owner/lease、stale run 校验、
+  桌面 continuous 或手机 replayable 投递语义。验收必须冷启动再打开历史会话，热 runtime 命中不算。
 - 分片 topic 帧复用 `mapTopicWireEvent` 的重组与重编码，不另写一套。
 - **authority 取「被访问设备」**：身份串是 `remote:server:paired-device-<被访问设备 id>:<path>`。
   控制端按目标端 id 派生（`buildPairedDeviceServerTarget` 的 `serverId`），目标端必须用**自己的** id 派生，
@@ -138,6 +158,19 @@ server-core 的 WS role header 同一信任层级。local renderer 的连接不�
 中继职责严格限定为：设备鉴权与登记（Ed25519 签名挑战，公钥不可经中继替换）、短配对码、配对申请转交、在线状态、设备间字节流转发、撤销配对。**它看不到 RPC 内容**——转发的字节已经过设备间端到端会话加密。状态文件只存设备公钥与配对关系。
 
 每台设备对中继保持两条连接，用角色区分：`main`（主进程，接收配对申请与入站字节流）与 `host`（发起出站连接）。同一设备同一角色只保留一条连接，入站消息只投递给 `main`。
+
+字节流必须绑定创建时的两条具体已鉴权连接（发起连接 → 目标 main 连接），而不是只记设备 ID
+再按当前在线表查找。另一角色关闭不影响该流；旧连接的迟到 frame/close/disconnect 不得写入、
+关闭或继承新连接的流。连接替换后只清理旧连接拥有的流；撤销配对仍按设备关闭双方全部流。
+
+```text
+A.main（配对/入站）     A.host ── stream ── B.main
+   ↓ 断开                ↑                  ↑
+仅清理自己的流       创建时连接所有者，不随 online 表换代
+```
+
+回归包括：关闭未参与流的角色；同角色替换后旧连接迟到清理；其它角色伪发 frame/close；真正
+端点断开后通知对端；双方 main/host 同时在线的双向转发；撤销后所有代际流均关闭。
 
 冒烟测试：`node services/device-relay/smoke-test.mjs <relay-ws-url>` 与 `smoke-roles.mjs`（两个模拟设备，覆盖鉴权、伪造签名、未配对拒绝、短码、一次性、流转发、关流、撤销、离线通知、双角色）。
 
@@ -216,6 +249,72 @@ server-core 的 WS role header 同一信任层级。local renderer 的连接不�
 - 修复依据：此前 Host 的缓存在进程内永不过期。Host 启动后新配对的设备，Host 查不到公钥 → 连接报 `paired-device.notPaired`；撤销同理。真机未暴露只因每次新配对后恰好重启过应用。
 - Main 进程是唯一写入方，自己的缓存始终是最新的，不需要 reload。
 
+设备切换器和配对管理弹窗固定使用本机 base services 的项目目录，不跟随当前会话 attachment。
+启动批量重连可能早于 Renderer 补登记：切换器保存新增/地址变更的主机后，必须通过既有
+`remote-projects.connectHost` 请求注册表确保连接，不能只等下一次启动。该请求不阻塞目录刷新，
+重试仍只归 Host 连接管理器所有。切换器先订阅 `state:projects` 再读取目录，事件触发串行刷新；
+刷新期间到达的事件合并为后续一次读取，不能漏掉连接从 connecting 到 online 的最后一次变更。
+卸载或 effect 换代后旧读取不得写回连接状态。验收包括启动时对端离线、稍后上线、访问远端会话
+后再重启对端：状态点与侧栏应自动恢复，不能依靠打开管理弹窗或重启控制端刷新状态。
+
+注册表在物理连接恢复时，先写入 `entry.state = online` 和索引，再通过已有
+`onConnectionChanged` 发布状态变化，然后恢复各 logical workspace。即使该连接没有会话，
+或某个会话恢复失败，项目目录也能读到物理连接已上线；同一 online 代际的 logical 重试不重复
+发布物理状态变化。2026-11-30 真机确认过漏发：重启 Windows 后 Mac 的项目 RPC 已成功，
+但侧栏仍是 offline，必须手动刷新才恢复。
+
+### 7.3.3 项目变更通知的单跳传播
+
+项目与任务的事实仍由所在设备的 Local Host 所有。`state:projects` 是读取失效通知，
+不能把从对端收到的通知重新解释成本机项目发生了变更。
+
+```text
+A 的本机项目变更 → A 广播 state:projects → B 的连接订阅
+                                           ↓
+                              B 发布带 remoteInvalidation 标记的通知
+                                           ↓
+                              B 的 UI 重读；A 不再转发该通知
+```
+
+- 连接层转发对端 `state:projects` 时，在 payload 标记 `remoteInvalidation: true`。
+  已有该标记的消息不再次转发；本机原始变更仍保持现有 payload 与写入路径。
+- 不引入计时去抖、业务缓存或第二个项目事实源。桌面仍为 `desktop-continuous`；
+  手机的 `web-remote-replayable` snapshot、恢复与队列语义不变。
+- 每条物理配对连接只登记一个项目广播订阅；重连前释放旧订阅、成功后订阅新连接，
+  通用 URL Server 分支不得再覆盖配对连接的订阅句柄。
+- 回归场景：双端互相连接且打开对端会话，只发送一次项目变更通知；20 秒内不得持续
+  产生元数据 RPC（允许首屏、正常索引及一次失效重读）。空闲持续连接至少 10 分钟，
+  两端均可读对端项目/任务；再重启一端，另一端不重启即可恢复读取。
+
+2026-11-30 的修复前真机证据：双向连接后发送一次通知，十多秒内 Windows 标题读取
+触发约 2.8 万次 `getTaskMeta`；单向连接时没有该增长。断线后旧请求大量失败，
+恢复工作区目录连续 30 秒超时。实际调用栈落在 `useIndexedTaskMeta` 的广播监听。
+
+### 7.3.4 配对 RPC 初始化帧的交付屏障
+
+握手就绪只证明密文流可用，不代表 RPC 的消费者已注册。对端 hello 与 Initialize 可以在同一次
+字节读取中到达；由连接适配器唯一持有已解密、尚未交付的有序帧，不保存业务快照或任务队列。
+
+```text
+hello + Initialize → 密文解码 → 适配器缓存
+                                 ↓
+                    MessagePortProtocol 注册端口监听
+                                 ↓（此时不能清空缓存）
+                    ChannelClient 注册 protocol.onMessage
+                                 ↓
+                    开放交付并按原顺序清空缓存 → RPC 可读
+```
+
+不通过计时延后掩盖竞态，也不在连接后另发业务探测作为补救。首连与重连使用同一屏障，之后的
+实时帧直接投递。验收包含双端冷启动、热对端下控制端重启、保留控制端时目标重启；均须真实
+双向读取项目与已有会话，不能仅凭物理 online 判定成功。桌面 continuous 与手机 replayable
+仍保持既有投递边界，此缓存只存在于配对桌面传输初始化阶段。
+
+hello 已接收但连接尚未返回给 owner 的阶段，流仍可能关闭（目标 Host 冷启动未就绪）。
+连接函数必须拒绝该尝试，不能返回已销毁的 transport；失败尝试只由调用方现有首连/重连循环
+重试。`onClose` 只通知已发布连接的 owner，不为尚未发布的失败尝试另起一条重连循环。
+关闭时及时释放握手计时器；消费者注册与缓存交付完成后，再确认流存活并发布连接。
+
 ## 7.4 验证入口（`__testActions`）
 
 配对设备的运行时验证与 E2E 需要**从渲染层直接调到对端服务**。`window.__testActions` 在构建期开关 `VITE_ZCODE_E2E_STORE_BRIDGE=1` 下注册（production 包默认不注册），在其中提供：
@@ -229,7 +328,90 @@ server-core 的 WS role header 同一信任层级。local renderer 的连接不�
 这些入口只做「调用 + 原样返回」，不替被测逻辑做任何判定；E2E 与可重复运行时场景据此断言。**不要用 `window.zcode.connectRemote` 做重连验证**：它带 `requestId` 幂等与 `reusedConnection` 语义，会复用现有连接而掩盖「没有真正重连」的问题。
 
 
-## 8. 验证状态（2026-11-29，4.0.4 真机 + 4.0.5 门禁）
+## 8. 验证状态
+
+### 2026-11-30：双向广播回环与重连状态
+
+- 修复双向 `state:projects` 回传，以及配对连接重复登记广播订阅。
+- 切换器/管理弹窗固定走本机 base services；补登记后请求既有注册表连接，并订阅状态变更串行刷新。
+- 物理连接恢复 online 时发布注册表状态变化，目录刷新不再依赖后续用户操作或业务事件。
+- 两端以 4.0.9 本地验证包应用修复，安装路径与数据根保持原值；没有发布新版本或切换更新清单。
+- `mise.toml` 指定的 Node 24.14.0 下 `pnpm typecheck` 通过；`pnpm lint` 为 0 errors / 1466 warnings；
+  修改的两个 React 文件专项 Hooks 扫描为 0 条诊断；架构检查 0 violations；修改文件格式检查通过。
+- 止环补丁的首次 10 分钟连续观察通过；最终包的单次通知回归与 Windows 晚启动/再次重启恢复通过。
+  Windows 重启前后 Mac 主进程和 Window Host 的 PID 均未变化；两端可以继续读取对端项目与任务树。
+- 最终包连续观察 601 秒：未进入重连、无残留离线提示；元数据请求合计为两端 10 / 8 次，
+  项目广播计数保持 2 / 2，没有持续增长。长测脚本末尾曾因界面切回本机而以 exit 1 结束，
+  该原始失败日志保留，不标为整段脚本通过。改为从切换器的本机 base services 查询 Host 注册表
+  与对端项目 RPC 后，补做的 20 秒完整脚本（前后双向 RPC）通过；切回本机不会释放后台连接。
+  证据目录：
+  `packages/desktop/.e2e-artifacts/paired-device-stability-20261130/`（本机忽略产物，不提交用户运行数据）。
+
+可重复运行的双端回归（两端已配对，Host 已连接；观察期间允许切回本机）：
+
+```sh
+node packages/desktop/test/e2e/remote-control/connection/manual-review/pending/paired-device-stability.mjs \
+  <Mac-CDP端口> <Windows转发CDP端口> 600
+```
+
+脚本在真实 MessagePort 出站计数元数据 RPC，发送一次项目失效通知，并断言广播/查询不会持续增长、
+选择对端时侧栏无残留离线提示、观察前后对端 RPC 可读。重启一端时保留另一端 Host，恢复后再次运行该场景；
+不能手动连接、刷新管理弹窗或重启控制端来代替自动恢复。此文件仍是 manual-review/pending 的真机
+验收入口，没有据此声明全量桌面 E2E 或手机恢复链路均已通过。
+
+### 2026-11-30：历史会话冷恢复与 RPC 初始化
+
+- 旧 Windows 包冷启动后，Mac 打开已有会话可复现 `Request workspace is not owned by this CLI`；
+  热 runtime 命中曾通过，不能作为冷恢复证据。
+- 修复配对适配器的两处语义错误：realpath 仅登记出站别名，不能覆盖请求路径；已登记的配对
+  identity 解包后与 workspacePath 相同且无 remoteSessionId 时，恢复本地路径 fallback。
+  只改 realpath 仍失败；只向 CLI 补传带冗余显式 identity 的 workspace 又触发
+  `project.session-lineage-invalid`，该中间方案已撤回。最终不改 Host/CLI 归属守卫。
+- 双端真实文件系统探针通过：Windows 正斜杠请求/原生路径、Mac 符号链接、重复 resolve、
+  出站身份与普通文件路径；未知身份、不同路径的显式身份和 remoteSessionId 保持隔离。
+- 冷启动还复现了物理 online、项目 RPC 永久等待：hello 与 Initialize 同批到达时，旧适配器
+  在 ChannelClient 注册前同步投递并丢失 Initialize。现在由连接适配器在消费者注册后交付。
+- Mac 以真实 TCP、真实加密握手和真实 RPC 执行临时隔离场景（仅身份目录使用内存 fixture）：
+  hello + Initialize 同次写入，旧连接实现超时且服务端收到 0 次请求；修复实现成功完成请求。
+  修复后重复 10 次均成功。该场景位于本机忽略产物，不新增 App 业务单测。
+- 双端最终验证包已安装并核对产物一致性，Mac 签名验证通过；双向冷启动历史会话读取与输入框
+  就绪通过，无归属、冷恢复错误和残留离线提示。没有向模型发送消息。
+- 后续长测约 135 秒捕获真实重连，广播/元数据没有风暴；继续确认中继按设备 ID 清流会跨角色、
+  跨连接代际误伤。`main_test.go` 的 6 个连接隔离测试中旧实现 5 个失败，修复后全部通过
+  `go test -race`，`go vet` 通过；真实 WebSocket 冒烟与新增无关角色换代回归通过。
+  中继已部署连接归属修复并保留旧二进制，服务重启后两端应用不重启即可恢复双向会话读取。
+- 又一轮观察到 250 秒后因 SSH 调试转发退出、CDP 超时而失败，原日志保留；这不能标为完整长测
+  通过。验收入口增加 `--local <本机CDP端口> 600`，两端分别本地采样，排除 SSH 观测通道依赖。
+  独立观测曾完成双端 10 分钟，但随后的 Mac 单端重启又暴露了握手发布竞态，不能据此结束验收。
+- 最终补上连接发布屏障：hello 后同批关流必须拒绝；尚未发布的失败尝试不触发 owner 的 onClose，
+  只走调用方既有重试。隔离运行时场景确认旧实现会接受已关闭连接且通知 owner，新实现拒绝并且
+  不通知 owner；原真实 TCP 初始化场景再次重复 10 次成功。双端已安装包含该修复的包。
+  保持 Windows 主进程不变、重启 Mac 后，双向历史会话和输入框恢复通过。
+  这一轮最终包独立观测通过：Mac 600.9 秒、Windows 601.1 秒，各采样 120 次；均无重连或
+  离线提示，前后对端项目/任务 RPC 可读。两端各发送一次项目失效通知，元数据调用累计 2 / 1，
+  广播计数 4 / 2，未持续增长。单端重启测试中 Windows 主进程保持不变。
+- Node 24.14.0 下 typecheck、lint（0 errors / 1466 warnings）、架构检查（0 violations）通过。
+  补充的 CLI continuous/replayable 回归未能启动：子工作区依赖已缺失的
+  `@zcode/model-option-map@workspace:*`；没有恢复已移除模块或改动依赖清单。手机恢复链路未做真机验收。
+  证据目录：`packages/desktop/.e2e-artifacts/paired-device-history-20261130/`（本机忽略产物）。
+
+可重复运行的只读冷恢复回归（不向模型发送消息；会展开设备侧栏目录）：
+
+```sh
+node packages/desktop/test/e2e/remote-control/connection/manual-review/pending/paired-device-history-open.mjs \
+  <Mac-CDP端口> <Windows转发CDP端口> <Windows任务id> <Mac任务id>
+```
+
+脚本同时检查历史行、输入框就绪、归属/冷恢复错误与离线提示，并要求成功状态持续至少 3 秒。
+
+中继工程回归（独立 Go 入口，不属于 App 业务单测）：
+
+```sh
+go test -race services/device-relay/main.go services/device-relay/main_test.go
+go vet services/device-relay/main.go services/device-relay/main_test.go
+```
+
+### 2026-11-29：4.0.4 真机 + 4.0.5 门禁
 
 - `pnpm typecheck`、`pnpm architecture:check --changed`、全仓 `pnpm lint`（0 错误）、新增文件 `oxfmt --check`：通过。
 - 端到端加密（往返、重放、伪造签名、身份不匹配、超大帧）：脚本实测通过。

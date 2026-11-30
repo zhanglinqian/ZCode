@@ -14,7 +14,7 @@ import {
 import { DevicePlatformIcon } from "@/components/mobile-ui/DevicePlatformIcon.js";
 import { SidebarNativeTooltip } from "@/ControlHintTooltip.js";
 import { useOptionalPlatform } from "@/hooks/usePlatform.js";
-import { useServices } from "@/hooks/useServices.js";
+import { useBaseWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import {
   usePairedDeviceSwitcherStore,
@@ -42,7 +42,6 @@ function resolveLocalPlatform(): "darwin" | "win32" | "linux" {
 }
 const localPlatform = resolveLocalPlatform();
 
-
 /**
  * 侧栏顶部的设备切换器（docs/paired-devices §3.6）：选哪台设备，下方的项目/任务列表就只
  * 显示那台的。当前所选设备是控制端 UI 的本地导航状态（store，不持久化，启动回本机）。
@@ -51,7 +50,7 @@ const localPlatform = resolveLocalPlatform();
 export function PairedDeviceSwitcher() {
   const { intl } = useZCodeIntl();
   const platform = useOptionalPlatform();
-  const services = useServices();
+  const services = useBaseWorkspaceServices();
   const supported = Boolean(platform?.listPairedDevices);
   const selectedDeviceId = usePairedDeviceSwitcherStore((state) => state.selectedDeviceId);
   const selectDevice = usePairedDeviceSwitcherStore((state) => state.selectDevice);
@@ -60,78 +59,122 @@ export function PairedDeviceSwitcher() {
   const statusByDevice = usePairedDeviceSwitcherStore((state) => state.connectionStatus);
   const setManageOpen = usePairedDeviceSwitcherStore((state) => state.setManageDialogOpen);
 
-  const reload = useCallback(async () => {
-    // list 为 null = 平台不支持或读取失败：跳过清理与补登记，绝不能把「读不到配对列表」
-    // 当成「没有配对设备」去删目录条目。
-    const list = platform?.listPairedDevices ? await platform.listPairedDevices() : null;
-    if (!list) {
-      setStoreDevices([], {});
-      return;
-    }
-    // 自指防护（docs/paired-devices §7.3）：目录里不应出现指向本机的条目；即使出现，
-    // 也不能为它 saveHost / 维持连接（连接侧另有 selfTarget 永久错误兜底）。
-    const selfDeviceId = await platform?.getPairedDeviceSelf?.().catch(() => undefined);
-    const knownDevices = new Set(
-      list.filter((device) => device.deviceId !== selfDeviceId?.deviceId).map((d) => d.deviceId),
-    );
-    const remoteProjectService = (services.windowProjectDirectory ?? services).remoteProjectService;
-    const directory = await remoteProjectService?.readDirectory().catch(() => undefined);
-    if (!directory || !remoteProjectService) return;
-    // 残留清理（docs/paired-devices §7.3）：撤销配对只删凭据记录与连接，不删远程目录条目；
-    // 对端 pair-sync 全量重声明也不触碰本地目录。目录里「配对主机但设备已不在配对列表」的
-    // 条目在此移除，否则每次启动都会对它建连一次（Host 侧按永久错误拒绝，但条目仍会以
-    // 「正在连接/离线」的形态留在目录与 UI 里）。主机下仍有项目行时 removeHost 会抛
-    // remote-project.authoritative-host——保留条目不阻塞其余清理。
-    for (const host of directory.hosts) {
-      const target = host.target;
-      if (!target || target.kind !== "server") continue;
-      const paired = parsePairedDeviceServerTarget(target);
-      if (!paired) continue;
-      if (knownDevices.has(paired.deviceId)) continue;
-      await remoteProjectService.removeHost(host.id).catch((error: unknown) => {
-        logger.warn("[paired-device-switcher] 清理残留配对主机失败", {
-          hostId: host.id,
-          deviceId: paired.deviceId,
-          error: error instanceof Error ? error.message : String(error),
+  const reload = useCallback(
+    async (isCurrent: () => boolean, onConnectionSettled: () => void) => {
+      // list 为 null = 平台不支持或读取失败：跳过清理与补登记，绝不能把「读不到配对列表」
+      // 当成「没有配对设备」去删目录条目。
+      const list = platform?.listPairedDevices ? await platform.listPairedDevices() : null;
+      if (!isCurrent()) return;
+      if (!list) {
+        setStoreDevices([], {});
+        return;
+      }
+      // 自指防护（docs/paired-devices §7.3）：目录里不应出现指向本机的条目；即使出现，
+      // 也不能为它 saveHost / 维持连接（连接侧另有 selfTarget 永久错误兜底）。
+      const selfDeviceId = await platform?.getPairedDeviceSelf?.().catch(() => undefined);
+      const knownDevices = new Set(
+        list.filter((device) => device.deviceId !== selfDeviceId?.deviceId).map((d) => d.deviceId),
+      );
+      const remoteProjectService = (services.windowProjectDirectory ?? services)
+        .remoteProjectService;
+      const directory = await remoteProjectService?.readDirectory().catch(() => undefined);
+      if (!directory || !remoteProjectService || !isCurrent()) return;
+      // 残留清理（docs/paired-devices §7.3）：撤销配对只删凭据记录与连接，不删远程目录条目；
+      // 对端 pair-sync 全量重声明也不触碰本地目录。目录里「配对主机但设备已不在配对列表」的
+      // 条目在此移除，否则每次启动都会对它建连一次（Host 侧按永久错误拒绝，但条目仍会以
+      // 「正在连接/离线」的形态留在目录与 UI 里）。主机下仍有项目行时 removeHost 会抛
+      // remote-project.authoritative-host——保留条目不阻塞其余清理。
+      for (const host of directory.hosts) {
+        const target = host.target;
+        if (!target || target.kind !== "server") continue;
+        const paired = parsePairedDeviceServerTarget(target);
+        if (!paired) continue;
+        if (knownDevices.has(paired.deviceId)) continue;
+        await remoteProjectService.removeHost(host.id).catch((error: unknown) => {
+          logger.warn("[paired-device-switcher] 清理残留配对主机失败", {
+            hostId: host.id,
+            deviceId: paired.deviceId,
+            error: error instanceof Error ? error.message : String(error),
+          });
         });
-      });
-    }
-    // 自动保活（docs/paired-devices §7.3）：配对设备必须进 remote-projects 目录，Host 启动时的
-    // runStartupReconnectBatch 才会为它建连、断线后才会重连。以前要用户点「连接」才 saveHost；
-    // 现在这里补登记——saveHost 幂等（同 id 覆盖 target、保留 membershipId），只对目录里还没有
-    // 或地址变了的设备写，避免每次刷新都触发一次目录变更广播。
-    const known = new Map(directory.hosts.map((host) => [host.id, host]));
-    for (const device of list) {
-      const hostId = pairedDeviceHostId(device);
-      const target = pairedDeviceTarget(device);
-      if (!target) continue;
-      const existing = known.get(hostId);
-      // 按字段比较而不是 JSON.stringify：不依赖键顺序，也不会被 undefined 字段干扰。
-      const saved = existing?.target;
-      if (
-        saved?.kind === "server" &&
-        target.kind === "server" &&
-        saved.url === target.url &&
-        (saved.serverId ?? null) === (target.serverId ?? null) &&
-        (saved.name ?? null) === (target.name ?? null)
-      )
-        continue;
-      await remoteProjectService.saveHost({ id: hostId, target }).catch(() => undefined);
-    }
-    const refreshed = await remoteProjectService.readDirectory().catch(() => directory);
-    const next: Record<string, PairedDeviceConnectionStatus> = {};
-    for (const device of list) {
-      const host = refreshed.hosts.find((item) => item.id === pairedDeviceHostId(device));
-      next[device.deviceId] = host?.connectionStatus ?? "offline";
-    }
-    setStoreDevices(list, next);
-  }, [platform, services, setStoreDevices]);
+      }
+      // 自动保活（docs/paired-devices §7.3）：配对设备必须进 remote-projects 目录，Host 启动时的
+      // runStartupReconnectBatch 才会为它建连、断线后才会重连。以前要用户点「连接」才 saveHost；
+      // 现在这里补登记——saveHost 幂等（同 id 覆盖 target、保留 membershipId），只对目录里还没有
+      // 或地址变了的设备写，避免每次刷新都触发一次目录变更广播。
+      const known = new Map(directory.hosts.map((host) => [host.id, host]));
+      for (const device of list) {
+        const hostId = pairedDeviceHostId(device);
+        const target = pairedDeviceTarget(device);
+        if (!target) continue;
+        const existing = known.get(hostId);
+        // 按字段比较而不是 JSON.stringify：不依赖键顺序，也不会被 undefined 字段干扰。
+        const saved = existing?.target;
+        if (
+          saved?.kind === "server" &&
+          target.kind === "server" &&
+          saved.url === target.url &&
+          (saved.serverId ?? null) === (target.serverId ?? null) &&
+          (saved.name ?? null) === (target.name ?? null)
+        )
+          continue;
+        await remoteProjectService.saveHost({ id: hostId, target });
+        // 根因：启动重连早于 Renderer 补登记时，新设备只落目录、从未请求连接；不能等重启再保活。
+        // 这里只请求既有注册表 admission，不持有物理连接或另起重试，也不等待离线对端上线。
+        void remoteProjectService
+          .connectHost(hostId)
+          .catch((error: unknown) =>
+            logger.warn("[paired-device-switcher] 配对设备连接失败", { hostId, error }),
+          )
+          .finally(onConnectionSettled);
+      }
+      const refreshed = await remoteProjectService.readDirectory().catch(() => directory);
+      const next: Record<string, PairedDeviceConnectionStatus> = {};
+      for (const device of list) {
+        const host = refreshed.hosts.find((item) => item.id === pairedDeviceHostId(device));
+        next[device.deviceId] = host?.connectionStatus ?? "offline";
+      }
+      if (isCurrent()) setStoreDevices(list, next);
+    },
+    [platform, services, setStoreDevices],
+  );
 
   const directoryVersion = usePairedDeviceSwitcherStore((state) => state.directoryVersion);
   useEffect(() => {
     if (!supported) return;
-    void reload().catch(() => setStoreDevices([], {}));
-  }, [supported, reload, setStoreDevices, directoryVersion]);
+    let disposed = false;
+    let dirty = false;
+    let refreshing = false;
+    const refresh = () => {
+      if (disposed) return;
+      dirty = true;
+      if (refreshing) return;
+      refreshing = true;
+      void (async () => {
+        try {
+          // 连接状态在读取期间变化时再读一次；并行读取的迟到结果不能覆盖更新的 online 状态。
+          while (dirty && !disposed) {
+            dirty = false;
+            try {
+              await reload(() => !disposed, refresh);
+            } catch (error) {
+              if (!disposed) logger.warn("[paired-device-switcher] 刷新配对设备状态失败", error);
+            }
+          }
+        } finally {
+          refreshing = false;
+        }
+      })();
+    };
+    const subscription = services.broadcastService.onMessage((event) => {
+      if (event.channel === "state:projects") refresh();
+    });
+    refresh();
+    return () => {
+      disposed = true;
+      subscription.dispose();
+    };
+  }, [supported, reload, services.broadcastService, directoryVersion]);
 
   // 所选设备被撤销/消失时回到本机，避免停在一个不存在的设备上看到空列表。
   useEffect(() => {
@@ -186,7 +229,8 @@ export function PairedDeviceSwitcher() {
                   {intl.formatMessage({ id: "pairedDevices.switcher.local" })}
                 </DropdownMenuRadioItem>
                 {devices.map((device) => {
-                  const status: PairedDeviceConnectionStatus = statusByDevice[device.deviceId] ?? "offline";
+                  const status: PairedDeviceConnectionStatus =
+                    statusByDevice[device.deviceId] ?? "offline";
                   return (
                     <DropdownMenuRadioItem
                       key={device.deviceId}

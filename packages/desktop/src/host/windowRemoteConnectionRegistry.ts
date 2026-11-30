@@ -884,8 +884,12 @@ export function createWindowRemoteConnectionRegistry<TServices, TCapabilities = 
     const transitionEpoch = entry.transitionEpoch;
     // 物理 Source 已经恢复；logical replacement 的失败只属于对应 workspace，不能把
     // 已提交 sibling 的共享 transport 再标回 disconnected。
+    const transportRecovered = entry.state !== "online";
     entry.state = "online";
     entriesByKey.set(entry.key, entry);
+    // 根因：恢复只改状态、不通知目录，RPC 已通时侧栏仍永久显示 offline。
+    // 先提交物理连接状态再通知；同一 online 代际的 logical 重试不能重复广播。
+    if (transportRecovered) options.onConnectionChanged?.();
     const disconnectedSessions = listDisconnectedSessions(entry);
     let firstReplacementError: unknown;
     let hasReplacementError = false;
