@@ -142,7 +142,41 @@ server-core 的 WS role header 同一信任层级。local renderer 的连接不�
 | `packages/desktop/src/main/index.ts` | acceptor 启用开关与 renderer IPC |
 | `packages/desktop/src/host/pairedDeviceConnection.ts` | 控制端连接：握手 + RPC 通道，合成 `serverInfo` |
 | `packages/desktop/src/host/pairedDeviceWorkspaceIdentity.ts` | 目标端 attachment：identity 映射、`resolveWorkspace`、凭据与下发通道拒绝 |
-| `packages/ui/src/paired-devices/` | 侧栏入口、配对弹窗、入站配对裁决 |
+| `packages/ui/src/paired-devices/` | 侧栏入口、设置页设备管理、入站配对裁决 |
+
+## 6.1 设置页管理与统一配对码（2026-11-30）
+
+- 配对管理集成到「设置 → 远程设备」正文，复用页面布局、设备行与状态样式；侧栏「管理设备」
+  直接导航到该设置分区。已有 SSH/WSL/Docker 管理与升级语义保留，配对电脑不进入 Source 升级流程。
+- 默认只有「生成/复制配对码」与「添加电脑」一套操作，不再分别显示局域网码和远程码。
+  保留 5 分钟、一次性、目标电脑明确批准的规则；中继地址与附近设备放入折叠的连接选项。
+- 新码 `ZP2-` 自包含 LAN 路由/令牌与可选 relay 码，复制内容与展示值一致。生成时同时注册两条
+  路由，界面不让用户选择承载。接受旧 ZP1 与旧 relay 短码作为输入；旧客户端不支持新 ZP2。
+- Main acceptor 是临时令牌的唯一所有者。重新生成使旧令牌失效；LAN 请求与经 relay 转交的
+  `PairingRequest.pairingToken` 原子消费同一个令牌。新目标端拒绝无令牌的 relay 配对申请，
+  防止剥去统一码包装后重放内部 relay 码。令牌不落盘、不进日志；入站确认在 Root 只挂载一份。
+- 消费端先尝试 LAN，仅在尚未发送申请的 TCP 连接不可达时改走 relay；一旦已发送申请，
+  拒绝、无效响应、审批超时均为终态，不跨链路重复弹申请。relay 返回设备必须与统一码设备一致。
+- 无 relay 时同一种 ZP2 码仍可用于可达 LAN；无可用路由明确失败。过期、刷新、重复使用不得
+  建立配对；未知格式不发网络请求。不改变配对完成后的 owner/lease、会话与两种投递语义。
+
+```text
+设置页 → IPlatformService → Main/acceptor 生成令牌 → 一个 ZP2 码
+输入 ZP2 → LAN 可达？→ 发申请/原子消费令牌 → 用户批准
+                  否 → relay 转交同一令牌 ────────┘
+侧栏管理 → settings intent → 远程设备页；UI 不持有第二份配对事实
+```
+
+验收：侧栏管理进入设置而非弹窗；一份生成值/复制动作；成功添加后设备只出现一次；改名/移除
+即时同步；Root 只有一份入站批准；LAN/relay/无 relay、拒绝、过期、重复、旧码输入分别验证。
+覆盖深浅主题、中英文、窄窗口；切换至远端会话后仍管理本机设备。新增 App 单测不作为入口，
+用浏览器/E2E 与可重复的真实传输场景验证。
+
+配对批准时序：收到配对帧后结束连接握手计时，由配对专属 60 秒时限管理批准等待；LAN 和 relay 都先持久化目标端设备目录，再发送批准成功，Renderer 目录刷新只能发生在持久化完成之后。
+
+未配对设备时，侧栏设备菜单也提供「管理设备」入口，导航到设置页完成首次添加。
+
+入站 UI 按 `pairRequestId` 隔离裁决中的状态；旧请求完成只清理同一请求，不能清掉后来到达的申请。
 
 ## 7. 中枢殿中继
 
@@ -178,6 +212,24 @@ A.main（配对/入站）     A.host ── stream ── B.main
 
 - 桌面端默认开启入站监听，固定端口 47310；端口被占用时自动换系统分配端口（配对码里带实际端口）。`ZCODE_PAIRED_DEVICES_INBOUND_PORT` 可覆盖。
 - 局域网发现（mDNS/DNS-SD，服务类型 `_zcode-paired._tcp`，依赖 `bonjour-service`）：广播本机直连端口并浏览同网段设备；同时用来刷新已配对设备的当前局域网地址（换网/换 IP 后直连仍可用）。组播被网络屏蔽时只是发现不到，不影响配对码与中继。
+
+### 局域网发现的接口与生命周期
+
+- Main 的 LAN discovery manager 唯一持有广播/浏览实例与候选地址投影；Renderer 只订阅并读取。
+- 监听 `bonjour-service` 实际发布的 `up`、`srv-update`、`txt-update`、`down`。重复广播不重复通知；名称、端口或地址变化才使投影失效。
+- 对所有非内部、非链路本地 IPv4 网卡分别绑定 mDNS 收发，不能依赖系统默认组播路由。实例名与服务 DNS 主机名包含接口标识，使用独立的应用域名，不能借用系统主机名发布地址记录；避免同一设备跨接口广播冲突及干扰系统 Bonjour 名称。每 5 秒核对接口清单，只为增删的接口启停实例。
+- 优先选择报文来源中已被广播声明的同网段 IPv4；其次选择该接收网卡同网段的声明地址。不能用第一个 A 记录把 VMware/VPN 地址当成物理 LAN 地址。
+- 同一设备的不同接口候选按接收接口/服务实例隔离，列表按设备 ID 合并；一个接口退出不能删除其它接口仍存在的候选。优先非点对点接口，候选排序稳定。
+- 发现列表只是地址候选，不代表连接已认证或设备在线。由 Bonjour 的 up/down 与接口增删维护生命周期；不把首次 up 时间当作心跳并在五分钟后误删仍存在的服务。停止时清理实例、候选和监听的网络轮询。
+- 不改 owner/lease、配对批准、实际连接 admission，desktop-continuous 与 web-remote-replayable 均继续走原连接注册表。
+
+```text
+本机 IPv4 接口清单 → Main discovery manager → 每接口 Bonjour
+                                              ↓ up/update/down
+                                 接口+服务候选 → deviceId 合并 → UI / LAN endpoint 更新
+```
+
+验收：原实现真实 mDNS 广播能被库看到却不会进入列表；修复后两台机器互见、直连端口可达。覆盖多接口地址选择、重复/更新/下线、单接口退出与停止重启；已有配对与中继连接保持可用。不修改系统防火墙、VPN 或路由配置。
 
 ## 7.2 配对关系登记（`pair-sync`）
 
@@ -329,6 +381,17 @@ hello 已接收但连接尚未返回给 owner 的阶段，流仍可能关闭（�
 
 
 ## 8. 验证状态
+
+### 2026-11-30：局域网发现修复
+
+- 已确认原因：实际依赖 `bonjour-service@1.4.4` 发出 `up/srv-update/txt-update`，应用却监听不存在的 `service/serviceChanged`。真实 mDNS 对照为「原始库看到测试设备、应用目录为空、通知为零」；修正后应用目录与通知均正常。
+- 多网卡原因：Windows 默认组播未走实际 LAN；显式指定 LAN 接口的临时广播立即被 Mac 收到。广播首个 A 记录也可能属于虚拟网卡。现按接口绑定组播成员/发送路由、通配地址接收，并在接收接口同网段内选择已声明地址。
+- 生命周期：重复广播不重复通知；TXT/SRV 更新、按服务下线、多候选去重、停止重启、旧接口迟到回调，以及不因首次 up 后五分钟误删的隔离运行时场景通过。网络接口轮询只负责增删接口，不作为设备心跳。
+- 服务 DNS 主机名独立于系统主机名；观察到原广播期间 Mac 系统主机名不断追加编号，独立服务域名后的最终双端回归期间主机名保持不变。
+- Mac/Windows 最终预览包已构建、安装，签名/EXE 与 asar 一致性检查通过。两端 Main 发现列表均包含对方；发现出的 LAN 端口可 TCP 连接；两端设置页均实际显示对方且不重复。
+- `pnpm typecheck`、`pnpm lint`（0 errors / 1466 既有 warnings）、架构检查（0 violations）、目标文件格式与 diff 检查通过。
+- 验证入口：`packages/desktop/test/e2e/remote-control/connection/manual-review/pending/paired-device-discovery.mjs <Mac CDP> <Windows CDP>`。本地运行时证据保存于忽略目录 `packages/desktop/.e2e-artifacts/lan-discovery-20261130/`。下文旧版本「本机不可用」为历史观测，当前两端验收已通过。
+
 
 ### 2026-11-30：双向广播回环与重连状态
 

@@ -921,8 +921,6 @@ export interface IPlatformService {
         success: true;
         code: string;
         expiresAt: number;
-        relayCode?: string;
-        relayExpiresAt?: number;
       }
     | { success: false; error: string }
   >;
@@ -949,7 +947,10 @@ export interface IPlatformService {
     | { success: true; device: import("./paired-devices/index.js").PairedDeviceRecord }
     | { success: false; error: string }
   >;
-  resolvePairedDevicePairing?(options: { pairRequestId: string; accept: boolean }): Promise<boolean>;
+  resolvePairedDevicePairing?(options: {
+    pairRequestId: string;
+    accept: boolean;
+  }): Promise<boolean>;
   removePairedDevice?(options: { deviceId: string }): Promise<void>;
   onPairedDevicePairingRequested?(
     callback: (request: import("./paired-devices/index.js").PairingRequest) => void,

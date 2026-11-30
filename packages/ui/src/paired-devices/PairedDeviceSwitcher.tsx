@@ -1,3 +1,5 @@
+import { useTabStore } from "@/store/TabStoreProvider.js";
+import { setPendingSettingsSectionIntent } from "@/lib/settingsNavigation.js";
 import { useCallback, useEffect } from "react";
 import { ChevronsUpDownIcon, MonitorSmartphone, Settings2 } from "lucide-react";
 import { TID_PAIRED_DEVICES_OPEN, TID_PAIRED_DEVICE_SWITCHER_ITEM } from "@zcode/shared/test-ids";
@@ -45,7 +47,7 @@ const localPlatform = resolveLocalPlatform();
 /**
  * 侧栏顶部的设备切换器（docs/paired-devices §3.6）：选哪台设备，下方的项目/任务列表就只
  * 显示那台的。当前所选设备是控制端 UI 的本地导航状态（store，不持久化，启动回本机）。
- * 未配对任何设备时只显示「本机」且不可展开。
+ * 未配对时也能从设备菜单进入设置页，完成首次配对。
  */
 export function PairedDeviceSwitcher() {
   const { intl } = useZCodeIntl();
@@ -57,7 +59,7 @@ export function PairedDeviceSwitcher() {
   const devices = usePairedDeviceSwitcherStore((state) => state.devices);
   const setStoreDevices = usePairedDeviceSwitcherStore((state) => state.setDevices);
   const statusByDevice = usePairedDeviceSwitcherStore((state) => state.connectionStatus);
-  const setManageOpen = usePairedDeviceSwitcherStore((state) => state.setManageDialogOpen);
+  const openSettingsTab = useTabStore((state) => state.openSettingsTab);
 
   const reload = useCallback(
     async (isCurrent: () => boolean, onConnectionSettled: () => void) => {
@@ -124,7 +126,10 @@ export function PairedDeviceSwitcher() {
         void remoteProjectService
           .connectHost(hostId)
           .catch((error: unknown) =>
-            logger.warn("[paired-device-switcher] 配对设备连接失败", { hostId, error }),
+            logger.warn("[paired-device-switcher] 配对设备连接失败", {
+              hostId,
+              error,
+            }),
           )
           .finally(onConnectionSettled);
       }
@@ -191,7 +196,9 @@ export function PairedDeviceSwitcher() {
   // 「本机」的平台图标：按渲染层环境推断（与 WorkspaceEditorButtonGroup 同一写法）。
   // 未知环境回落到 darwin（DevicePlatformIcon 对未知值也只画通用图标）。
   const selectedPlatform = selected?.platform ?? localPlatform;
-  const switchLabel = intl.formatMessage({ id: "pairedDevices.switcher.label" });
+  const switchLabel = intl.formatMessage({
+    id: "pairedDevices.switcher.label",
+  });
 
   const trigger = (
     <Button
@@ -214,48 +221,50 @@ export function PairedDeviceSwitcher() {
   return (
     <>
       <SidebarNativeTooltip>
-        {devices.length === 0 ? (
-          trigger
-        ) : (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-64">
-              <DropdownMenuRadioGroup
-                value={selectedDeviceId ?? LOCAL_DEVICE_VALUE}
-                onValueChange={(value) => selectDevice(toSelectedDeviceId(value))}
-              >
-                <DropdownMenuRadioItem value={LOCAL_DEVICE_VALUE}>
-                  <MonitorSmartphone className="size-4" />
-                  {intl.formatMessage({ id: "pairedDevices.switcher.local" })}
-                </DropdownMenuRadioItem>
-                {devices.map((device) => {
-                  const status: PairedDeviceConnectionStatus =
-                    statusByDevice[device.deviceId] ?? "offline";
-                  return (
-                    <DropdownMenuRadioItem
-                      key={device.deviceId}
-                      value={device.deviceId}
-                      data-testid={TID_PAIRED_DEVICE_SWITCHER_ITEM}
-                      data-connection-status={status}
-                    >
-                      <DevicePlatformIcon platform={device.platform} className="size-4" />
-                      <span className="min-w-0 flex-1 truncate">{device.displayName}</span>
-                      <span
-                        aria-hidden="true"
-                        className={`size-2 shrink-0 rounded-full ${PAIRED_DEVICE_STATUS_DOT_CLASS[status]}`}
-                      />
-                    </DropdownMenuRadioItem>
-                  );
-                })}
-              </DropdownMenuRadioGroup>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => setManageOpen(true)}>
-                <Settings2 className="size-4" />
-                {intl.formatMessage({ id: "pairedDevices.switcher.manage" })}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-64">
+            <DropdownMenuRadioGroup
+              value={selectedDeviceId ?? LOCAL_DEVICE_VALUE}
+              onValueChange={(value) => selectDevice(toSelectedDeviceId(value))}
+            >
+              <DropdownMenuRadioItem value={LOCAL_DEVICE_VALUE}>
+                <MonitorSmartphone className="size-4" />
+                {intl.formatMessage({ id: "pairedDevices.switcher.local" })}
+              </DropdownMenuRadioItem>
+              {devices.map((device) => {
+                const status: PairedDeviceConnectionStatus =
+                  statusByDevice[device.deviceId] ?? "offline";
+                return (
+                  <DropdownMenuRadioItem
+                    key={device.deviceId}
+                    value={device.deviceId}
+                    data-testid={TID_PAIRED_DEVICE_SWITCHER_ITEM}
+                    data-connection-status={status}
+                  >
+                    <DevicePlatformIcon platform={device.platform} className="size-4" />
+                    <span className="min-w-0 flex-1 truncate">{device.displayName}</span>
+                    <span
+                      aria-hidden="true"
+                      className={`size-2 shrink-0 rounded-full ${PAIRED_DEVICE_STATUS_DOT_CLASS[status]}`}
+                    />
+                  </DropdownMenuRadioItem>
+                );
+              })}
+            </DropdownMenuRadioGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              data-testid="paired-devices-manage"
+              onSelect={() => {
+                setPendingSettingsSectionIntent("remoteDevices");
+                openSettingsTab();
+              }}
+            >
+              <Settings2 className="size-4" />
+              {intl.formatMessage({ id: "pairedDevices.switcher.manage" })}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </SidebarNativeTooltip>
     </>
   );

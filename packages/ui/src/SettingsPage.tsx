@@ -1,3 +1,4 @@
+import { PairedDevicesSettings } from "@/paired-devices/index.js";
 import { useSetInterfaceModeWithTelemetry } from "@/lib/appTelemetry.js";
 import { DataSyncSection } from "@/data-sync/index.js";
 import { getWorkspaceSourceServerId } from "@/conversation-workspace-target/sourceIdentity.js";
@@ -385,7 +386,9 @@ export function SettingsPage({
   const [targetSourceServerId, setTargetSourceServerId] = useState(
     consumePendingSettingsSourceServerId,
   );
-  const [searchTarget, setSearchTarget] = useState<{ id: SettingsSearchId } | null>(null);
+  const [searchTarget, setSearchTarget] = useState<{
+    id: SettingsSearchId;
+  } | null>(null);
   const [targetSourceServerDetails, setTargetSourceServerDetails] = useState(
     consumePendingSettingsSourceServerDetails,
   );
@@ -1074,7 +1077,10 @@ export function SettingsPage({
         featureId: "settings.terminal",
         action: "toggle_system_profile",
         trigger: "switch",
-        operation: () => services.settingService.update({ terminalInheritSystemProfile: enabled }),
+        operation: () =>
+          services.settingService.update({
+            terminalInheritSystemProfile: enabled,
+          }),
         completed: {
           resultSource: "setting_service",
           stateAfter: enabled ? "enabled" : "disabled",
@@ -1092,8 +1098,13 @@ export function SettingsPage({
         action: "save_font_family",
         trigger: "button",
         operation: () =>
-          services.settingService.update({ terminalFontFamily: normalizedFontFamily }),
-        completed: { resultSource: "setting_service", configured: normalizedFontFamily.length > 0 },
+          services.settingService.update({
+            terminalFontFamily: normalizedFontFamily,
+          }),
+        completed: {
+          resultSource: "setting_service",
+          configured: normalizedFontFamily.length > 0,
+        },
       });
       setTerminalFontFamily(normalizedFontFamily);
     },
@@ -1106,7 +1117,9 @@ export function SettingsPage({
         action: "change_shell",
         trigger: "select",
         operation: () =>
-          localHostServices.settingService.update({ integratedTerminalShell: selection }),
+          localHostServices.settingService.update({
+            integratedTerminalShell: selection,
+          }),
         completed: {
           resultSource: "setting_service",
           valueAfter: selection.mode === "auto" ? "auto" : "explicit",
@@ -1179,7 +1192,10 @@ export function SettingsPage({
         featureId: "settings.conversation",
         action: "toggle_ask_user_auto_resolution",
         trigger: "switch",
-        operation: () => updateSharedSettings({ askUserQuestionAutoResolutionEnabled: enabled }),
+        operation: () =>
+          updateSharedSettings({
+            askUserQuestionAutoResolutionEnabled: enabled,
+          }),
         completed: {
           resultSource: "shared_settings",
           stateAfter: enabled ? "enabled" : "disabled",
@@ -1242,7 +1258,10 @@ export function SettingsPage({
             // Bugfix: 清空 No Proxy 必须传空串，否则旧绕过规则会继续影响下次启动。
             httpProxyNoProxy: normalizedNoProxy,
           }),
-        completed: { resultSource: "setting_service", configured: normalizedNoProxy.length > 0 },
+        completed: {
+          resultSource: "setting_service",
+          configured: normalizedNoProxy.length > 0,
+        },
       });
       setHttpProxyNoProxy(normalizedNoProxy);
       toast(intl.formatMessage({ id: "settings.httpProxySavedHint" }));
@@ -1309,8 +1328,14 @@ export function SettingsPage({
         featureId: "settings.task",
         action: "change_auto_archive_days",
         trigger: "select",
-        operation: () => services.settingService.update({ taskAutoArchiveOlderThanDays: days }),
-        completed: { resultSource: "setting_service", valueAfter: String(days) },
+        operation: () =>
+          services.settingService.update({
+            taskAutoArchiveOlderThanDays: days,
+          }),
+        completed: {
+          resultSource: "setting_service",
+          valueAfter: String(days),
+        },
       });
       setTaskAutoArchiveOlderThanDays(days);
     },
@@ -1322,7 +1347,10 @@ export function SettingsPage({
         featureId: "settings.desktop",
         action: "toggle_close_to_tray",
         trigger: "switch",
-        operation: () => localHostServices.settingService.update({ closeToTrayOnWindows: enabled }),
+        operation: () =>
+          localHostServices.settingService.update({
+            closeToTrayOnWindows: enabled,
+          }),
         completed: {
           resultSource: "setting_service",
           stateAfter: enabled ? "enabled" : "disabled",
@@ -1497,7 +1525,11 @@ export function SettingsPage({
     (value: string) => {
       if (value === "system") {
         runUserAction({
-          input: { featureId: "settings.locale", action: "change_locale", trigger: "select" },
+          input: {
+            featureId: "settings.locale",
+            action: "change_locale",
+            trigger: "select",
+          },
           operation: () => setLocalePreference("system"),
           completed: { resultSource: "local_commit", valueAfter: "system" },
           failureStage: "local_commit",
@@ -1506,7 +1538,11 @@ export function SettingsPage({
       }
       if (isLocale(value)) {
         runUserAction({
-          input: { featureId: "settings.locale", action: "change_locale", trigger: "select" },
+          input: {
+            featureId: "settings.locale",
+            action: "change_locale",
+            trigger: "select",
+          },
           operation: () => setLocalePreference(value),
           completed: { resultSource: "local_commit", valueAfter: value },
           failureStage: "local_commit",
@@ -1525,7 +1561,11 @@ export function SettingsPage({
         value === "system"
       ) {
         runUserAction({
-          input: { featureId: "settings.appearance", action: "change_theme", trigger: "select" },
+          input: {
+            featureId: "settings.appearance",
+            action: "change_theme",
+            trigger: "select",
+          },
           operation: () => setTheme(value as Theme),
           completed: { resultSource: "local_commit", valueAfter: value },
           failureStage: "local_commit",
@@ -1554,7 +1594,9 @@ export function SettingsPage({
         completed: {
           resultSource: "local_commit",
           ...(typeof value === "boolean"
-            ? { stateAfter: value ? ("enabled" as const) : ("disabled" as const) }
+            ? {
+                stateAfter: value ? ("enabled" as const) : ("disabled" as const),
+              }
             : { valueAfter: String(value) }),
         },
         failureStage: "local_commit",
@@ -1746,7 +1788,10 @@ export function SettingsPage({
                                       trigger: "button",
                                     },
                                     operation: () => navigateToSettingsSection(id),
-                                    completed: { resultSource: "local_commit", sectionId: id },
+                                    completed: {
+                                      resultSource: "local_commit",
+                                      sectionId: id,
+                                    },
                                     failureStage: "navigation_commit",
                                   });
                                 }}
@@ -1893,7 +1938,9 @@ export function SettingsPage({
                             </div>
                             {activeSection === "projects" ? (
                               <p className="mt-2 max-w-2xl text-ui-base text-foreground-subtle">
-                                {intl.formatMessage({ id: "projectManagement.intro" })}
+                                {intl.formatMessage({
+                                  id: "projectManagement.intro",
+                                })}
                               </p>
                             ) : null}
                           </div>
@@ -2088,6 +2135,7 @@ export function SettingsPage({
                           ) : activeSection === "remoteDevices" ? (
                             sharedSettings && isDesktop && sourceManagement ? (
                               <SourceServerManagementPanel
+                                pairingPanel={<PairedDevicesSettings />}
                                 key={`remote:${settingsSectionNavigationVersion}`}
                                 targetSourceServerId={targetSourceServerId}
                                 targetSourceServerDetails={targetSourceServerDetails}
@@ -2099,7 +2147,9 @@ export function SettingsPage({
                                 onCreateConnection={
                                   onOpenRemoteWorkspace
                                     ? () =>
-                                        onOpenRemoteWorkspace({ completion: "device-management" })
+                                        onOpenRemoteWorkspace({
+                                          completion: "device-management",
+                                        })
                                     : undefined
                                 }
                                 onConnectProfile={
@@ -2182,11 +2232,14 @@ export function SettingsPage({
                                 onHideProjectDeviceNamesChange={setHideProjectDeviceNames}
                               />
                             ) : (
-                              <p className="text-ui-sm text-remote-foreground-muted">
-                                {intl.formatMessage({
-                                  id: sharedSettings ? "settings.source.empty" : "common.loading",
-                                })}
-                              </p>
+                              <>
+                                <PairedDevicesSettings />
+                                <p className="text-ui-sm text-remote-foreground-muted">
+                                  {intl.formatMessage({
+                                    id: sharedSettings ? "settings.source.empty" : "common.loading",
+                                  })}
+                                </p>
+                              </>
                             )
                           ) : activeSection === "appearance" ? (
                             <AppearanceSectionContent
@@ -2267,7 +2320,10 @@ export function SettingsPage({
                               onCreateTask={onCreateTask}
                               onOpenPluginStore={(_returnScopeKey, intent) => {
                                 // 添加市场与浏览插件都先离开设置层，再显示商店。
-                                requestPluginStoreOpen({ returnScopeKey: "user", intent });
+                                requestPluginStoreOpen({
+                                  returnScopeKey: "user",
+                                  intent,
+                                });
                                 onBack?.();
                               }}
                             />
@@ -2282,7 +2338,10 @@ export function SettingsPage({
                               onCreateTask={onCreateTask}
                               onOpenPluginStore={(_returnScopeKey, intent) => {
                                 // 添加市场与浏览插件都先离开设置层，再显示商店。
-                                requestPluginStoreOpen({ returnScopeKey: "user", intent });
+                                requestPluginStoreOpen({
+                                  returnScopeKey: "user",
+                                  intent,
+                                });
                                 onBack?.();
                               }}
                             />
@@ -2296,7 +2355,10 @@ export function SettingsPage({
                               onCreateTask={onCreateTask}
                               onOpenPluginStore={(_returnScopeKey, intent) => {
                                 // 添加市场与浏览插件都先离开设置层，再显示商店。
-                                requestPluginStoreOpen({ returnScopeKey: "user", intent });
+                                requestPluginStoreOpen({
+                                  returnScopeKey: "user",
+                                  intent,
+                                });
                                 onBack?.();
                               }}
                             />
@@ -2355,7 +2417,10 @@ export function SettingsPage({
                               onCreateTask={onCreateTask}
                               onOpenPluginStore={(_returnScopeKey, intent) => {
                                 // 添加市场与浏览插件都先离开设置层，再显示商店。
-                                requestPluginStoreOpen({ returnScopeKey: "user", intent });
+                                requestPluginStoreOpen({
+                                  returnScopeKey: "user",
+                                  intent,
+                                });
                                 onBack?.();
                               }}
                             />

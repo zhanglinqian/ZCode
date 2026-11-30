@@ -12,7 +12,7 @@ export type SelectedDeviceId = string | null;
 
 export type PairedDeviceConnectionStatus = "online" | "connecting" | "offline";
 
-/** 连接状态点的样式；切换器下拉与配对管理弹窗共用，避免两处各画一种。 */
+/** 连接状态点的样式；切换器下拉与配对设置页共用，避免两处各画一种。 */
 export const PAIRED_DEVICE_STATUS_DOT_CLASS: Record<PairedDeviceConnectionStatus, string> = {
   online: "bg-emerald-500",
   connecting: "bg-amber-500 animate-pulse",
@@ -33,14 +33,11 @@ interface PairedDeviceSwitcherState {
     connectionStatus: Record<string, PairedDeviceConnectionStatus>,
   ) => void;
   /**
-   * 配对目录版本号：配对管理弹窗在配对/撤销/改名后 bump，切换器据此重读目录并补登记。
-   * 没有跨进程的「配对目录变化」通知，弹窗是唯一的写入入口，所以由它显式通知。
+   * 配对目录版本号：配对设置页在配对/撤销/改名后 bump，切换器据此重读目录并补登记。
+   * 设置页操作与全局入站裁决在 Main 持久化完成后显式通知。
    */
   directoryVersion: number;
   bumpDirectoryVersion: () => void;
-  /** 配对管理弹窗（配对码 / 改名 / 移除）的开关；由切换器下拉里的「管理设备」打开。 */
-  manageDialogOpen: boolean;
-  setManageDialogOpen: (open: boolean) => void;
 }
 
 export const usePairedDeviceSwitcherStore = create<PairedDeviceSwitcherState>((set) => ({
@@ -51,6 +48,4 @@ export const usePairedDeviceSwitcherStore = create<PairedDeviceSwitcherState>((s
   setDevices: (devices, connectionStatus) => set({ devices, connectionStatus }),
   directoryVersion: 0,
   bumpDirectoryVersion: () => set((state) => ({ directoryVersion: state.directoryVersion + 1 })),
-  manageDialogOpen: false,
-  setManageDialogOpen: (manageDialogOpen) => set({ manageDialogOpen }),
 }));

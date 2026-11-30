@@ -34,7 +34,10 @@ export const pairedDeviceRecordSchema = z.object({
   pairedAt: z.number().int().nonnegative(),
   /** 局域网直连入口；由发起方记录自己连过的地址。经中继配对或地址未知时缺省。 */
   lanEndpoint: z
-    .object({ host: z.string().min(1).max(255), port: z.number().int().min(1).max(65535) })
+    .object({
+      host: z.string().min(1).max(255),
+      port: z.number().int().min(1).max(65535),
+    })
     .strict()
     .optional(),
 });
@@ -88,6 +91,11 @@ export const pairingRequestSchema = z
     requestedAt: z.number().int().positive(),
     /** 发起方设备私钥对 pairingRequestSigningPayload(requester) 的 Ed25519 签名（base64）。 */
     signature: z.string().min(1).max(200),
+    /** ZP2 的共同一次性令牌；中继只透传，目标 Main 与 LAN 共用消费入口。 */
+    pairingToken: z
+      .string()
+      .regex(/^[0-9a-f]{32}$/)
+      .optional(),
   })
   .strict();
 export type PairingRequest = z.infer<typeof pairingRequestSchema>;

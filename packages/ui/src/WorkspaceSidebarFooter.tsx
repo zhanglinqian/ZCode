@@ -51,7 +51,6 @@ import { useZCodeStore } from "@/store/StoreProvider.js";
 import { normalizeInterfaceMode } from "@/lib/interfaceMode.js";
 import type { Theme } from "@/useTheme.js";
 import { WorkspaceWebRemoteControlTrigger } from "@/WorkspaceWebRemoteControlTrigger.js";
-import { PairedDevicesTrigger } from "@/paired-devices/index.js";
 import {
   WorkspaceSidebarFooterPlanBadge,
   WorkspaceSidebarFooterUsageSummaryContent,
@@ -308,8 +307,12 @@ export const WorkspaceSidebarFooter = memo(function WorkspaceSidebarFooterCompon
                               size="icon-xs"
                               data-testid="copy-user-id"
                               className="min-h-0 p-0 text-foreground-subtle"
-                              aria-label={intl.formatMessage({ id: "sidebar.profile.copyUserId" })}
-                              title={intl.formatMessage({ id: "sidebar.profile.copyUserId" })}
+                              aria-label={intl.formatMessage({
+                                id: "sidebar.profile.copyUserId",
+                              })}
+                              title={intl.formatMessage({
+                                id: "sidebar.profile.copyUserId",
+                              })}
                             >
                               <Copy className="size-3" />
                             </Button>
@@ -379,10 +382,14 @@ export const WorkspaceSidebarFooter = memo(function WorkspaceSidebarFooterCompon
                   onValueChange={(value) => setInterfaceMode(normalizeInterfaceMode(value))}
                 >
                   <DropdownMenuRadioItem value="coding">
-                    {intl.formatMessage({ id: "settings.interfaceMode.coding" })}
+                    {intl.formatMessage({
+                      id: "settings.interfaceMode.coding",
+                    })}
                   </DropdownMenuRadioItem>
                   <DropdownMenuRadioItem value="office">
-                    {intl.formatMessage({ id: "settings.interfaceMode.office" })}
+                    {intl.formatMessage({
+                      id: "settings.interfaceMode.office",
+                    })}
                   </DropdownMenuRadioItem>
                 </DropdownMenuRadioGroup>
               </DropdownMenuSubContent>
@@ -397,7 +404,9 @@ export const WorkspaceSidebarFooter = memo(function WorkspaceSidebarFooterCompon
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger>
                   <ZoomIn className="size-4" />
-                  {intl.formatMessage({ id: "sidebar.settings.interfaceZoom" })}
+                  {intl.formatMessage({
+                    id: "sidebar.settings.interfaceZoom",
+                  })}
                 </DropdownMenuSubTrigger>
                 <DropdownMenuSubContent className="w-50">
                   <DropdownMenuItem
@@ -421,7 +430,9 @@ export const WorkspaceSidebarFooter = memo(function WorkspaceSidebarFooterCompon
                     onSelect={() => runDesktopZoomCommand(DesktopCommandIds.ResetZoom)}
                   >
                     <Maximize className="size-4" />
-                    {intl.formatMessage({ id: "titleBar.menu.view.actualSize" })}
+                    {intl.formatMessage({
+                      id: "titleBar.menu.view.actualSize",
+                    })}
                     <DropdownMenuShortcut>{resetZoomShortcutLabel}</DropdownMenuShortcut>
                   </DropdownMenuItem>
                 </DropdownMenuSubContent>
@@ -473,7 +484,6 @@ export const WorkspaceSidebarFooter = memo(function WorkspaceSidebarFooterCompon
               compact
             />
           ) : null}
-          <PairedDevicesTrigger />
           <ControlHintTooltip title={settingsButtonLabel}>
             <Button
               type="button"

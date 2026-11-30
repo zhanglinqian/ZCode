@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import {
   useRemoteConnectionProgress,
   RemoteConnectionMinimizedProgress,
@@ -157,7 +158,9 @@ export function getProjectCount(
 const COLLAPSED_PROJECT_COUNT = 3;
 
 /** 设备行在后台连接等用户处理、或后台连接进行中时显示的状态（RDUX-13 进度展示）。 */
-const BACKGROUND_WAITING_PRESENTATION = resolveRemoteConnectionPresentation({ state: "pending" });
+const BACKGROUND_WAITING_PRESENTATION = resolveRemoteConnectionPresentation({
+  state: "pending",
+});
 const BACKGROUND_CONNECTING_PRESENTATION = resolveRemoteConnectionPresentation({
   state: "connecting",
 });
@@ -230,6 +233,7 @@ function profileOperationScope(profile: ConnectionProfile): string {
 }
 
 export function SourceServerManagementPanel({
+  pairingPanel,
   management,
   targetSourceServerId,
   targetSourceServerDetails = false,
@@ -246,6 +250,7 @@ export function SourceServerManagementPanel({
   hideProjectDeviceNames = false,
   onHideProjectDeviceNamesChange,
 }: {
+  pairingPanel?: ReactNode;
   management: ISourceServerManagementService;
   targetSourceServerId?: string;
   targetSourceServerDetails?: boolean;
@@ -479,8 +484,9 @@ export function SourceServerManagementPanel({
       if (hasBusyScope(`source:${server.sourceServerId}`)) return;
       const affectedProjects = workspaceTabs.filter(
         (tab) =>
-          getWorkspaceSourceServerId(tab, { workspaceHistory: snapshot?.workspaceHistory }) ===
-          server.sourceServerId,
+          getWorkspaceSourceServerId(tab, {
+            workspaceHistory: snapshot?.workspaceHistory,
+          }) === server.sourceServerId,
       );
       const projectNotice =
         affectedProjects.length > 0
@@ -524,7 +530,10 @@ export function SourceServerManagementPanel({
       if (!management) return;
       await run(`report:${sourceServerId}`, async () => {
         const report = await management.getMigrationReport(sourceServerId);
-        setMigrationReports((current) => ({ ...current, [sourceServerId]: report }));
+        setMigrationReports((current) => ({
+          ...current,
+          [sourceServerId]: report,
+        }));
       });
     },
     [management, run],
@@ -553,7 +562,10 @@ export function SourceServerManagementPanel({
     ) => {
       await run(key, async () => {
         const report = await operation();
-        setMigrationReports((current) => ({ ...current, [sourceServerId]: report }));
+        setMigrationReports((current) => ({
+          ...current,
+          [sourceServerId]: report,
+        }));
       }, [`source:${sourceServerId}`]);
     },
     [run],
@@ -564,7 +576,11 @@ export function SourceServerManagementPanel({
       profile: ConnectionProfile,
       allowDowngrade = false,
       // RDRI-01：重新安装复用同一更新链，只替换提示文案与设备名称。
-      feedback: { source?: string; completedToast?: string; failedToast?: string } = {},
+      feedback: {
+        source?: string;
+        completedToast?: string;
+        failedToast?: string;
+      } = {},
     ) => {
       const source = feedback.source ?? profile.displayName ?? profile.transport;
       await run(
@@ -605,7 +621,9 @@ export function SourceServerManagementPanel({
           if (next)
             toast(
               intl.formatMessage(
-                { id: feedback.completedToast ?? "sourceServer.updateCompletedToast" },
+                {
+                  id: feedback.completedToast ?? "sourceServer.updateCompletedToast",
+                },
                 { source },
               ),
               { variant: "source-server-update" },
@@ -765,9 +783,15 @@ export function SourceServerManagementPanel({
       }
       onClick={() =>
         void confirmDialog({
-          title: intl.formatMessage({ id: "settings.source.identityChangeTitle" }),
-          description: intl.formatMessage({ id: "settings.source.identityChangeDescription" }),
-          confirmLabel: intl.formatMessage({ id: "settings.source.identityChangeConfirm" }),
+          title: intl.formatMessage({
+            id: "settings.source.identityChangeTitle",
+          }),
+          description: intl.formatMessage({
+            id: "settings.source.identityChangeDescription",
+          }),
+          confirmLabel: intl.formatMessage({
+            id: "settings.source.identityChangeConfirm",
+          }),
         }).then((confirmed) =>
           confirmed
             ? run(
@@ -842,7 +866,10 @@ export function SourceServerManagementPanel({
     const isOnline = state?.state === "online";
     const identityChangePending = state?.state === "identity-change-pending";
     const profileName = profile.displayName ?? profile.transport;
-    const presentation = resolveRemoteConnectionPresentation({ ...state, target: profile.target });
+    const presentation = resolveRemoteConnectionPresentation({
+      ...state,
+      target: profile.target,
+    });
     const mutationBusy =
       busyScopes.has(profileOperationScope(profile)) || presentation.status === "connecting";
     const actionBusy =
@@ -914,8 +941,10 @@ export function SourceServerManagementPanel({
               }
             >
               {intl.formatMessage({
-                id: resolveRemoteConnectionPresentation({ ...state, target: profile.target })
-                  .actionMessageId,
+                id: resolveRemoteConnectionPresentation({
+                  ...state,
+                  target: profile.target,
+                }).actionMessageId,
               })}
             </Button>
           ) : null}
@@ -985,6 +1014,7 @@ export function SourceServerManagementPanel({
           </Button>
         ) : null}
       </div>
+      {pairingPanel}
       {background &&
       !servers.some((server) => server.sourceServerId === background.sourceServerId) &&
       !unboundProfiles.some((profile) => profile.profileId === background.profileId) ? (
@@ -993,7 +1023,9 @@ export function SourceServerManagementPanel({
           className="rounded-xl border border-card-border bg-card pt-3"
         >
           <p className="px-4 text-ui-base font-medium">
-            {intl.formatMessage({ id: "settings.source.unfinishedConnections" })}
+            {intl.formatMessage({
+              id: "settings.source.unfinishedConnections",
+            })}
           </p>
           <RemoteConnectionMinimizedProgress {...background} />
         </section>
@@ -1022,8 +1054,12 @@ export function SourceServerManagementPanel({
               onChange={(event) => setDeviceSearch(event.target.value)}
               onClear={() => setDeviceSearch("")}
               clearLabel={intl.formatMessage({ id: "settings.search.clear" })}
-              placeholder={intl.formatMessage({ id: "settings.source.searchPlaceholder" })}
-              aria-label={intl.formatMessage({ id: "settings.source.searchPlaceholder" })}
+              placeholder={intl.formatMessage({
+                id: "settings.source.searchPlaceholder",
+              })}
+              aria-label={intl.formatMessage({
+                id: "settings.source.searchPlaceholder",
+              })}
             />
           </div>
         ) : null}
@@ -1167,7 +1203,9 @@ export function SourceServerManagementPanel({
               const updateFailureText =
                 updateFailed && serverState
                   ? formatRemoteConnectionError({
-                      fallback: intl.formatMessage({ id: "settings.source.operationFailed" }),
+                      fallback: intl.formatMessage({
+                        id: "settings.source.operationFailed",
+                      }),
                       reasonCode: serverState.errorCode,
                       retryable: serverState.retryable,
                       recoveryAttempt: serverState.recoveryAttempt,
@@ -1216,7 +1254,9 @@ export function SourceServerManagementPanel({
                 rowPresentation = BACKGROUND_CONNECTING_PRESENTATION;
                 rowProgress = { percent: backgroundSummary.percent };
               } else if (serverState?.state === "updating") {
-                rowProgress = { percent: resolveSourceServerUpdatePercent(operationLogs) };
+                rowProgress = {
+                  percent: resolveSourceServerUpdatePercent(operationLogs),
+                };
               } else if (presentation.status === "connecting") {
                 rowProgress = {};
               }
@@ -1361,7 +1401,9 @@ export function SourceServerManagementPanel({
                             type="button"
                             variant="ghost"
                             size="icon-sm"
-                            aria-label={intl.formatMessage({ id: "common.more" })}
+                            aria-label={intl.formatMessage({
+                              id: "common.more",
+                            })}
                           >
                             <Ellipsis className="size-3.5" />
                           </Button>
@@ -1375,11 +1417,16 @@ export function SourceServerManagementPanel({
                             <DropdownMenuItem
                               disabled={deviceBusy}
                               onSelect={() =>
-                                setEditingConnection({ profile: displayedProfile, server })
+                                setEditingConnection({
+                                  profile: displayedProfile,
+                                  server,
+                                })
                               }
                             >
                               <Pencil className="size-3.5" />
-                              {intl.formatMessage({ id: "settings.source.editConnection" })}
+                              {intl.formatMessage({
+                                id: "settings.source.editConnection",
+                              })}
                             </DropdownMenuItem>
                           ) : null}
                           {presentation.primaryAction === "disconnect" && actionProfile ? (
@@ -1391,9 +1438,13 @@ export function SourceServerManagementPanel({
                             >
                               <Unplug className="size-3.5" />
                               <span className="flex min-w-0 flex-col">
-                                {intl.formatMessage({ id: "remote.action.disconnect" })}
+                                {intl.formatMessage({
+                                  id: "remote.action.disconnect",
+                                })}
                                 <span className="text-ui-sm text-remote-foreground-muted">
-                                  {intl.formatMessage({ id: "settings.source.disconnectHint" })}
+                                  {intl.formatMessage({
+                                    id: "settings.source.disconnectHint",
+                                  })}
                                 </span>
                               </span>
                             </DropdownMenuItem>
@@ -1435,9 +1486,15 @@ export function SourceServerManagementPanel({
                             ].map(([key, value]) => (
                               <p key={key} className="break-all whitespace-normal">
                                 <span>
-                                  {intl.formatMessage({ id: `settings.source.info.${key}` })}:{" "}
+                                  {intl.formatMessage({
+                                    id: `settings.source.info.${key}`,
+                                  })}
+                                  :{" "}
                                 </span>
-                                {value ?? intl.formatMessage({ id: "remote.infoUnavailable" })}
+                                {value ??
+                                  intl.formatMessage({
+                                    id: "remote.infoUnavailable",
+                                  })}
                               </p>
                             ))}
                           </div>
@@ -1449,7 +1506,9 @@ export function SourceServerManagementPanel({
                             }
                           >
                             <Copy className="size-3.5" />
-                            {intl.formatMessage({ id: "settings.source.copyDeviceId" })}
+                            {intl.formatMessage({
+                              id: "settings.source.copyDeviceId",
+                            })}
                           </DropdownMenuItem>
                           {lifecycleAvailability.visible ? (
                             <>
@@ -1493,7 +1552,9 @@ export function SourceServerManagementPanel({
                                     >
                                       <Icon className="size-3.5" />
                                       <span className="flex min-w-0 flex-col">
-                                        {intl.formatMessage({ id: copy.label })}
+                                        {intl.formatMessage({
+                                          id: copy.label,
+                                        })}
                                         {/* 禁用菜单项不响应指针，版本提示必须常驻在项内而不是悬停提示。 */}
                                         {lifecycleAvailability.requiresRemoteUpdate ? (
                                           <span className="text-ui-sm text-remote-foreground-muted">
@@ -1561,7 +1622,9 @@ export function SourceServerManagementPanel({
                         {serverProfiles.length > 1 &&
                         displayedProfile.profileId === server.preferredProfileId ? (
                           <span className="shrink-0 rounded-md bg-tag px-1.5 py-0.5 text-ui-xs">
-                            {intl.formatMessage({ id: "settings.source.defaultProfile" })}
+                            {intl.formatMessage({
+                              id: "settings.source.defaultProfile",
+                            })}
                           </span>
                         ) : null}
                         {displayedProfile.profileId !== server.preferredProfileId ? (
@@ -1582,7 +1645,9 @@ export function SourceServerManagementPanel({
                               )
                             }
                           >
-                            {intl.formatMessage({ id: "settings.source.setDefault" })}
+                            {intl.formatMessage({
+                              id: "settings.source.setDefault",
+                            })}
                           </Button>
                         ) : null}
                       </>
@@ -1590,7 +1655,9 @@ export function SourceServerManagementPanel({
                     {server.lastSeenVersion ? (
                       <span
                         className="shrink-0"
-                        title={intl.formatMessage({ id: "settings.source.info.version" })}
+                        title={intl.formatMessage({
+                          id: "settings.source.info.version",
+                        })}
                       >
                         {displayedProfile ? "· " : ""}v{server.lastSeenVersion.replace(/^v/i, "")}
                       </span>
@@ -1630,7 +1697,9 @@ export function SourceServerManagementPanel({
                           disabled={!reinstallAvailability.enabled || actionBusy}
                           onClick={() => void reinstallRemoteService(server, actionProfile)}
                         >
-                          {intl.formatMessage({ id: "settings.source.reinstallRemoteService" })}
+                          {intl.formatMessage({
+                            id: "settings.source.reinstallRemoteService",
+                          })}
                         </Button>
                       ) : null}
                     </div>
@@ -1655,7 +1724,9 @@ export function SourceServerManagementPanel({
                                   id: "settings.source.updateRequired",
                                 })
                               : intl.formatMessage(
-                                  { id: "settings.source.updateAvailableVersion" },
+                                  {
+                                    id: "settings.source.updateAvailableVersion",
+                                  },
                                   {
                                     version: serverState.availableVersion?.replace(/^v/i, "") ?? "",
                                   },
@@ -1727,7 +1798,9 @@ export function SourceServerManagementPanel({
                         >
                           {intl.formatMessage(
                             { id: "remote.action.downgrade-server" },
-                            { version: serverState.currentVersion.replace(/^v/i, "") },
+                            {
+                              version: serverState.currentVersion.replace(/^v/i, ""),
+                            },
                           )}
                         </Button>
                       ) : null}
@@ -1765,7 +1838,9 @@ export function SourceServerManagementPanel({
                       <>
                         <div className="flex min-w-0 items-center justify-between gap-2">
                           <p className="text-ui-sm font-medium text-remote-foreground-muted">
-                            {intl.formatMessage({ id: "settings.source.recentProjects" })}
+                            {intl.formatMessage({
+                              id: "settings.source.recentProjects",
+                            })}
                           </p>
                           {/* Bug 原因：旧实现超出三个只显示不可点击的 +N，其余项目在此处无法打开。 */}
                           {projects.length > COLLAPSED_PROJECT_COUNT ? (
@@ -1831,7 +1906,9 @@ export function SourceServerManagementPanel({
                                 </span>
                                 {openedProjectPaths.has(project.workspacePath) ? (
                                   <span className="shrink-0 rounded-md bg-tag px-1.5 py-0.5 text-ui-xs text-remote-foreground-muted">
-                                    {intl.formatMessage({ id: "settings.source.projectOpened" })}
+                                    {intl.formatMessage({
+                                      id: "settings.source.projectOpened",
+                                    })}
                                   </span>
                                 ) : null}
                                 <span className="shrink-0 text-ui-sm text-remote-foreground-muted">
@@ -1874,7 +1951,9 @@ export function SourceServerManagementPanel({
                               <ChevronRight className="size-3.5" />
                             )}
                             {intl.formatMessage(
-                              { id: "settings.source.otherSavedConnectionsCount" },
+                              {
+                                id: "settings.source.otherSavedConnectionsCount",
+                              },
                               { count: otherProfiles.length },
                             )}
                           </Button>
@@ -1903,7 +1982,9 @@ export function SourceServerManagementPanel({
                                 logExpanded && "rotate-90",
                               )}
                             />
-                            {intl.formatMessage({ id: "settings.source.recentLog" })}
+                            {intl.formatMessage({
+                              id: "settings.source.recentLog",
+                            })}
                           </Button>
                         ) : null}
                       </div>
@@ -2010,7 +2091,9 @@ export function SourceServerManagementPanel({
           >
             <summary className="flex cursor-pointer list-none items-center gap-2 text-ui-base font-medium">
               <ChevronRight className="size-3.5 transition-transform group-open/unfinished:rotate-90" />
-              {intl.formatMessage({ id: "settings.source.unfinishedConnections" })}
+              {intl.formatMessage({
+                id: "settings.source.unfinishedConnections",
+              })}
               <span className="rounded-md bg-tag px-1.5 py-0.5 text-ui-xs font-normal text-remote-foreground-muted">
                 {unboundProfiles.length}
               </span>
@@ -2043,11 +2126,15 @@ export function SourceServerManagementPanel({
                 }
                 onClick={() => {
                   void confirmDialog({
-                    title: intl.formatMessage({ id: "settings.source.clearUnfinished" }),
+                    title: intl.formatMessage({
+                      id: "settings.source.clearUnfinished",
+                    }),
                     description: intl.formatMessage({
                       id: "settings.source.clearUnfinishedDescription",
                     }),
-                    confirmLabel: intl.formatMessage({ id: "settings.source.clearUnfinished" }),
+                    confirmLabel: intl.formatMessage({
+                      id: "settings.source.clearUnfinished",
+                    }),
                     confirmVariant: "destructive",
                   }).then((confirmed) => {
                     if (confirmed)
@@ -2130,10 +2217,14 @@ export function SourceServerManagementPanel({
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="text-ui-base text-foreground">
-                  {intl.formatMessage({ id: "settings.source.hideProjectDeviceNames" })}
+                  {intl.formatMessage({
+                    id: "settings.source.hideProjectDeviceNames",
+                  })}
                 </p>
                 <p className="text-ui-sm text-remote-foreground-muted">
-                  {intl.formatMessage({ id: "settings.source.hideProjectDeviceNamesDescription" })}
+                  {intl.formatMessage({
+                    id: "settings.source.hideProjectDeviceNamesDescription",
+                  })}
                 </p>
               </div>
               <Switch
@@ -2141,7 +2232,9 @@ export function SourceServerManagementPanel({
                 checked={hideProjectDeviceNames}
                 disabled={!onHideProjectDeviceNamesChange}
                 onCheckedChange={onHideProjectDeviceNamesChange}
-                aria-label={intl.formatMessage({ id: "settings.source.hideProjectDeviceNames" })}
+                aria-label={intl.formatMessage({
+                  id: "settings.source.hideProjectDeviceNames",
+                })}
               />
             </div>
             <div className="flex items-start justify-between gap-3">
@@ -2166,7 +2259,9 @@ export function SourceServerManagementPanel({
                   setStartupAutoReconnect(checked);
                   void run("startup-reconnect", async () => {
                     try {
-                      await onUpdateSettings?.({ remoteStartupAutoReconnectEnabled: checked });
+                      await onUpdateSettings?.({
+                        remoteStartupAutoReconnectEnabled: checked,
+                      });
                     } catch (cause) {
                       setStartupAutoReconnect(previous);
                       throw cause;

@@ -23,6 +23,8 @@ export interface PairedDeviceInboundAcceptor {
   handleRelayStream(stream: ByteStream): void;
   /** 生成一枚本机的局域网配对码（短时、一次性）；acceptor 未启动时抛错。 */
   createPairingCode(): Promise<{ code: string; expiresAt: number }>;
+  /** 原子消费本机当前有效的一次性配对令牌，LAN 与 relay 共用。 */
+  claimPairingCode(token: string): boolean;
   /** 裁决一条等待中的配对申请；该申请已超时或不存在时返回 false。 */
   resolvePairing(pairRequestId: string, accept: boolean): Promise<boolean>;
 }

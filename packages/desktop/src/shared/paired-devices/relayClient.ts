@@ -56,7 +56,11 @@ export class RelayStream extends EventEmitter {
       offset += RELAY_STREAM_CHUNK_BYTES
     ) {
       const piece = chunk.subarray(offset, offset + RELAY_STREAM_CHUNK_BYTES);
-      this.send({ type: "stream-frame", streamId: this.streamId, data: piece.toString("base64") });
+      this.send({
+        type: "stream-frame",
+        streamId: this.streamId,
+        data: piece.toString("base64"),
+      });
     }
   }
 
@@ -133,7 +137,10 @@ export interface RelayClientOptions {
   onRevoked?: (byDeviceId: PairedDeviceId) => void;
   /** 每次鉴权成功后回调；调用方应在这里把本机配对目录全量 syncPair 一遍。 */
   onOnline?: () => void;
-  logger: { info: (...args: unknown[]) => void; warn: (...args: unknown[]) => void };
+  logger: {
+    info: (...args: unknown[]) => void;
+    warn: (...args: unknown[]) => void;
+  };
 }
 
 export interface RelayClient {
@@ -145,7 +152,7 @@ export interface RelayClient {
   /** 目标端：生成一枚短配对码（5 分钟有效、一次性）。 */
   createPairingCode(): Promise<{ code: string; expiresAt: number }>;
   /** 发起方：用对端的短配对码发起配对，等到对端批准后返回对端设备记录。 */
-  requestPair(code: string): Promise<PairedDeviceRecord>;
+  requestPair(code: string, pairingToken?: string): Promise<PairedDeviceRecord>;
   /** 打开一条到已配对设备的字节流。 */
   openStream(targetDeviceId: PairedDeviceId): RelayStream;
   /** 经中继撤销与某台设备的配对；中继未连上时抛错，调用方应仍完成本机撤销。 */
@@ -205,18 +212,16 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
       request.signature,
     );
     if (!valid || !options.onPairingRequest) {
-      send({ type: "pair-resolve", pairRequestId: message.pairRequestId, accept: false });
+      send({
+        type: "pair-resolve",
+        pairRequestId: message.pairRequestId,
+        accept: false,
+      });
       return;
     }
     options.onPairingRequest({
       request,
       resolve: async (accept, device) => {
-        send({
-          type: "pair-resolve",
-          pairRequestId: message.pairRequestId,
-          accept,
-          ...(accept && device ? { device } : {}),
-        });
         if (accept) {
           // 被申请方不知道对端的局域网地址；经中继配对的设备默认走中继。
           await createPairedDeviceStore().upsert({
@@ -224,6 +229,13 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
             pairedAt: Date.now(),
           });
         }
+        // 先落库再宣告成功，防止发起端立即建连时目标端还无法鉴权。
+        send({
+          type: "pair-resolve",
+          pairRequestId: message.pairRequestId,
+          accept,
+          ...(accept && device ? { device } : {}),
+        });
       },
     });
   };
@@ -344,7 +356,10 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
       heartbeat = setInterval(() => {
         if (current.readyState === WebSocket.OPEN) {
           current.send(
-            JSON.stringify({ type: "ping", clientTs: Date.now() } satisfies RelayClientMessage),
+            JSON.stringify({
+              type: "ping",
+              clientTs: Date.now(),
+            } satisfies RelayClientMessage),
           );
         }
       }, 20_000);
@@ -437,7 +452,7 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
         }
       })) as { code: string; expiresAt: number };
     },
-    async requestPair(code) {
+    async requestPair(code, pairingToken) {
       await this.whenOnline();
       const identity = await options.identity();
       const requester = {
@@ -448,6 +463,7 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
         publicKey: identity.publicKey,
       };
       const request: PairingRequest = {
+        ...(pairingToken ? { pairingToken } : {}),
         pairRequestId: randomUUID(),
         requester,
         requestedAt: Date.now(),
@@ -461,6 +477,7 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
             requestId: request.pairRequestId,
             code,
             request: {
+              ...(pairingToken ? { pairingToken } : {}),
               pairRequestId: request.pairRequestId,
               requester,
               requestedAt: request.requestedAt,
@@ -488,7 +505,11 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
       const stream = new RelayStream(randomUUID(), send, () => streams.delete(stream?.streamId));
       streams.set(stream.streamId, stream);
       try {
-        send({ type: "stream-open", streamId: stream.streamId, targetDeviceId });
+        send({
+          type: "stream-open",
+          streamId: stream.streamId,
+          targetDeviceId,
+        });
       } catch (error) {
         stream.destroy(error instanceof Error ? error : new Error(String(error)));
         throw error;

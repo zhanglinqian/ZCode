@@ -5,6 +5,47 @@
 import { z } from "zod";
 import { pairedDeviceIdSchema } from "./contract.js";
 
+/** 单一配对入口的两条承载信息；令牌仍由目标 Main 唯一消费。 */
+export const unifiedPairingCodePayloadSchema = z
+  .object({
+    v: z.literal(2),
+    lan: z.lazy(() => lanPairingCodePayloadSchema),
+    relayCode: z
+      .string()
+      .regex(/^[0-9A-HJKMNP-TV-Z]{5}(-[0-9A-HJKMNP-TV-Z]{5}){4}$/)
+      .optional(),
+    expiresAt: z.number().int().positive(),
+  })
+  .strict();
+export type UnifiedPairingCodePayload = z.infer<typeof unifiedPairingCodePayloadSchema>;
+
+export function encodeUnifiedPairingCode(payload: UnifiedPairingCodePayload): string {
+  const bytes = new TextEncoder().encode(
+    JSON.stringify(unifiedPairingCodePayloadSchema.parse(payload)),
+  );
+  return `ZP2-${btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "")}`;
+}
+
+export function decodeUnifiedPairingCode(input: string): UnifiedPairingCodePayload | null {
+  const compact = input.trim().replace(/\s/g, "");
+  if (!compact.startsWith("ZP2-") || compact.length > 16384) return null;
+  try {
+    // 新格式不插入分组分隔符，避免把 base64url 自身的 '-' 当成分隔符丢掉。
+    const body = compact.slice(4).replace(/-/g, "+").replace(/_/g, "/");
+    const binary = atob(body + "=".repeat((4 - (body.length % 4)) % 4));
+    const value = unifiedPairingCodePayloadSchema.safeParse(
+      JSON.parse(new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)))),
+    );
+    if (!value.success || value.data.expiresAt > value.data.lan.expiresAt) return null;
+    return value.data;
+  } catch {
+    return null;
+  }
+}
+
 export const lanPairingCodePayloadSchema = z
   .object({
     v: z.literal(1),

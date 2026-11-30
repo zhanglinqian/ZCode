@@ -3195,13 +3195,16 @@ const enUS: Record<string, string> = {
   "remote.sourceServerInstallCancelled": "Installation cancelled. You can retry when ready.",
   "pairedDevices.trigger": "Paired devices",
   "pairedDevices.title": "Paired devices",
-  "pairedDevices.description": "Open projects, conversations and tasks on another computer as if they were local; tasks always run on that computer.",
+  "pairedDevices.description":
+    "Open projects, conversations and tasks on another computer as if they were local; tasks always run on that computer.",
   "pairedDevices.self": "This device",
   "pairedDevices.selfPort": "Pairable: port {port}",
-  "pairedDevices.selfPortOff": "Inbound listening is off; other devices cannot pair with this computer yet",
+  "pairedDevices.selfPortOff":
+    "Inbound listening is off; other devices cannot pair with this computer yet",
   "pairedDevices.selfUnavailable": "Paired devices are not supported on this platform.",
   "pairedDevices.add.title": "Add a device",
-  "pairedDevices.add.hint": "Enter the address and port shown in the other computer's Paired devices dialog, then confirm on that computer.",
+  "pairedDevices.add.hint":
+    "Enter the address and port shown in the other computer's Paired devices dialog, then confirm on that computer.",
   "pairedDevices.add.host": "Remote IP",
   "pairedDevices.add.port": "Port",
   "pairedDevices.add.submit": "Pair",
@@ -3214,11 +3217,17 @@ const enUS: Record<string, string> = {
   "pairedDevices.remove": "Remove",
   "pairedDevices.noEndpoint": "This device has no direct address yet",
   "pairedDevices.incoming.title": "Pairing request",
-  "pairedDevices.incoming.description": "Device \"{name}\" ({id}) wants to pair with this computer. Once paired it can open projects, conversations and tasks here.",
+  "pairedDevices.incoming.description":
+    'Device "{name}" ({id}) wants to pair with this computer. Once paired it can open projects, conversations and tasks here.',
   "pairedDevices.incoming.accept": "Allow",
   "pairedDevices.incoming.reject": "Reject",
   "pairedDevices.code.title": "Let another device pair with this computer",
-  "pairedDevices.code.hint": "Click Generate, send the code to the other computer, then paste it there under Paired devices. The code is valid for 5 minutes and can be used once; you must click Allow when the request appears here.",
+  "pairedDevices.code.regenerate": "Generate again",
+  "pairedDevices.code.expired": "Code expired. Generate a new code.",
+  "pairedDevices.code.valid": "Valid for five minutes on LAN or through the relay.",
+  "pairedDevices.options": "Connection options",
+  "pairedDevices.code.hint":
+    "Click Generate, send the code to the other computer, then paste it under Settings → Remote devices; LAN or relay is selected automatically. The code is valid for 5 minutes and can be used once; you must click Allow when the request appears here.",
   "pairedDevices.code.generate": "Generate pairing code",
   "pairedDevices.code.copy": "Copy",
   "pairedDevices.code.copied": "Pairing code copied",
@@ -3228,10 +3237,9 @@ const enUS: Record<string, string> = {
   "pairedDevices.rename.save": "Save",
   "pairedDevices.rename.cancel": "Cancel",
   "pairedDevices.rename.failed": "Could not rename: {error}",
-  "pairedDevices.code.relayTitle": "Remote pairing code",
-  "pairedDevices.code.relayHint": "When the two computers are not on the same network, send this short code instead. Both computers must use the same relay address.",
   "pairedDevices.relay.title": "Relay address",
-  "pairedDevices.relay.hint": "Used when the computers are on different networks; it only forwards encrypted data. Leave empty to disable.",
+  "pairedDevices.relay.hint":
+    "Used when the computers are on different networks; it only forwards encrypted data. Leave empty to disable.",
   "pairedDevices.relay.save": "Save",
   "pairedDevices.relay.saved": "Relay address saved",
   "pairedDevices.relay.failed": "Could not save: {error}",
@@ -3239,7 +3247,8 @@ const enUS: Record<string, string> = {
   "pairedDevices.relay.offline": " (not connected)",
   "pairedDevices.viaRelay": "via relay",
   "pairedDevices.discovered.title": "Devices found on this network",
-  "pairedDevices.discovered.hint": "Computers running ZCode on the same network appear here. Click Pair and approve the request on that computer.",
+  "pairedDevices.discovered.hint":
+    "Computers running ZCode on the same network appear here. Click Pair and approve the request on that computer.",
   "pairedDevices.discovered.empty": "No other devices found yet (ZCode must be running there)",
   "pairedDevices.discovered.pair": "Pair",
   "pairedDevices.discovered.paired": "Paired",
@@ -3580,12 +3589,15 @@ const enUS: Record<string, string> = {
   "settings.source.retiredProfilesDescription":
     "Archived after the connection target identity changed; kept for records",
   "settings.source.empty": "No remote device connections yet.",
-  "settings.officialImport.customRoot": "Official data import requires the default Fen Jue data directory.",
-  "settings.officialImport.failed": "Could not schedule migration. Check the data directory and try again.",
+  "settings.officialImport.customRoot":
+    "Official data import requires the default Fen Jue data directory.",
+  "settings.officialImport.failed":
+    "Could not schedule migration. Check the data directory and try again.",
   "settings.officialImport.import": "Import data from official ZCode",
   "settings.officialImport.restore": "Restore Fen Jue backup",
   "settings.shortcuts.sendPreset": "Send shortcut",
-  "settings.shortcuts.sendPresetDescription": "Choose whether Enter sends a message or inserts a new line.",
+  "settings.shortcuts.sendPresetDescription":
+    "Choose whether Enter sends a message or inserts a new line.",
   "settings.shortcuts.sendPresetEnter": "Press Enter to send",
   "settings.shortcuts.sendPresetModifier": "Always press {shortcut} to send",
   "settings.shortcuts.sendPresetCustom": "Custom",
@@ -3912,9 +3924,11 @@ const enUS: Record<string, string> = {
   "settings.appearanceTitle": "Appearance",
   "settings.shortcuts.saveFailed": "Failed to save shortcuts. Try again.",
   "settings.modelRelay.title": "Model Relay",
-  "settings.modelRelay.description": "When a model hits its usage threshold, automatically switch to the next model that still has quota, following the card order. The chain wraps around from the last card to the first.",
-  "settings.modelRelay.needTwo": "At least 2 cards are required for the relay to take effect; drag cards to change the switch order.",
-  "settings.modelRelay.empty": "No cards yet. Click \"Add model\" to build your relay chain.",
+  "settings.modelRelay.description":
+    "When a model hits its usage threshold, automatically switch to the next model that still has quota, following the card order. The chain wraps around from the last card to the first.",
+  "settings.modelRelay.needTwo":
+    "At least 2 cards are required for the relay to take effect; drag cards to change the switch order.",
+  "settings.modelRelay.empty": 'No cards yet. Click "Add model" to build your relay chain.',
   "settings.modelRelay.threshold": "Usage threshold",
   "settings.modelRelay.remove": "Remove from chain",
   "settings.modelRelay.dragHandle": "Drag to reorder the chain",
@@ -3923,8 +3937,10 @@ const enUS: Record<string, string> = {
   "settings.modelRelay.addDialogTitle": "Add a model to the relay chain",
   "settings.modelRelay.addDialogSearch": "Search models…",
   "settings.modelRelay.addDialogLoading": "Loading quota…",
-  "settings.modelRelay.addDialogUnavailable": "5-hour quota is temporarily unavailable, please retry later.",
-  "settings.modelRelay.addDialogNoResults": "Nothing to add: only models with a 5-hour window can join the chain.",
+  "settings.modelRelay.addDialogUnavailable":
+    "5-hour quota is temporarily unavailable, please retry later.",
+  "settings.modelRelay.addDialogNoResults":
+    "Nothing to add: only models with a 5-hour window can join the chain.",
   "settings.modelRelay.addDialogNoQuota": "No 5-hour window",
   "settings.modelRelay.addDialogUsed": "5-hour used {used}%",
   "settings.shortcuts.title": "Keyboard Shortcuts",
@@ -5414,12 +5430,14 @@ const enUS: Record<string, string> = {
   "settings.usage.entitlementResetTime": "Next reset",
   "settings.usage.entitlementTokenUsage": "5-hour prompt pool used {percent}",
   "settings.usage.quotaTitle": "Quota remaining",
-  "settings.modelProvider.selfQuota.unavailable": "Unable to read plan quota. Make sure the key is a plan subscription key, not a pay-as-you-go key.",
+  "settings.modelProvider.selfQuota.unavailable":
+    "Unable to read plan quota. Make sure the key is a plan subscription key, not a pay-as-you-go key.",
   "settings.modelProvider.selfBalance.title": "Account balance",
   "settings.modelProvider.selfBalance.total": "Total balance",
   "settings.modelProvider.selfBalance.granted": "Granted",
   "settings.modelProvider.selfBalance.toppedUp": "Topped up",
-  "settings.modelProvider.selfBalance.unavailable": "Unable to read account balance. Make sure the API key is valid.",
+  "settings.modelProvider.selfBalance.unavailable":
+    "Unable to read account balance. Make sure the API key is valid.",
   "codingPlan.quotaReset.openDialog": "Get {count} reset quotas",
   "codingPlan.quotaReset.countdown.daysHours": "{days}d {hours}h",
   "codingPlan.quotaReset.countdown.daysOnly": "{days}d",

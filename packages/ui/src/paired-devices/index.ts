@@ -1,6 +1,6 @@
 export {
   PairedDevicesTrigger,
-  PairedDevicesDialog,
+  PairedDevicesSettings,
   pairedDeviceHostId,
   pairedDeviceTarget,
 } from "@/paired-devices/PairedDevicesDialog.js";

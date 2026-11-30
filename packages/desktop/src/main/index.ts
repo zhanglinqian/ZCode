@@ -347,7 +347,12 @@ import {
   type PairedDeviceInboundAcceptor,
   type RelayClient,
 } from "./paired-devices/index.js";
-import type { PairedDeviceRecord, PairingRequest } from "@zcode/shared/paired-devices";
+import {
+  decodeLanPairingCode,
+  encodeUnifiedPairingCode,
+  type PairedDeviceRecord,
+  type PairingRequest,
+} from "@zcode/shared/paired-devices";
 // 修复原因：3.18.2 Windows 用户 Credential Manager 已满时 CredWrite 失败，日志只有统一的
 // “System credential storage is unavailable”，分不清模块加载、系统库读写还是文件层，
 // 排查需要多轮用户侧探针。Main 是系统库唯一 owner，在首次访问凭据前注册观察者：
@@ -1143,6 +1148,14 @@ function startPairedDeviceRelay(): void {
         onIncomingStream: (stream) =>
           pairedDeviceInboundAcceptorRef.current.handleRelayStream(stream),
         onPairingRequest: (pending) => {
+          // 两条路由必须消费同一令牌；缺少令牌也拒绝，不能拆出 relay 码绕过一次性规则。
+          if (
+            !pending.request.pairingToken ||
+            !pairedDeviceInboundAcceptorRef.current.claimPairingCode(pending.request.pairingToken)
+          ) {
+            void pending.resolve(false);
+            return;
+          }
           void presentRelayPairingRequest(pending).catch((error: unknown) => {
             logger.warn("[paired-devices] relay pairing request failed", error);
             void pending.resolve(false);
@@ -1207,18 +1220,28 @@ ipcMain.handle(PlatformChannels.CreatePairedDevicePairingCode, async () => {
     // 中继码只在已配置且已鉴权时提供；拿不到不影响局域网卡。
     const relayCode = pairedDeviceRelay?.online
       ? await Promise.race([
-          pairedDeviceRelay.createPairingCode(),
+          pairedDeviceRelay.createPairingCode().catch(() => null),
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
         ])
       : null;
+    const lan = decodeLanPairingCode(code);
+    if (!lan) throw new Error("paired-device.pair.invalidCode");
+    const unifiedExpiresAt = Math.min(expiresAt, relayCode?.expiresAt ?? expiresAt);
     return {
       success: true,
-      code,
-      expiresAt,
-      ...(relayCode ? { relayCode: relayCode.code, relayExpiresAt: relayCode.expiresAt } : {}),
+      code: encodeUnifiedPairingCode({
+        v: 2,
+        lan,
+        expiresAt: unifiedExpiresAt,
+        ...(relayCode ? { relayCode: relayCode.code } : {}),
+      }),
+      expiresAt: unifiedExpiresAt,
     };
   } catch (error) {
-    return { success: false, error: error instanceof Error ? error.message : String(error) };
+    return {
+      success: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
   }
 });
 ipcMain.handle(
@@ -1232,7 +1255,10 @@ ipcMain.handle(
       startPairedDeviceRelay();
       return { success: true };
     } catch (error) {
-      return { success: false, error: error instanceof Error ? error.message : String(error) };
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
     }
   },
 );
@@ -1246,9 +1272,9 @@ ipcMain.handle(
         host: payload.host,
         port: payload.port,
         viaRelay: relay
-          ? async (code) => {
+          ? async (code, pairingToken) => {
               await relay.whenOnline();
-              return relay.requestPair(code);
+              return relay.requestPair(code, pairingToken);
             }
           : undefined,
       });
@@ -1278,7 +1304,10 @@ ipcMain.handle(
       await renamePairedDevice(payload.deviceId, payload.displayName);
       return { success: true };
     } catch (error) {
-      return { success: false, error: error instanceof Error ? error.message : String(error) };
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
     }
   },
 );
@@ -1395,12 +1424,17 @@ function getMobileRealtimeLogDir(): string {
 let mobileLogSink: MobileLogSink | undefined;
 // 首次收到 mobile-log 时再创建：数据目录在启动后才最终确定，不能在模块加载时固化路径。
 function getMobileLogSink(): MobileLogSink {
-  mobileLogSink ??= createMobileLogSink({ rootDir: getMobileRealtimeLogDir(), logger });
+  mobileLogSink ??= createMobileLogSink({
+    rootDir: getMobileRealtimeLogDir(),
+    logger,
+  });
   return mobileLogSink;
 }
 
 const webRemoteControlManager = createWebRemoteControlManager({
-  mobileLogSink: { append: (target, events) => getMobileLogSink().append(target, events) },
+  mobileLogSink: {
+    append: (target, events) => getMobileLogSink().append(target, events),
+  },
   getEndpointUrls: async () => {
     const derived = buildZCodeEndpointUrls(await resolveCurrentZCodeEndpointOrigin(), {
       appVersion: webRemoteControlAppVersion,
@@ -1669,7 +1703,10 @@ async function applyReplyLanguage(raw: string) {
   await mainSettingService.update({ replyLanguage: language ?? undefined });
   currentReplyLanguage = language;
   for (const child of windowHostProcessMap.values()) {
-    child.postMessage({ type: HostMessageTypes.ReplyLanguageChanged, replyLanguage: language });
+    child.postMessage({
+      type: HostMessageTypes.ReplyLanguageChanged,
+      replyLanguage: language,
+    });
   }
   for (const win of getApplicationWindowsExcludingCuaIndicator()) {
     if (!win.isDestroyed()) {
@@ -2143,7 +2180,9 @@ async function executeDesktopCommandForApp(
           : `\n\n${estimate.fileCount.toLocaleString()} files · ${size} to migrate.`;
       }
     } catch (error) {
-      logger.warn("[official-data-import] estimate failed", { error: String(error) });
+      logger.warn("[official-data-import] estimate failed", {
+        error: String(error),
+      });
     }
     // 迁移复制官方源的活文件（cli/db 的 WAL 等）可能因文件变动失败；
     // 检测到官方 ZCode / 其 CLI 仍在运行时在确认框里追加醒目告警（尽力而为，失败不影响确认）。
@@ -2834,7 +2873,9 @@ app.whenReady().then(async () => {
     ...(process.env.ZCODE_E2E_RUN_ID?.trim() &&
     Number.isInteger(Number(process.env.ZCODE_E2E_PLUGIN_SANDBOX_MAX_ENTRIES)) &&
     Number(process.env.ZCODE_E2E_PLUGIN_SANDBOX_MAX_ENTRIES) > 0
-      ? { registryMaxEntries: Number(process.env.ZCODE_E2E_PLUGIN_SANDBOX_MAX_ENTRIES) }
+      ? {
+          registryMaxEntries: Number(process.env.ZCODE_E2E_PLUGIN_SANDBOX_MAX_ENTRIES),
+        }
       : {}),
   });
   installBrowserLocalPreview(session.fromPartition(EMBEDDED_BROWSER_PARTITION), (message) =>
@@ -2942,7 +2983,9 @@ app.whenReady().then(async () => {
     // 打包态必须与 NSIS 快捷方式使用同一 AUMID，否则 Shell 把它们当成不同应用。
     // 使用构建期产品身份，不依赖用户机器环境；开发态继续保持独立身份。
     app.setAppUserModelId(
-      resolveWindowsAppUserModelIdForFlavor(ZCODE_PRODUCT_FLAVOR, { isPackaged: app.isPackaged }),
+      resolveWindowsAppUserModelIdForFlavor(ZCODE_PRODUCT_FLAVOR, {
+        isPackaged: app.isPackaged,
+      }),
     );
   }
 
@@ -3158,7 +3201,10 @@ app.whenReady().then(async () => {
       applicationLocaleResolved = true;
       // Host 的 ZCode endpoint 请求以此为实时语言；setting.json 写入可能滞后或失败，不能作为来源。
       for (const child of windowHostProcessMap.values()) {
-        child.postMessage({ type: HostMessageTypes.ApplicationLocaleChanged, locale });
+        child.postMessage({
+          type: HostMessageTypes.ApplicationLocaleChanged,
+          locale,
+        });
       }
       windowsCuaOperationIndicator.refreshContent();
       rebuildMenu();

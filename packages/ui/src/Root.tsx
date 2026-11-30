@@ -1,3 +1,4 @@
+import { PairedDevicesTrigger } from "@/paired-devices/index.js";
 import { useInterfaceModeTelemetry } from "@/lib/appTelemetry.js";
 import { ProjectDirectoryProvider } from "@/project-sidebar/ProjectDirectoryProvider.js";
 import { DataSyncDialogProvider } from "@/data-sync/index.js";
@@ -186,6 +187,7 @@ export function Root(props: RootProps) {
                             <MarketingTouchProvider desktop={props.isDesktop === true}>
                               <RemoteConnectionProgressProvider>
                                 <DataSyncDialogProvider>
+                                  <PairedDevicesTrigger />
                                   <RootInner {...props} />
                                 </DataSyncDialogProvider>
                               </RemoteConnectionProgressProvider>
@@ -761,7 +763,10 @@ function RootInner({
         .getWorkspaceState(workspacePath, workspaceIdentity).activeTaskId;
       if (!isDesktop || !restoreSelection || !selectedTask) {
         if (projectId !== undefined)
-          logger.info("[Root] 按原项目初始化远程草稿", { workspaceIdentity, projectId });
+          logger.info("[Root] 按原项目初始化远程草稿", {
+            workspaceIdentity,
+            projectId,
+          });
         startDraftInWorkspace(workspacePath, workspaceIdentity, { projectId });
       }
     },
@@ -1409,7 +1414,10 @@ function RootInner({
     // 改选新连接只清除原项目恢复意图；从设置进入仍须独立完成设备管理。
     setRemoteConnectionOpenPreference((current) =>
       current?.completion === "device-management"
-        ? { completion: "device-management", returnTarget: current.returnTarget }
+        ? {
+            completion: "device-management",
+            returnTarget: current.returnTarget,
+          }
         : null,
     );
   }, []);

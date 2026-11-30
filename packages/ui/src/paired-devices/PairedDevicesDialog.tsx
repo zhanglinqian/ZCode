@@ -1,4 +1,4 @@
-/* oxlint-disable eslint(max-lines) -- 配对设备弹窗：本机配对码、添加设备、设备列表与入站配对裁决共享同一平台状态。 */
+/* oxlint-disable eslint(max-lines) -- 配对设置与全局入站裁决复用平台设备目录。 */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Copy, UserPlus } from "lucide-react";
 import {
@@ -22,13 +22,6 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog.js";
 import { Button } from "@/components/ui/button.js";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog.js";
 import { Input } from "@/components/ui/input.js";
 import { toast } from "@/components/ui/toast.js";
 import { useOptionalPlatform } from "@/hooks/usePlatform.js";
@@ -45,7 +38,11 @@ export function pairedDeviceHostId(device: Pick<PairedDeviceRecord, "deviceId">)
   return remoteHostIdFromWorkspaceIdentity(
     buildRemoteWorkspaceIdentity(
       "/",
-      buildPairedDeviceServerTarget({ deviceId: device.deviceId, host: "unused", port: 1 }),
+      buildPairedDeviceServerTarget({
+        deviceId: device.deviceId,
+        host: "unused",
+        port: 1,
+      }),
     ),
   )!;
 }
@@ -61,13 +58,7 @@ export function pairedDeviceTarget(device: PairedDeviceRecord): RemoteTarget | n
 }
 
 /** 配对设备弹窗：本机码、添加设备、设备列表与入站裁决共享一个面板；侧栏触发器与设备页共用。 */
-export function PairedDevicesDialog({
-  open,
-  onOpenChange,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}) {
+export function PairedDevicesSettings() {
   const { intl } = useZCodeIntl();
   const platform = useOptionalPlatform();
   const services = useBaseWorkspaceServices();
@@ -75,11 +66,11 @@ export function PairedDevicesDialog({
   const [devices, setDevices] = useState<PairedDeviceRecord[]>([]);
   const [codeInput, setCodeInput] = useState("");
   const [adding, setAdding] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [now, setNow] = useState(Date.now());
   const [ownCode, setOwnCode] = useState<{
     code: string;
     expiresAt: number;
-    relayCode?: string;
-    relayExpiresAt?: number;
   } | null>(null);
   const [relayUrlInput, setRelayUrlInput] = useState("");
   const [discovered, setDiscovered] = useState<
@@ -87,12 +78,17 @@ export function PairedDevicesDialog({
   >([]);
   const [pairingDeviceId, setPairingDeviceId] = useState<string | null>(null);
   const [savingRelayUrl, setSavingRelayUrl] = useState(false);
-  const [renaming, setRenaming] = useState<{ deviceId: string; value: string } | null>(null);
+  const [renaming, setRenaming] = useState<{
+    deviceId: string;
+    value: string;
+  } | null>(null);
   const useOptionalPlatformRef = useRef(platform);
   useOptionalPlatformRef.current = platform;
   // 连接状态由切换器同步进 store（单一写入方），弹窗只读；目录重读后 bump 让切换器跟着刷新。
   const connectionStatus = usePairedDeviceSwitcherStore((state) => state.connectionStatus);
   const bumpDirectoryVersion = usePairedDeviceSwitcherStore((state) => state.bumpDirectoryVersion);
+
+  const directoryVersion = usePairedDeviceSwitcherStore((state) => state.directoryVersion);
 
   const reload = useCallback(async () => {
     if (!platform?.listPairedDevices || !platform.getPairedDeviceSelf) return;
@@ -102,19 +98,15 @@ export function PairedDevicesDialog({
     ]);
     setDevices(list);
     setSelf(selfInfo);
-    // 弹窗是配对目录的唯一写入入口：每次重读后 bump，切换器据此重读并补登记/更新连接状态。
-    bumpDirectoryVersion();
     setDiscovered(await (platform.listDiscoveredPairedDevices?.() ?? []));
     setRelayUrlInput(selfInfo.relayUrl ?? "");
-  }, [platform, bumpDirectoryVersion]);
+  }, [platform]);
 
   useEffect(() => {
-    if (!open) return;
-    setOwnCode(null);
     void reload().catch((error) => {
       logger.warn("failed to load paired devices", error);
     });
-  }, [open, reload]);
+  }, [reload, directoryVersion]);
 
   // 局域网里发现的设备变化时刷新列表（有人在别处上下线）。
   useEffect(() => {
@@ -128,28 +120,37 @@ export function PairedDevicesDialog({
     });
   }, []);
 
+  useEffect(() => {
+    if (!ownCode) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [ownCode]);
+
   const handleGenerateCode = useCallback(async () => {
-    const result = await platform?.createPairedDevicePairingCode?.();
-    if (!result || !result.success) {
-      toast(
-        intl.formatMessage({ id: "pairedDevices.code.failed" }, { error: result?.error ?? "" }),
-        { variant: "warning" },
-      );
-      return;
+    setGenerating(true);
+    try {
+      const result = await platform?.createPairedDevicePairingCode?.();
+      if (!result || !result.success) {
+        toast(
+          intl.formatMessage({ id: "pairedDevices.code.failed" }, { error: result?.error ?? "" }),
+          { variant: "warning" },
+        );
+        return;
+      }
+      setOwnCode({ code: result.code, expiresAt: result.expiresAt });
+      setNow(Date.now());
+    } finally {
+      setGenerating(false);
     }
-    setOwnCode({
-      code: result.code,
-      expiresAt: result.expiresAt,
-      relayCode: result.relayCode,
-      relayExpiresAt: result.relayExpiresAt,
-    });
   }, [platform, intl]);
 
   const handleCopyCode = useCallback(async () => {
-    if (!ownCode) return;
+    if (!ownCode || ownCode.expiresAt <= Date.now()) return;
     try {
       await navigator.clipboard.writeText(ownCode.code);
-      toast(intl.formatMessage({ id: "pairedDevices.code.copied" }), { variant: "success" });
+      toast(intl.formatMessage({ id: "pairedDevices.code.copied" }), {
+        variant: "success",
+      });
     } catch {
       // 剪贴板不可用时码仍显示在输入框里，用户可以手动选中复制。
     }
@@ -177,17 +178,20 @@ export function PairedDevicesDialog({
           { variant: result?.success ? "success" : "warning" },
         );
         await reload();
+        bumpDirectoryVersion();
       } finally {
         setPairingDeviceId(null);
       }
     },
-    [platform, intl, reload],
+    [platform, intl, reload, bumpDirectoryVersion],
   );
 
   const handleSaveRelayUrl = useCallback(async () => {
     setSavingRelayUrl(true);
     try {
-      const result = await platform?.setPairedDeviceRelayUrl?.({ url: relayUrlInput.trim() });
+      const result = await platform?.setPairedDeviceRelayUrl?.({
+        url: relayUrlInput.trim(),
+      });
       toast(
         result?.success
           ? intl.formatMessage({ id: "pairedDevices.relay.saved" })
@@ -198,15 +202,18 @@ export function PairedDevicesDialog({
         { variant: result?.success ? "success" : "warning" },
       );
       await reload();
+      bumpDirectoryVersion();
     } finally {
       setSavingRelayUrl(false);
     }
-  }, [platform, relayUrlInput, intl, reload]);
+  }, [platform, relayUrlInput, intl, reload, bumpDirectoryVersion]);
 
   const handleAdd = useCallback(async () => {
     const code = codeInput.trim();
     if (!code) {
-      toast(intl.formatMessage({ id: "pairedDevices.add.invalid" }), { variant: "warning" });
+      toast(intl.formatMessage({ id: "pairedDevices.add.invalid" }), {
+        variant: "warning",
+      });
       return;
     }
     setAdding(true);
@@ -231,10 +238,11 @@ export function PairedDevicesDialog({
         { variant: "success" },
       );
       await reload();
+      bumpDirectoryVersion();
     } finally {
       setAdding(false);
     }
-  }, [codeInput, platform, intl, reload]);
+  }, [codeInput, platform, intl, reload, bumpDirectoryVersion]);
 
   const handleRename = useCallback(async () => {
     if (!renaming) return;
@@ -251,7 +259,8 @@ export function PairedDevicesDialog({
     }
     setRenaming(null);
     await reload();
-  }, [renaming, platform, intl, reload]);
+    bumpDirectoryVersion();
+  }, [renaming, platform, intl, reload, bumpDirectoryVersion]);
 
   /** 移除 = 撤销配对：先尽力通知对端删除本机记录，再删除本机记录与项目目录里的主机行。 */
   const handleRemove = useCallback(
@@ -263,89 +272,218 @@ export function PairedDevicesDialog({
       }
       await platform?.removePairedDevice?.({ deviceId: device.deviceId });
       await reload();
+      bumpDirectoryVersion();
     },
-    [services.remoteProjectService, platform, reload],
+    [services.remoteProjectService, platform, reload, bumpDirectoryVersion],
   );
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
-        <DialogHeader>
-          <DialogTitle>{intl.formatMessage({ id: "pairedDevices.title" })}</DialogTitle>
-          <DialogDescription>
-            {intl.formatMessage({ id: "pairedDevices.description" })}
-          </DialogDescription>
-        </DialogHeader>
-
-        <section className="space-y-1">
-          <h3 className="text-ui-sm font-medium">
-            {intl.formatMessage({ id: "pairedDevices.self" })}
-          </h3>
-          {self ? (
-            <p className="text-ui-xs text-muted-foreground break-all">
-              {self.displayName} · {self.deviceId}
-              <br />
-              {self.inboundPort
-                ? intl.formatMessage({ id: "pairedDevices.selfPort" }, { port: self.inboundPort })
-                : intl.formatMessage({ id: "pairedDevices.selfPortOff" })}
-            </p>
-          ) : (
-            <p className="text-ui-xs text-muted-foreground">
-              {intl.formatMessage({ id: "pairedDevices.selfUnavailable" })}
-            </p>
-          )}
-        </section>
-
-        <section className="space-y-2">
-          <h3 className="text-ui-sm font-medium">
-            {intl.formatMessage({ id: "pairedDevices.code.title" })}
-          </h3>
-          <p className="text-ui-xs text-muted-foreground">
-            {intl.formatMessage({ id: "pairedDevices.code.hint" })}
+    <div
+      data-testid="paired-devices-settings"
+      className="space-y-5 rounded-xl border border-card-border bg-card p-4"
+    >
+      <section className="space-y-1">
+        <h3 className="text-ui-sm font-medium">
+          {intl.formatMessage({ id: "pairedDevices.self" })}
+        </h3>
+        {self ? (
+          <p className="text-ui-xs text-muted-foreground break-all">
+            {self.displayName}
+            <br />
+            {self.inboundPort
+              ? intl.formatMessage({ id: "pairedDevices.selfPort" }, { port: self.inboundPort })
+              : intl.formatMessage({ id: "pairedDevices.selfPortOff" })}
           </p>
-          {ownCode ? (
-            <div className="space-y-2">
-              <textarea
-                readOnly
-                value={ownCode.code}
-                aria-label={intl.formatMessage({ id: "pairedDevices.code.title" })}
-                className="w-full resize-none break-all rounded-md border border-border bg-background p-2 font-mono text-ui-xs"
-                rows={4}
-                onFocus={(event) => event.currentTarget.select()}
-              />
-              {ownCode.relayCode ? (
-                <div className="space-y-1">
-                  <p className="text-ui-xs font-medium">
-                    {intl.formatMessage({ id: "pairedDevices.code.relayTitle" })}
-                  </p>
-                  <p className="text-ui-xs text-muted-foreground">
-                    {intl.formatMessage({ id: "pairedDevices.code.relayHint" })}
-                  </p>
-                  <p className="font-mono text-ui-sm tracking-widest">{ownCode.relayCode}</p>
-                </div>
-              ) : null}
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => void handleCopyCode()}
-              >
-                <Copy className="size-4" />
-                {intl.formatMessage({ id: "pairedDevices.code.copy" })}
-              </Button>
-            </div>
-          ) : (
+        ) : (
+          <p className="text-ui-xs text-muted-foreground">
+            {intl.formatMessage({ id: "pairedDevices.selfUnavailable" })}
+          </p>
+        )}
+      </section>
+
+      <section className="space-y-2">
+        <h3 className="text-ui-sm font-medium">
+          {intl.formatMessage({ id: "pairedDevices.code.title" })}
+        </h3>
+        <p className="text-ui-xs text-muted-foreground">
+          {intl.formatMessage({ id: "pairedDevices.code.hint" })}
+        </p>
+        {ownCode ? (
+          <div className="space-y-2">
+            <textarea
+              data-testid="paired-code-value"
+              readOnly
+              value={ownCode.code}
+              aria-label={intl.formatMessage({
+                id: "pairedDevices.code.title",
+              })}
+              className="w-full resize-none break-all rounded-md border border-border bg-background p-2 font-mono text-ui-xs"
+              rows={2}
+              onFocus={(event) => event.currentTarget.select()}
+            />
             <Button
               type="button"
               size="sm"
               variant="outline"
-              onClick={() => void handleGenerateCode()}
+              disabled={ownCode.expiresAt <= now}
+              data-testid="paired-code-copy"
+              onClick={() => void handleCopyCode()}
             >
-              {intl.formatMessage({ id: "pairedDevices.code.generate" })}
+              <Copy className="size-4" />
+              {intl.formatMessage({ id: "pairedDevices.code.copy" })}
             </Button>
-          )}
-        </section>
+            <p className="text-ui-xs text-muted-foreground">
+              {intl.formatMessage({
+                id:
+                  ownCode.expiresAt <= now
+                    ? "pairedDevices.code.expired"
+                    : "pairedDevices.code.valid",
+              })}
+            </p>
+          </div>
+        ) : null}
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={generating}
+          data-testid="paired-code-generate"
+          onClick={() => void handleGenerateCode()}
+        >
+          {intl.formatMessage({
+            id: ownCode ? "pairedDevices.code.regenerate" : "pairedDevices.code.generate",
+          })}
+        </Button>
+      </section>
 
+      <section className="space-y-2">
+        <h3 className="text-ui-sm font-medium">
+          {intl.formatMessage({ id: "pairedDevices.add.title" })}
+        </h3>
+        <div className="flex items-start gap-2">
+          <textarea
+            data-testid="paired-code-input"
+            value={codeInput}
+            onChange={(event) => setCodeInput(event.target.value)}
+            placeholder={intl.formatMessage({
+              id: "pairedDevices.add.codePlaceholder",
+            })}
+            aria-label={intl.formatMessage({ id: "pairedDevices.add.title" })}
+            rows={3}
+            className="flex-1 resize-none break-all rounded-md border border-border bg-background p-2 font-mono text-ui-xs"
+          />
+          <Button type="button" size="sm" onClick={handleAdd} disabled={adding}>
+            <UserPlus className="size-4" />
+            {adding
+              ? intl.formatMessage({ id: "pairedDevices.add.waiting" })
+              : intl.formatMessage({ id: "pairedDevices.add.submit" })}
+          </Button>
+        </div>
+      </section>
+      <section className="space-y-2">
+        <h3 className="text-ui-sm font-medium">
+          {intl.formatMessage({ id: "pairedDevices.list" })}
+        </h3>
+        {devices.length === 0 ? (
+          <p className="text-ui-xs text-muted-foreground">
+            {intl.formatMessage({ id: "pairedDevices.empty" })}
+          </p>
+        ) : (
+          <ul className="space-y-2">
+            {devices.map((device) => (
+              <li
+                key={device.deviceId}
+                className="rounded-xl border border-card-border bg-background px-4 py-3"
+              >
+                <div className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-ui-sm font-medium">{device.displayName}</p>
+                    <p className="truncate text-ui-xs text-muted-foreground">
+                      {device.lanEndpoint
+                        ? `${device.lanEndpoint.host}:${device.lanEndpoint.port}`
+                        : intl.formatMessage({ id: "pairedDevices.viaRelay" })}
+                    </p>
+                  </div>
+                  {/* 已配对即自动保活（docs/paired-devices §7.3），不再需要手动连接；这里只显示状态。 */}
+                  <span
+                    className="flex shrink-0 items-center gap-1.5 text-ui-xs text-muted-foreground"
+                    data-testid="paired-device-dialog-status"
+                    data-connection-status={connectionStatus[device.deviceId] ?? "offline"}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`size-2 rounded-full ${PAIRED_DEVICE_STATUS_DOT_CLASS[connectionStatus[device.deviceId] ?? "offline"]}`}
+                    />
+                    {intl.formatMessage({
+                      id: `pairedDevices.status.${connectionStatus[device.deviceId] ?? "offline"}`,
+                    })}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void handleRemove(device)}
+                  >
+                    {intl.formatMessage({ id: "pairedDevices.remove" })}
+                  </Button>
+                </div>
+                {renaming?.deviceId === device.deviceId ? (
+                  <div className="mt-2 flex items-center gap-2">
+                    <Input
+                      value={renaming.value}
+                      onChange={(event) =>
+                        setRenaming({
+                          deviceId: device.deviceId,
+                          value: event.target.value,
+                        })
+                      }
+                      aria-label={intl.formatMessage({
+                        id: "pairedDevices.rename",
+                      })}
+                      className="flex-1"
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") void handleRename();
+                      }}
+                    />
+                    <Button type="button" size="sm" onClick={() => void handleRename()}>
+                      {intl.formatMessage({ id: "pairedDevices.rename.save" })}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setRenaming(null)}
+                    >
+                      {intl.formatMessage({
+                        id: "pairedDevices.rename.cancel",
+                      })}
+                    </Button>
+                  </div>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="mt-1 px-2 text-ui-xs"
+                    onClick={() =>
+                      setRenaming({
+                        deviceId: device.deviceId,
+                        value: device.displayName,
+                      })
+                    }
+                  >
+                    {intl.formatMessage({ id: "pairedDevices.rename" })}
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+      <details className="space-y-4">
+        <summary className="cursor-pointer text-ui-sm text-muted-foreground">
+          {intl.formatMessage({ id: "pairedDevices.options" })}
+        </summary>
         <section className="space-y-2">
           <h3 className="text-ui-sm font-medium">
             {intl.formatMessage({ id: "pairedDevices.relay.title" })}
@@ -363,7 +501,9 @@ export function PairedDevicesDialog({
               value={relayUrlInput}
               onChange={(event) => setRelayUrlInput(event.target.value)}
               placeholder="ws://host:port/v1/ws"
-              aria-label={intl.formatMessage({ id: "pairedDevices.relay.title" })}
+              aria-label={intl.formatMessage({
+                id: "pairedDevices.relay.title",
+              })}
               className="flex-1"
             />
             <Button
@@ -412,8 +552,12 @@ export function PairedDevicesDialog({
                       onClick={() => void handlePairDiscovered(device)}
                     >
                       {paired
-                        ? intl.formatMessage({ id: "pairedDevices.discovered.paired" })
-                        : intl.formatMessage({ id: "pairedDevices.discovered.pair" })}
+                        ? intl.formatMessage({
+                            id: "pairedDevices.discovered.paired",
+                          })
+                        : intl.formatMessage({
+                            id: "pairedDevices.discovered.pair",
+                          })}
                     </Button>
                   </li>
                 );
@@ -421,118 +565,8 @@ export function PairedDevicesDialog({
             </ul>
           )}
         </section>
-
-        <section className="space-y-2">
-          <h3 className="text-ui-sm font-medium">
-            {intl.formatMessage({ id: "pairedDevices.add.title" })}
-          </h3>
-          <div className="flex items-start gap-2">
-            <textarea
-              value={codeInput}
-              onChange={(event) => setCodeInput(event.target.value)}
-              placeholder={intl.formatMessage({ id: "pairedDevices.add.codePlaceholder" })}
-              aria-label={intl.formatMessage({ id: "pairedDevices.add.title" })}
-              rows={3}
-              className="flex-1 resize-none break-all rounded-md border border-border bg-background p-2 font-mono text-ui-xs"
-            />
-            <Button type="button" size="sm" onClick={handleAdd} disabled={adding}>
-              <UserPlus className="size-4" />
-              {adding
-                ? intl.formatMessage({ id: "pairedDevices.add.waiting" })
-                : intl.formatMessage({ id: "pairedDevices.add.submit" })}
-            </Button>
-          </div>
-        </section>
-
-        <section className="space-y-2">
-          <h3 className="text-ui-sm font-medium">
-            {intl.formatMessage({ id: "pairedDevices.list" })}
-          </h3>
-          {devices.length === 0 ? (
-            <p className="text-ui-xs text-muted-foreground">
-              {intl.formatMessage({ id: "pairedDevices.empty" })}
-            </p>
-          ) : (
-            <ul className="space-y-2">
-              {devices.map((device) => (
-                <li key={device.deviceId} className="rounded-md border border-border p-2">
-                  <div className="flex items-center gap-2">
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-ui-sm font-medium">{device.displayName}</p>
-                      <p className="truncate text-ui-xs text-muted-foreground">
-                        {device.lanEndpoint
-                          ? `${device.lanEndpoint.host}:${device.lanEndpoint.port}`
-                          : intl.formatMessage({ id: "pairedDevices.viaRelay" })}
-                      </p>
-                    </div>
-                    {/* 已配对即自动保活（docs/paired-devices §7.3），不再需要手动连接；这里只显示状态。 */}
-                    <span
-                      className="flex shrink-0 items-center gap-1.5 text-ui-xs text-muted-foreground"
-                      data-testid="paired-device-dialog-status"
-                      data-connection-status={connectionStatus[device.deviceId] ?? "offline"}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className={`size-2 rounded-full ${PAIRED_DEVICE_STATUS_DOT_CLASS[connectionStatus[device.deviceId] ?? "offline"]}`}
-                      />
-                      {intl.formatMessage({
-                        id: `pairedDevices.status.${connectionStatus[device.deviceId] ?? "offline"}`,
-                      })}
-                    </span>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => void handleRemove(device)}
-                    >
-                      {intl.formatMessage({ id: "pairedDevices.remove" })}
-                    </Button>
-                  </div>
-                  {renaming?.deviceId === device.deviceId ? (
-                    <div className="mt-2 flex items-center gap-2">
-                      <Input
-                        value={renaming.value}
-                        onChange={(event) =>
-                          setRenaming({ deviceId: device.deviceId, value: event.target.value })
-                        }
-                        aria-label={intl.formatMessage({ id: "pairedDevices.rename" })}
-                        className="flex-1"
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter") void handleRename();
-                        }}
-                      />
-                      <Button type="button" size="sm" onClick={() => void handleRename()}>
-                        {intl.formatMessage({ id: "pairedDevices.rename.save" })}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => setRenaming(null)}
-                      >
-                        {intl.formatMessage({ id: "pairedDevices.rename.cancel" })}
-                      </Button>
-                    </div>
-                  ) : (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="mt-1 px-2 text-ui-xs"
-                      onClick={() =>
-                        setRenaming({ deviceId: device.deviceId, value: device.displayName })
-                      }
-                    >
-                      {intl.formatMessage({ id: "pairedDevices.rename" })}
-                    </Button>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      </DialogContent>
-    </Dialog>
+      </details>
+    </div>
   );
 }
 
@@ -546,9 +580,21 @@ function IncomingPairingRequest({
 }) {
   const { intl } = useZCodeIntl();
   const platform = useOptionalPlatform();
+  const resolving = useRef(false);
   const resolve = async (accept: boolean) => {
-    await platform?.resolvePairedDevicePairing?.({ pairRequestId: request.pairRequestId, accept });
-    onDone();
+    // Radix 的按钮和关闭事件可能在同一操作中触发，裁决只能提交一次。
+    if (resolving.current) return;
+    resolving.current = true;
+    try {
+      await platform?.resolvePairedDevicePairing?.({
+        pairRequestId: request.pairRequestId,
+        accept,
+      });
+      onDone();
+    } catch (error) {
+      resolving.current = false;
+      logger.warn("failed to resolve paired device request", error);
+    }
   };
   return (
     <AlertDialog open onOpenChange={(next) => (!next ? void resolve(false) : undefined)}>
@@ -560,7 +606,10 @@ function IncomingPairingRequest({
           <AlertDialogDescription>
             {intl.formatMessage(
               { id: "pairedDevices.incoming.description" },
-              { name: request.requester.displayName, id: request.requester.deviceId },
+              {
+                name: request.requester.displayName,
+                id: request.requester.deviceId,
+              },
             )}
           </AlertDialogDescription>
         </AlertDialogHeader>
@@ -577,16 +626,11 @@ function IncomingPairingRequest({
   );
 }
 
-/**
- * 配对设备的全局职责（多设备统一管理）：入站配对请求的确认弹窗、配对管理弹窗。
- * 4.0.7 起不再渲染左下角的图标按钮——入口统一为侧栏顶部的设备切换器
- * （PairedDeviceSwitcher），管理弹窗由切换器下拉里的「管理设备」经 store 打开。
- */
+/** Root 唯一挂载的入站批准入口；设备管理在设置页中呈现。 */
 export function PairedDevicesTrigger() {
   const platform = useOptionalPlatform();
   const [incoming, setIncoming] = useState<PairingRequest | null>(null);
-  const manageOpen = usePairedDeviceSwitcherStore((state) => state.manageDialogOpen);
-  const setManageOpen = usePairedDeviceSwitcherStore((state) => state.setManageDialogOpen);
+  const bumpDirectoryVersion = usePairedDeviceSwitcherStore((state) => state.bumpDirectoryVersion);
 
   useEffect(() => {
     if (!platform?.onPairedDevicePairingRequested) return;
@@ -596,9 +640,18 @@ export function PairedDevicesTrigger() {
   if (!platform?.listPairedDevices) return null;
   return (
     <>
-      <PairedDevicesDialog open={manageOpen} onOpenChange={setManageOpen} />
       {incoming ? (
-        <IncomingPairingRequest request={incoming} onDone={() => setIncoming(null)} />
+        <IncomingPairingRequest
+          key={incoming.pairRequestId}
+          request={incoming}
+          onDone={() => {
+            // 旧裁决的迟到结果不能清除后续申请。
+            setIncoming((current) =>
+              current?.pairRequestId === incoming.pairRequestId ? null : current,
+            );
+            bumpDirectoryVersion();
+          }}
+        />
       ) : null}
     </>
   );

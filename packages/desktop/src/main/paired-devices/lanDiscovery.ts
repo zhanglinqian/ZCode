@@ -1,7 +1,10 @@
-import { Bonjour, type Service } from "bonjour-service";
+import { Bonjour, type Service, type ServiceConfig } from "bonjour-service";
+import { isIPv4 } from "node:net";
+import { networkInterfaces } from "node:os";
+import { createHash } from "node:crypto";
 import type { PairedDeviceId } from "@zcode/shared/paired-devices";
 
-/** 局域网里发现的一台运行着 ZCode 且开启了配对设备功能的电脑。 */
+/** 发现是候选地址，不代表对端已通过配对鉴权或连接仍在线。 */
 export interface DiscoveredPairedDevice {
   deviceId: PairedDeviceId;
   displayName: string;
@@ -10,96 +13,180 @@ export interface DiscoveredPairedDevice {
 }
 
 const SERVICE_TYPE = "zcode-paired";
-/** 记录超过这个时间没有刷新就视为离开（mDNS 重announce 间隔通常远小于它）。 */
-const STALE_MS = 5 * 60_000;
+const INTERFACE_REFRESH_MS = 5_000;
+type LanInterface = { address: string; netmask: string; priority: number };
+type Candidate = { device: DiscoveredPairedDevice; priority: number };
 
-/**
- * 局域网发现（mDNS/DNS-SD）：把本机广播出去，并收集同网段其他设备当前的直连地址。
- *
- * 发现只用于「把地址填好」：配对仍要经过对方的设备签名与本机用户批准，
- * 局域网上任何人伪造广播最多只能让自己的配对申请出现在对方屏幕上等着被拒绝。
- * 组播被网络屏蔽时这里只是什么都发现不到，不影响配对码与中继。
- */
+function ipv4Number(address: string): number {
+  return address.split(".").reduce((value, octet) => (value << 8) | Number(octet), 0);
+}
+
+function onSubnet(address: string, local: LanInterface): boolean {
+  const mask = ipv4Number(local.netmask);
+  return isIPv4(address) && (ipv4Number(address) & mask) === (ipv4Number(local.address) & mask);
+}
+
+function availableInterfaces(): LanInterface[] {
+  return Object.values(networkInterfaces())
+    .flatMap((addresses) => addresses ?? [])
+    .filter(
+      (entry) =>
+        entry.family === "IPv4" && !entry.internal && !entry.address.startsWith("169.254."),
+    )
+    .map((entry) => ({
+      address: entry.address,
+      netmask: entry.netmask,
+      priority: entry.netmask === "255.255.255.255" || entry.mac === "00:00:00:00:00:00" ? 1 : 0,
+    }));
+}
+
+/** Main 唯一持有接口实例与候选投影，不依赖默认组播路由，不承载连接或会话业务状态。 */
 export function createLanDiscovery(deps: {
   identity: { deviceId: PairedDeviceId; displayName: string };
   logger: { info: (...args: unknown[]) => void; warn: (...args: unknown[]) => void };
 }): LanDiscovery {
-  let bonjour: Bonjour | undefined;
-  let published = false;
-  const found = new Map<string, DiscoveredPairedDevice & { seenAt: number }>();
+  const instances = new Map<string, { bonjour: Bonjour; local: LanInterface }>();
+  const candidates = new Map<string, Candidate>();
   const listeners = new Set<() => void>();
+  let port = 0;
+  let interfaceTimer: ReturnType<typeof setInterval> | undefined;
+  let previousProjection = "[]";
 
-  const emit = () => {
+  const list = (): DiscoveredPairedDevice[] => {
+    const devices = new Map<string, DiscoveredPairedDevice>();
+    const ordered = [...candidates.values()].sort(
+      (a, b) => a.priority - b.priority || a.device.host.localeCompare(b.device.host),
+    );
+    for (const candidate of ordered) {
+      if (!devices.has(candidate.device.deviceId))
+        devices.set(candidate.device.deviceId, candidate.device);
+    }
+    return [...devices.values()].sort((a, b) => a.deviceId.localeCompare(b.deviceId));
+  };
+  const emitChanged = () => {
+    const projection = JSON.stringify(list());
+    if (projection === previousProjection) return;
+    previousProjection = projection;
     for (const listener of listeners) listener();
   };
-
-  const track = (service: Service) => {
-    const id = String(service.txt?.id ?? "");
-    const host = service.addresses?.find((address) => /\./.test(address)) ?? service.host;
-    if (!/^[0-9a-f]{32}$/.test(id) || !host || !service.port) return;
-    if (id === deps.identity.deviceId) return;
-    const previous = found.get(id);
-    found.set(id, {
-      deviceId: id as PairedDeviceId,
-      displayName: String(service.txt?.name ?? service.name),
-      host,
-      port: service.port,
-      seenAt: Date.now(),
-    });
-    if (!previous || previous.host !== host || previous.port !== service.port) {
-      deps.logger.info(
-        `[paired-devices][lan] discovered device=${id} host=${host} port=${service.port}`,
-      );
-      emit();
+  const removeCandidates = (address: string) => {
+    for (const key of candidates.keys()) {
+      if (key.startsWith(`${address}|`)) candidates.delete(key);
     }
+  };
+  const closeInstance = (address: string) => {
+    const instance = instances.get(address);
+    if (!instance) return;
+    instances.delete(address);
+    removeCandidates(address);
+    try {
+      instance.bonjour.unpublishAll(() => instance.bonjour.destroy());
+    } catch {
+      instance.bonjour.destroy();
+    }
+  };
+  const startInterface = (local: LanInterface) => {
+    // 根因：默认组播路由在 Windows 会落到 VMware/VPN；逐接口绑定才能覆盖实际 LAN。
+    // 库运行时把 options 原样交给 multicast-dns，但其声明误用了 ServiceConfig。
+    // macOS 接收组播必须绑定通配地址；interface 仍约束成员关系与发送网卡。
+    const options: Partial<ServiceConfig> & { interface: string; bind: string } = {
+      interface: local.address,
+      bind: "0.0.0.0",
+    };
+    const bonjour = new Bonjour(options, (error: unknown) =>
+      deps.logger.warn("[paired-devices][lan] interface unavailable", error),
+    );
+    instances.set(local.address, { bonjour, local });
+    const keyFor = (service: Service) => `${local.address}|${service.fqdn}`;
+    const track = (service: Service) => {
+      if (instances.get(local.address)?.bonjour !== bonjour) return;
+      const key = keyFor(service);
+      candidates.delete(key);
+      const id = String(service.txt?.id ?? "");
+      const addresses = service.addresses?.filter(isIPv4) ?? [];
+      const source = service.referer?.address;
+      // A 记录的首项可能是虚拟网卡；只采用在接收接口同网段的已声明地址。
+      const host =
+        source && addresses.includes(source) && onSubnet(source, local)
+          ? source
+          : addresses.find((address) => onSubnet(address, local));
+      if (/^[0-9a-f]{32}$/.test(id) && id !== deps.identity.deviceId && host && service.port) {
+        candidates.set(key, {
+          device: {
+            deviceId: id as PairedDeviceId,
+            displayName: String(service.txt?.name ?? service.name),
+            host,
+            port: service.port,
+          },
+          priority: local.priority,
+        });
+      }
+      emitChanged();
+    };
+    const browser = bonjour.find({ type: SERVICE_TYPE });
+    // 根因：当前库没有 service/serviceChanged 事件，导致广播已收到但应用目录永远为空。
+    browser.on("up", track);
+    browser.on("srv-update", track);
+    browser.on("txt-update", track);
+    browser.on("down", (service) => {
+      if (instances.get(local.address)?.bonjour !== bonjour) return;
+      candidates.delete(keyFor(service));
+      emitChanged();
+    });
+    const suffix = createHash("sha256").update(local.address).digest("hex").slice(0, 8);
+    bonjour.publish({
+      name: `${deps.identity.displayName} (${deps.identity.deviceId.slice(0, 8)}-${suffix})`,
+      type: SERVICE_TYPE,
+      // 系统 mDNS responder 也拥有 os.hostname；应用另用独立域名，避免地址记录冲突导致系统改名。
+      host: `zcode-${deps.identity.deviceId}-${suffix}.local`,
+      disableIPv6: true,
+      port,
+      txt: { id: deps.identity.deviceId, name: deps.identity.displayName, v: "1" },
+    });
+  };
+  const reconcileInterfaces = () => {
+    const desired = new Map(availableInterfaces().map((local) => [local.address, local]));
+    for (const [address, instance] of instances) {
+      if (desired.get(address)?.netmask !== instance.local.netmask) closeInstance(address);
+    }
+    for (const local of desired.values()) {
+      if (instances.has(local.address)) continue;
+      try {
+        startInterface(local);
+      } catch (error) {
+        closeInstance(local.address);
+        deps.logger.warn("[paired-devices][lan] interface start failed", error);
+      }
+    }
+    emitChanged();
+  };
+  const stop = () => {
+    clearInterval(interfaceTimer);
+    interfaceTimer = undefined;
+    port = 0;
+    for (const address of instances.keys()) closeInstance(address);
+    candidates.clear();
+    emitChanged();
   };
 
   return {
-    advertise(port: number) {
-      this.stop();
-      bonjour = new Bonjour(undefined, (error: unknown) =>
-        deps.logger.warn("[paired-devices][lan] error", error),
+    advertise(nextPort) {
+      stop();
+      port = nextPort;
+      reconcileInterfaces();
+      // 轮询只核对操作系统接口增删；不将未重复触发的 up 事件当作设备心跳。
+      interfaceTimer = setInterval(reconcileInterfaces, INTERFACE_REFRESH_MS);
+      interfaceTimer.unref();
+      deps.logger.info(
+        `[paired-devices][lan] advertising interfaces=${instances.size} port=${port}`,
       );
-      // 实例名带设备短 id，避免两台同名电脑在局域网里互相顶掉广播。
-      const name = `${deps.identity.displayName} (${deps.identity.deviceId.slice(0, 8)})`;
-      bonjour.publish({
-        name,
-        type: SERVICE_TYPE,
-        port,
-        txt: { id: deps.identity.deviceId, name: deps.identity.displayName, v: "1" },
-      });
-      published = true;
-      const browser = bonjour.find({ type: SERVICE_TYPE });
-      browser.on("service", track);
-      browser.on("serviceChanged", track);
-      browser.on("down", (service) => {
-        const id = String(service.txt?.id ?? "");
-        if (found.delete(id)) emit();
-      });
-      deps.logger.info(`[paired-devices][lan] advertising port=${port}`);
     },
-    stop() {
-      if (!bonjour) return;
-      published = false;
-      try {
-        bonjour.unpublishAll();
-        bonjour.destroy();
-      } catch {
-        // 关闭时的网络错误无需处理。
-      }
-      bonjour = undefined;
-    },
+    stop,
     get advertising() {
-      return published;
+      return instances.size > 0;
     },
-    list() {
-      const now = Date.now();
-      for (const [id, entry] of found) {
-        if (now - entry.seenAt > STALE_MS) found.delete(id);
-      }
-      return [...found.values()].map(({ seenAt: _seenAt, ...rest }) => rest);
-    },
-    onUpdated(listener: () => void) {
+    list,
+    onUpdated(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
@@ -107,7 +194,6 @@ export function createLanDiscovery(deps: {
 }
 
 export interface LanDiscovery {
-  /** 开始广播本机并浏览同网段设备；重复调用会先停止上一次。 */
   advertise(port: number): void;
   stop(): void;
   readonly advertising: boolean;
