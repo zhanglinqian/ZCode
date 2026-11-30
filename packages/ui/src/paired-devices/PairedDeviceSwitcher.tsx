@@ -23,6 +23,8 @@ import {
   type SelectedDeviceId,
 } from "@/store/pairedDeviceSwitcherStore.js";
 import { pairedDeviceHostId, pairedDeviceTarget } from "@/paired-devices/index.js";
+import { logger } from "@/logger.js";
+import { parsePairedDeviceServerTarget } from "@zcode/shared/paired-devices";
 
 /** 「本机」在 radio group 里的值；设备项用 deviceId，不会与它冲突。 */
 export const LOCAL_DEVICE_VALUE = "__local__";
@@ -59,10 +61,41 @@ export function PairedDeviceSwitcher() {
   const setManageOpen = usePairedDeviceSwitcherStore((state) => state.setManageDialogOpen);
 
   const reload = useCallback(async () => {
-    const list = (await platform?.listPairedDevices?.()) ?? [];
+    // list 为 null = 平台不支持或读取失败：跳过清理与补登记，绝不能把「读不到配对列表」
+    // 当成「没有配对设备」去删目录条目。
+    const list = platform?.listPairedDevices ? await platform.listPairedDevices() : null;
+    if (!list) {
+      setStoreDevices([], {});
+      return;
+    }
+    // 自指防护（docs/paired-devices §7.3）：目录里不应出现指向本机的条目；即使出现，
+    // 也不能为它 saveHost / 维持连接（连接侧另有 selfTarget 永久错误兜底）。
+    const selfDeviceId = await platform?.getPairedDeviceSelf?.().catch(() => undefined);
+    const knownDevices = new Set(
+      list.filter((device) => device.deviceId !== selfDeviceId?.deviceId).map((d) => d.deviceId),
+    );
     const remoteProjectService = (services.windowProjectDirectory ?? services).remoteProjectService;
     const directory = await remoteProjectService?.readDirectory().catch(() => undefined);
     if (!directory || !remoteProjectService) return;
+    // 残留清理（docs/paired-devices §7.3）：撤销配对只删凭据记录与连接，不删远程目录条目；
+    // 对端 pair-sync 全量重声明也不触碰本地目录。目录里「配对主机但设备已不在配对列表」的
+    // 条目在此移除，否则每次启动都会对它建连一次（Host 侧按永久错误拒绝，但条目仍会以
+    // 「正在连接/离线」的形态留在目录与 UI 里）。主机下仍有项目行时 removeHost 会抛
+    // remote-project.authoritative-host——保留条目不阻塞其余清理。
+    for (const host of directory.hosts) {
+      const target = host.target;
+      if (!target || target.kind !== "server") continue;
+      const paired = parsePairedDeviceServerTarget(target);
+      if (!paired) continue;
+      if (knownDevices.has(paired.deviceId)) continue;
+      await remoteProjectService.removeHost(host.id).catch((error: unknown) => {
+        logger.warn("[paired-device-switcher] 清理残留配对主机失败", {
+          hostId: host.id,
+          deviceId: paired.deviceId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
     // 自动保活（docs/paired-devices §7.3）：配对设备必须进 remote-projects 目录，Host 启动时的
     // runStartupReconnectBatch 才会为它建连、断线后才会重连。以前要用户点「连接」才 saveHost；
     // 现在这里补登记——saveHost 幂等（同 id 覆盖 target、保留 membershipId），只对目录里还没有

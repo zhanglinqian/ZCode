@@ -34,6 +34,26 @@ const HANDSHAKE_TIMEOUT_MS = 15_000;
 /** 局域网直连的建连时限：对端不在同一网段时很快失败，然后回退到中继。 */
 const LAN_CONNECT_TIMEOUT_MS = 1_500;
 
+/**
+ * 重试结果恒定的连接失败（docs/paired-devices §7.3「永久错误不重试」）：
+ * 目标串非法、目标不在配对目录、目标就是本机自己、中继明确拒绝（未配对 / 已撤销）。
+ * 退避重试只对瞬时失败有意义（对端离线、网络抖动、握手超时）；对永久错误重试只会
+ * 让残留条目以 30 s 间隔永久打转（4.0.8 真机）。中继错误码与
+ * relayErrorSchema（@zcode/shared/paired-devices/relay）的 NOT_PAIRED / REVOKED 对应。
+ */
+const PERMANENT_CONNECT_ERROR_PATTERNS = [
+  "paired-device.target.invalid",
+  "paired-device.notPaired",
+  "paired-device.selfTarget",
+  "paired-device.relay.NOT_PAIRED",
+  "paired-device.relay.REVOKED",
+] as const;
+
+export function isPermanentPairedDeviceConnectError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return PERMANENT_CONNECT_ERROR_PATTERNS.some((pattern) => message.includes(pattern));
+}
+
 /** Host 进程自己的中继客户端；地址变化时重建，同一地址复用同一条连接。 */
 let hostRelay: { url: string; client: RelayClient } | undefined;
 const hostRelayLogger = {
@@ -129,6 +149,10 @@ export async function connectPairedDevice(
   if (!paired) throw new Error("paired-device.target.invalid");
   options.signal?.throwIfAborted();
   const identity = await getOrCreateDeviceIdentity();
+  // Bug 原因（4.0.8 真机）：远程目录里可能残留「指向本机自己」的配对主机条目，对它建连注定
+  // 失败（配对目录不可能包含自己）。在查配对目录之前先比较设备 id，让这类条目走永久错误
+  // 路径（isPermanentPairedDeviceConnectError，不重试），而不是每次白付一次凭据解密 + 中继往返。
+  if (paired.deviceId === identity.deviceId) throw new Error("paired-device.selfTarget");
   // 目录写入只发生在 Main 进程；Host 是只读方，连接前必须重读而不是信长驻缓存
   // （否则 Host 启动后新配对的设备会被判 notPaired，docs/paired-devices §7.3.2）。
   const peer = (await createPairedDeviceStore().reload()).find(

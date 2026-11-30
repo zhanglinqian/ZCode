@@ -77,6 +77,7 @@ import {
   ICuaPipSessionService,
   createZCodeAgentConnectionScope,
   type ZCodeAgentV4ClientMode,
+  type ZCodeAgentV4ConnectionContext,
   collectServiceMemoryDiagnostics,
   createWebRemoteProjectTreeActivityBridge,
 } from "@zcode/services";
@@ -194,7 +195,10 @@ import { connectServerRemote, type ServerRemoteConnection } from "./serverRemote
 import { bindBotGroupTaskScope } from "./botGroupTaskScope.js";
 import { createWindowHostAttachmentRegistry } from "./windowHostAttachmentRegistry.js";
 import { createPairedDeviceAttachmentServer } from "./pairedDeviceWorkspaceIdentity.js";
-import { connectPairedDevice } from "./pairedDeviceConnection.js";
+import {
+  connectPairedDevice,
+  isPermanentPairedDeviceConnectError,
+} from "./pairedDeviceConnection.js";
 import { parsePairedDeviceServerTarget } from "@zcode/shared/paired-devices";
 import {
   exposeWindowHostAttachmentServices,
@@ -2187,7 +2191,18 @@ async function createWindowRemoteConnectionHandle(params: {
             connection = await attachPairedConnection();
             break;
           } catch (error) {
-            if (disposed || params.signal.aborted) throw error;
+            // Bug 原因（4.0.8 真机）：退避重试对「重试结果恒定」的错误没有意义——目录里一条
+            // 自指残留条目让 notPaired 以 30 s 间隔永久打转（重试 50+ 次不停止）。
+            // 永久错误（notPaired / selfTarget / target.invalid / 中继 NOT_PAIRED、REVOKED）
+            // 立即抛给注册表，条目置 failed、UI 显示离线；瞬时错误（对端离线、网络抖动、
+            // 握手超时）保持退避重试不变（docs/paired-devices §7.3「永久错误不重试」）。
+            if (
+              disposed ||
+              params.signal.aborted ||
+              isPermanentPairedDeviceConnectError(error)
+            ) {
+              throw error;
+            }
             logger.warn("paired device connect failed, retrying", {
               target: pairedDevice.deviceId,
               attempt: reconnectAttempts,
@@ -2947,7 +2962,22 @@ function exposeServicesOnMessagePort(
   const loggedServer = new LoggingChannelServer(rawServer, logRpc);
   const server = new NetworkTelemetryChannelServer(loggedServer);
   const agentService = services.getOptional(IZCodeAgentService);
-  const connectionContext = { connectionId: `host-rpc-${randomUUID()}`, clientMode };
+  // Bug 原因（4.0.8 真机：控制端打开目标端会话 100% 报 fault.connection.handshakeRequired）：
+  // hello/clientHello 没有 workspace 参数，会被控制端第一跳的 connection scope 就地消费，
+  // 永远不会随 v4 调用转发到目标端；目标端的入站 scope 若按默认 terminal-client 创建，
+  // 会要求「这条转发连接上先 hello」→ 所有 v4 调用被拒，对端会话面板永远打不开。
+  // 修复依据：配对附件的信任等级与 server-core 的受信中继 WS 同层——acceptor 先完成设备
+  // 签名握手（目录内公钥验签 + 已配对校验）才 AttachServicePort，连接只可能来自已认证的
+  // 配对对端，控制端 Host 是下游 UI 的可信中继（docs/paired-devices §4.1）。因此 scope 按
+  // trusted-host-relay 创建（免自身 hello，沿用 server-core 同一语义）；local renderer 的
+  // 连接不受影响，仍是 terminal-client 自己 hello。
+  const connectionContext: ZCodeAgentV4ConnectionContext = {
+    connectionId: `host-rpc-${randomUUID()}`,
+    clientMode,
+    ...(attachmentScope.kind === "paired-device"
+      ? { role: "trusted-host-relay" as const }
+      : {}),
+  };
   const connectionScope = agentService
     ? createZCodeAgentConnectionScope(agentService, connectionContext)
     : undefined;

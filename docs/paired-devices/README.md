@@ -80,6 +80,22 @@
 - **承载选择**：控制端连接时先尝试局域网直连（1.5 秒），失败或设备标记为只能经中继时走中枢殿。两种承载对会话层完全相同（`ByteStream`：TCP 是 `net.Socket`，中继是 `RelayStream`）。
 - 目标端必须有运行中的主窗口（Host 随窗口存在）；关窗后不可控。
 
+### 4.1 v4 握手在配对连接上的归属（`trusted-host-relay`）
+
+控制端界面对目标端会话的 v4 调用（`subscribeConversationV4` 等）由**控制端 Host 转发**到目标端
+Host；hello/clientHello 没有workspace 参数，会被第一跳的 connection scope 就地消费
+（`zcodeAgentConnectionScope.helloConversationV4` 置 `helloIssued` 即返回），**永远不会到达目标端**。
+目标端桌面 Host 的入站 scope 若按默认 `terminal-client` 角色创建，就会要求「这条转发连接上先
+hello」，而 hello 永远来不了 → 所有 v4 调用 `fault.connection.handshakeRequired`，对端会话面板
+永远打不开（4.0.8 真机：ROG 打开 Mac 会话 100% 复现）。
+
+修复语义与 Source Server（server-core）对受信中继的处理一致：**配对入站附件的 connection scope
+以 `trusted-host-relay` 角色创建**（`host/index.ts` 的 connectionContext）。依据是配对通道的信任
+等级：目标端 acceptor 先完成设备签名握手（目录内公钥验签 + 已配对校验）才 AttachServicePort，
+其上的 ChannelServer 连接只可能来自已认证的配对对端——控制端 Host 是下游 UI 的可信中继，与
+server-core 的 WS role header 同一信任层级。local renderer 的连接不受影响（仍是 terminal-client，
+自己 hello）。
+
 ## 5. workspace identity 映射（非对称）
 
 目标端 Host 在 paired attachment 的 `ChannelServer` 外层做映射（`host/pairedDeviceWorkspaceIdentity.ts`）：
@@ -180,6 +196,9 @@
 - 重连期间条目保持 `recovering`：对端项目的读取会得到「离线」而不是「不存在」，UI 显示「正在连接」而不是空列表。
 - 退避上限 30 s；没有重试次数上限（对端可能关机很久），但每次重试前检查连接是否已被释放。
 - **首次连接失败同样重试**（4.0.7 真机缺陷）：启动时对端恰好不在线（关机 / 正在更新），首连只试一次就失败；注册表把条目标成 `failed`，而 `resolveEntry` 只排除 `disconnected`，之后每次 `connectHost` 都复用这个已失败的条目，**再也不发起网络连接**。修复：配对分支的首连也进同一个退避循环，连接 promise 在接通前保持 pending（调用方都没有超时；注册表条目停在 `connecting`，UI 显示「正在连接」）。连接被释放（signal 中止）时立即停止重试并抛出，等待中的定时器由 `dispose()` 取消，不留悬挂的 promise。
+- **永久错误不重试**（4.0.8 真机缺陷）：退避重试只对「瞬时」失败有意义（对端离线、网络抖动、握手超时）。`connectPairedDevice` 的四类失败无论重试多少次结果都不变：目标设备不在配对目录（`paired-device.notPaired`）、目标串非法（`paired-device.target.invalid`）、目标就是本机自己（`paired-device.selfTarget`）、中继明确拒绝（`paired-device.relay.NOT_PAIRED` / `.REVOKED`）。首连循环遇到它们必须立即抛出，不进退避循环——否则一条残留条目会让 Host 以 30 s 间隔永久重试（4.0.8 真机：本机目录里有一条指向自己的条目，`notPaired` 每 30 s 重试一次直到进程退出）。
+- **不接受指向自己的配对目标**：`connectPairedDevice` 在查配对目录之前先比较目标 deviceId 与本机 deviceId（`getOrCreateDeviceIdentity`），相等直接抛 `paired-device.selfTarget`。自指条目唯一的来源是目录残留（见下一条），不值得一次凭据解密 + 中继往返去确认。
+- **残留配对主机由切换器清理**：撤销配对只删凭据里的配对记录与该设备的 Host 连接，**不**删 remote-projects 目录里的主机条目；对端整目录同步（`pair-sync` 全量重声明）也不触碰本地目录。切换器 `reload` 因此承担清理：目录里 `isPairedDeviceServerTarget` 的主机，凡设备已不在配对列表的，一律 `removeHost`（吞掉 `remote-project.authoritative-host`——主机下仍有项目行时该调用拒绝删除，此时保留条目并继续按永久错误处理连接失败）。这同时清掉历史上已经产生的自指条目。
 
 - **断线重连**在 `host/index.ts` 配对分支的连接回调内（`runPairedReconnect`）：按退避重连 1 s → 2 s → … 上限 30 s，与 `relayClient` 的 `RECONNECT_BASE_MS / RECONNECT_MAX_MS` 一致。重连逻辑必须操作该回调闭包里的 `connection` / `services` / `reconnectListeners`，所以不另起文件。
 - **启动保活复用已有机制**：Host 本地服务就绪后的 `runStartupReconnectBatch` 会对 remote-projects 目录里所有 `kind === "server"` 的主机调 `connectHost`，配对设备就在其中。前提是配对设备进了目录——由切换器在重读配对目录时对**尚未登记或地址变了**的设备调 `saveHost`（幂等，按字段比较避免每次刷新都触发目录变更广播）。
@@ -251,6 +270,9 @@
 | 「添加到项目列表」成功后侧栏仍看不到对端的任务 | `mergeProjectTrees` 只收 `directory.entries` 里登记过的远端项目，且按 `task.hostId === hostId` 过滤任务；配对设备项目的 hostId 是对端自己的 `local`，任务全部被丢弃 | 配对设备走单独分支：绕过 entries 门槛、项目与任务统一赋控制端 hostId（§3.6） |
 | 启动时对端不在线，之后对端上线了，控制端仍一直显示离线（日志只有一条 `URL Server startup reconnect failed {"error":{}}`） | 首连失败直接抛给调用方，重试循环只挂在「连上之后的断开」上；注册表对失败条目置 `failed`，`resolveEntry` 复用条件只排除 `disconnected`，死条目被永久复用 | 首连进同一个退避循环，promise 保持 pending 直到接通或被释放（§7.3） |
 | Host 启动后新配对的设备，Host 连接时报 `paired-device.notPaired` | 配对目录写入只发生在 Main 进程，Host 只读；Host 的目录缓存进程内永不过期，看不到之后新增/撤销的配对。真机未暴露只因每次新配对后恰好重启过应用 | store 增加 `reload()`，Host 连接前重读（§7.3.2） |
+| 控制端界面打开目标端会话必报 `fault.connection.handshakeRequired`（目标端日志成串 `subscribeSessionsIndexV4 FAIL (0.0ms)`，126 连败） | hello/clientHello 无 workspace 参数，被第一跳 connection scope 就地消费；目标端桌面 Host 的入站 scope 按 terminal-client 创建，要求转发连接上先 hello——hello 永远到不了 | 配对入站附件的 scope 以 `trusted-host-relay` 创建（§4.1），与 server-core 对受信中继同语义 |
+| 目标不在配对目录（如目录里的自指残留条目）导致连接每 30 s 永久重试（4.0.8 真机：`notPaired` 重试 50+ 次不停止） | 4.0.8 把首连改进退避循环时没有区分瞬时/永久错误；`notPaired` 这类重试结果恒定的错误被无限重试 | 永久错误立即抛出不重试；连接前比较目标与本机 deviceId，自指直接 `paired-device.selfTarget`（§7.3） |
+| 撤销配对 / 自指残留后，远程目录里的配对主机条目永远留下，每次启动都白连一次 | 撤销只删凭据记录与连接，不删 remote-projects 目录条目；`pair-sync` 全量重声明也不触碰本地目录 | 切换器 reload 时把「配对主机但设备已不在配对列表」的条目 `removeHost`（§7.3） |
 | 隔离实例停在登录页，渲染层的验证入口（`__testActions`）拿不到 | 不是「没登录」：`__testActions` 只在构建期开关 `VITE_ZCODE_E2E_STORE_BRIDGE=1` 下注册，production 身份的包不注册；且 E2E 身份是 `ZCODE_ENV=test` | 隔离验证包必须用 `ZCODE_ENV=test VITE_ZCODE_E2E_STORE_BRIDGE=1` 构建，并在两个窗口各点一次「跳过登录」 |
 | 用 `window.zcode.connectRemote` 验证重连，结果 PASS 但无效 | 它带 `requestId` 幂等与 `reusedConnection` 语义，会复用现有连接，没真正重连 | 验证入口走 `remote-projects.connectHost`（§7.4） |
 | 验证脚本里任务相关的断言「全部通过」但其实什么都没验 | 对端树里 0 个任务时 `every()` 对空数组恒真 | 空数据记 FAIL 并注明「空验」，不记 PASS（`step0a.mjs`） |
