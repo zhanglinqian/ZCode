@@ -2032,8 +2032,9 @@ async function createWindowRemoteConnectionHandle(params: {
   let lastNotifiedRecoveryAttempt = 0;
   let disposed = false;
   let sourceClosed = false;
-  // 配对设备自动重连的等待定时器；handle 释放时取消（见 dispose）。
+  // 配对设备自动重连的等待定时器；handle 释放时取消（见 dispose），同时唤醒等待中的重试循环。
   let pairedReconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  let pairedRetryCancel: (() => void) | undefined;
   let projectSubscription: { dispose(): void } | undefined;
   const detachOwnSourceSettings = () => {
     const sourceId = connection?.serverInfo.serverId;
@@ -2127,16 +2128,28 @@ async function createWindowRemoteConnectionHandle(params: {
           return connected;
         };
 
+        // 等到下一次重试。signal 中止（注册表释放条目）时立即返回，不留悬挂的 promise。
+        const waitForPairedRetry = async (): Promise<void> => {
+          const delay = Math.min(RECONNECT_BASE_MS * 2 ** reconnectAttempts, RECONNECT_MAX_MS);
+          reconnectAttempts += 1;
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(finish, delay);
+            timer.unref?.();
+            pairedRetryCancel = finish;
+            params.signal.addEventListener("abort", finish, { once: true });
+            function finish() {
+              clearTimeout(timer);
+              params.signal.removeEventListener("abort", finish);
+              if (pairedRetryCancel === finish) pairedRetryCancel = undefined;
+              resolve();
+            }
+          });
+        };
+
         // 退避重连循环：对端可能关机很久，没有次数上限；每次重试前检查是否已被释放。
         const runPairedReconnect = async (): Promise<void> => {
           while (!disposed && !params.signal.aborted) {
-            const delay = Math.min(RECONNECT_BASE_MS * 2 ** reconnectAttempts, RECONNECT_MAX_MS);
-            reconnectAttempts += 1;
-            await new Promise<void>((resolve) => {
-              pairedReconnectTimer = setTimeout(resolve, delay);
-              pairedReconnectTimer.unref?.();
-            });
-            pairedReconnectTimer = undefined;
+            await waitForPairedRetry();
             if (disposed || params.signal.aborted) return;
             try {
               connection = await attachPairedConnection();
@@ -2163,20 +2176,41 @@ async function createWindowRemoteConnectionHandle(params: {
           }
         };
 
-        // 首次连接：直接 await，结果（成功或失败）原样交给调用方/注册表。
-        connection = await attachPairedConnection();
+        // 首次连接同样退避重试，promise 在接通前保持 pending。
+        // Bug 原因：以前首连只试一次，失败就抛给调用方。对端在启动时恰好不在线（关机/正在更新）
+        // 的话，注册表把条目标成 failed，而 resolveEntry 只排除 disconnected，之后每次 connectHost
+        // 都复用这个死条目，再也不发起网络连接（4.0.7 真机：对端上线十多分钟后控制端仍显示离线）。
+        // 修复依据：首连与断线重连共用同一套退避；调用方（启动批量重连、切换器、打开任务）都没有
+        // 超时，条目停在 connecting 与 UI 的「正在连接」语义一致。被释放时抛出，不继续重试。
+        while (true) {
+          try {
+            connection = await attachPairedConnection();
+            break;
+          } catch (error) {
+            if (disposed || params.signal.aborted) throw error;
+            logger.warn("paired device connect failed, retrying", {
+              target: pairedDevice.deviceId,
+              attempt: reconnectAttempts,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            await waitForPairedRetry();
+            if (disposed || params.signal.aborted)
+              throw error instanceof Error ? error : new Error(String(error));
+          }
+        }
         subscribePairedProjectChanges();
-      } else connection = await connectServerRemote(admission.target, {
-        signal: params.signal,
-        fetchImpl: requireActiveHostApiNetworkTransport().fetch,
-        commitMembership: admission.commit,
-        topicResourceChannel: topicResourceRelay.channel,
-        onClose: ({ code, reason }) => {
-          sourceClosed = true;
-          detachOwnSourceSettings();
-          notifyClose({ exitCode: code, signal: null, ...(reason ? { error: reason } : {}) });
-        },
-      });
+      } else
+        connection = await connectServerRemote(admission.target, {
+          signal: params.signal,
+          fetchImpl: requireActiveHostApiNetworkTransport().fetch,
+          commitMembership: admission.commit,
+          topicResourceChannel: topicResourceRelay.channel,
+          onClose: ({ code, reason }) => {
+            sourceClosed = true;
+            detachOwnSourceSettings();
+            notifyClose({ exitCode: code, signal: null, ...(reason ? { error: reason } : {}) });
+          },
+        });
     } catch (error) {
       topicResourceRelay.dispose();
       throw error;
@@ -2424,6 +2458,7 @@ async function createWindowRemoteConnectionHandle(params: {
       managerReconnectSubscription?.dispose();
       projectSubscription?.dispose();
       if (pairedReconnectTimer) clearTimeout(pairedReconnectTimer);
+      pairedRetryCancel?.();
       resourceTelemetry?.dispose();
       await disposeHostRemoteConnection(connection);
     },
