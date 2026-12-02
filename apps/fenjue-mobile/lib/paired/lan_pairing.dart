@@ -89,14 +89,7 @@ Future<Map<String, dynamic>?> requestLanPairing({
           'signature': signature,
           'pairingToken': code.token,
         },
-        'code': {
-          'v': 1,
-          'deviceId': code.deviceId,
-          'hosts': code.hosts,
-          'port': code.port,
-          'token': code.token,
-          'expiresAt': code.expiresAt,
-        },
+        'code': code.toLanPairingCode(),
       }),
     );
     return await result.future.timeout(const Duration(seconds: 65));

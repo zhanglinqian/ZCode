@@ -13,7 +13,7 @@ Flutter Android客户端，与桌面源码同仓库维护。设计见根目录do
 
 ## 当前状态
 
-当前首版调试APK：`build/app/outputs/flutter-apk/app-debug.apk`，版本0.1.0+3，minSdk24/targetSdk36，SHA-256 `422e9e08f7f1adf6c3197db5d5c82917b1a311d9007978247101ae84d27fe980`。该包不含测试预填配对码，使用Debug签名，不用于公开发行。
+首版调试APK（历史基线）：`build/app/outputs/flutter-apk/app-debug.apk`，版本0.1.0+3，minSdk24/targetSdk36，SHA-256 `422e9e08f7f1adf6c3197db5d5c82917b1a311d9007978247101ae84d27fe980`。该包不含测试预填配对码，使用Debug签名，不用于公开发行。
 
 已有设备身份、加密传输、配对、设备目录、WebView会话页和桌面手机v2接入。Android API36模拟器与隔离Mac桌面的真实配对、打开任务首页、生命周期恢复后重新建立连接并回到任务首页已通过E2E。生命周期通过测试框架按系统状态序列驱动，尚不等于真实切网验收。
 
@@ -31,7 +31,7 @@ Windows目标已通过独立源码快照的WSS配对、恢复后新建、发送�
 
 桌面同码二维码与API36相机扫码（码哈希一致、无自动配对）、拒绝相机权限后粘贴提示均已通过。
 
-OnePlus 5（Android 15）本轮实机手动配对码、隔离新版桌面批准和远程任务页启动通过；任务页为空，因此未验证已有任务恢复。正式桌面当前运行的进程未加载v2代码，真机重新配对请求在批准前断开；此前隔离配对目标地址仍需用正式桌面新码覆盖。长时后台、真实 Wi-Fi/蜂窝切换、离线撤销和相机扫码实机验收尚未完成；当前 APK 仍是调试候选，不作为正式发行包。
+OnePlus 5（Android 15）相机实扫桌面长期`ZP3`配对码、相册识别、取消后恢复相机、无码图片提示均已通过；识别只回填配对码，不自动提交。旧代码仅支持短期`ZP2`，已在0.1.3+6加入`ZP3`兼容并保留`ZP2`。手动配对、隔离新版桌面批准和远程任务页启动通过；任务页为空，因此未验证已有任务恢复。正式桌面当前运行的进程未加载v2代码，真机重新配对请求在批准前断开；此前隔离配对目标地址仍需用正式桌面新码覆盖。长时后台、真实 Wi-Fi/蜂窝切换和离线撤销尚未完成。
 
 普通Web入口继续使用Relay V2；移动资产仅在VITE_FENJUE_NATIVE=1构建时启用原生桥。
 私钥存系统安全存储，不进入JavaScript。任务与会话由目标桌面Host/runtime负责，中继仅转发密文。
@@ -48,7 +48,7 @@ Windows目标可使用SSH本地转发的CDP地址运行同一验收脚本，例�
 
 `FENJUE_E2E_STORAGE_ONLY=1`验证退出会话页、等旧WebView销毁后重新打开，检查设备独立origin、localStorage及实际未发送草稿恢复。build2改用进程资产服务和设备专属localhost host；原随机端口调试包的历史草稿不承诺迁移。
 
-扫码验收：`verify_pairing_qr.mjs`从47319隔离桌面实际UI生成二维码；设置`FENJUE_E2E_QR_FIXTURE_DIR`时只将短时PNG与码哈希写入私有目录。模拟器imagefile相机载入图片后运行`verify_android_scan.mjs`，驱动清空输入、点击扫码，再对比扫描结果哈希；不自动配对。测试结束删除短时夹具。真实手机摄像头仍待验收。
+扫码验收：`verify_pairing_qr.mjs`从47319隔离桌面实际UI生成二维码；设置`FENJUE_E2E_QR_FIXTURE_DIR`时只将短时PNG与码哈希写入私有目录。默认重载前检查未提交输入；如需保留当前隔离桌面页面输入，可加`FENJUE_E2E_QR_NO_RELOAD=1`原位生成。相机验收使用模拟器imagefile相机与`verify_android_scan.mjs`；相册验收运行`verify_android_gallery_scan.mjs`，脚本把PNG放入手机相册并打开系统选择器，选择图片后对比回填码哈希；两者都不自动配对。测试结束删除短时夹具。
 
 回收探针可设`FENJUE_E2E_UI_APPROVAL=1`走桌面真实允许按钮（仅匹配本轮令牌请求）；默认通过同一平台裁决接口批准。
 

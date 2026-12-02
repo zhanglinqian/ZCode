@@ -52,22 +52,26 @@ try {
     ))
   )
     throw Error("Isolated desktop required");
-  if (
-    !(await evaluate(
-      `([...document.querySelectorAll('textarea:not([readonly]):not([disabled]),input:not([readonly]):not([disabled]):not([type=checkbox]):not([type=radio]):not([type=hidden]),[contenteditable=true]')].every(e=>!(e.value??e.innerText??'').trim()))`,
-    ))
-  )
-    throw Error("Unsaved UI input; refusing reload");
-  await evaluate("window.__pairingQrReloadMarker=true");
-  await command("Page.reload");
-  // reload返回时旧DOM可能尚在；等待新上下文，不能点击已销毁的旧页。
-  await waitFor(`(()=>{
-    if(window.__pairingQrReloadMarker)return false;
-    const buttons=[...document.querySelectorAll('button')];
-    buttons.find(b=>b.innerText.trim()==='使用 API key')?.click();
-    buttons.find(b=>b.innerText.trim()==='暂时跳过')?.click();
-    return !!document.querySelector('[data-testid=task-settings-button]');
-  })()`);
+  if (process.env.FENJUE_E2E_QR_NO_RELOAD === "1") {
+    await waitFor('!!document.querySelector("[data-testid=task-settings-button]")');
+  } else {
+    if (
+      !(await evaluate(
+        `([...document.querySelectorAll('textarea:not([readonly]):not([disabled]),input:not([readonly]):not([disabled]):not([type=checkbox]):not([type=radio]):not([type=hidden]),[contenteditable=true]')].every(e=>!(e.value??e.innerText??'').trim()))`,
+      ))
+    )
+      throw Error("Unsaved UI input; refusing reload");
+    await evaluate("window.__pairingQrReloadMarker=true");
+    await command("Page.reload");
+    // reload返回时旧DOM可能尚在；等待新上下文，不能点击已销毁的旧页。
+    await waitFor(`(()=>{
+      if(window.__pairingQrReloadMarker)return false;
+      const buttons=[...document.querySelectorAll('button')];
+      buttons.find(b=>b.innerText.trim()==='使用 API key')?.click();
+      buttons.find(b=>b.innerText.trim()==='暂时跳过')?.click();
+      return !!document.querySelector('[data-testid=task-settings-button]');
+    })()`);
+  }
   await evaluate('document.querySelector("[data-testid=task-settings-button]").click()');
   await waitFor(
     `(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.innerText.trim()==='远程设备'||b.innerText.trim()==='Remote devices');if(!b)return false;b.click();return true;})()`,
@@ -75,14 +79,14 @@ try {
   await waitFor('!!document.querySelector("[data-testid=paired-code-generate]")');
   await evaluate('document.querySelector("[data-testid=paired-code-generate]").click()');
   await waitFor(
-    'document.querySelector("[data-testid=paired-code-value]")?.value.startsWith("ZP2-")',
+    '/^ZP[23]-/.test(document.querySelector("[data-testid=paired-code-value]")?.value ?? "")',
   );
   const result = await waitFor(
     `(()=>{const code=document.querySelector('[data-testid=paired-code-value]')?.value;const image=document.querySelector('[data-testid=paired-code-qr]');return code&&image?.src.startsWith('data:image/png;base64,')?{code,src:image.src}:null;})()`,
     10,
   );
   const info = JSON.parse(Buffer.from(result.code.slice(4), "base64url").toString());
-  if (info.expiresAt <= Date.now()) throw Error("QR code expired");
+  if (info.v === 2 && info.expiresAt <= Date.now()) throw Error("QR code expired");
   const output = process.env.FENJUE_E2E_QR_FIXTURE_DIR;
   if (output) {
     await mkdir(output, { recursive: true, mode: 0o700 });

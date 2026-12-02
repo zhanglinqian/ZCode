@@ -22,7 +22,8 @@ Future<Map<String, dynamic>> requestRelayPairing({
 }) async {
   final shortCode = code.relayCode;
   if (shortCode == null) throw StateError('该配对码没有中继路由，请在同一局域网连接');
-  if (DateTime.now().millisecondsSinceEpoch >= code.expiresAt) {
+  final expiresAt = code.expiresAt;
+  if (expiresAt != null && DateTime.now().millisecondsSinceEpoch >= expiresAt) {
     throw StateError('配对码已过期');
   }
   if (identity.deviceId == code.deviceId) throw StateError('不能配对本机');

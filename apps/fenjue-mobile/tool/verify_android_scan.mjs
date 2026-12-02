@@ -6,7 +6,10 @@ import { createHash } from "node:crypto";
 const directory = process.env.FENJUE_E2E_QR_FIXTURE_DIR;
 if (!directory) throw Error("Private QR fixture directory required");
 const expected = JSON.parse(await readFile(`${directory}/expected.json`, "utf8"));
-if (!/^[a-f0-9]{64}$/.test(expected.sha256) || expected.expiresAt <= Date.now())
+if (
+  !/^[a-f0-9]{64}$/.test(expected.sha256) ||
+  (expected.expiresAt !== undefined && expected.expiresAt <= Date.now())
+)
   throw Error("Fresh desktop QR fixture required");
 const run = promisify(execFile);
 const device = process.env.FENJUE_ANDROID_DEVICE ?? "emulator-5556";

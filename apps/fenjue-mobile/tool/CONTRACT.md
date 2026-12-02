@@ -18,11 +18,13 @@
 
 - verify_android_restart.mjs默认驱动emulator-5556，也可通过FENJUE_ANDROID_DEVICE指定ADB设备序列号；使用普通APK及47319隔离桌面，要求设备页为空目录且默认手机名称，绝不清空App数据。每次先删除旧XML再导出新层级，暂时无根节点时在原截止时间内重试；解析XML属性时解码标准实体，完整码核验后才提交。强制停止、冷启动、重新握手和最终在线撤销均须真实完成，失败不作通过证据。
 
-- verify_pairing_qr.mjs仅驱动47319隔离桌面的配对设置，先确认无未提交输入再重载隔离Renderer，检查已有生成入口的真实二维码。可选输出到外置私有夹具目录，仅包含PNG及期望摘要/过期时间；不输出配对码。二维码识别须由Android扫描器实际验证，DOM中有img不等于识别通过。
+- verify_pairing_qr.mjs仅驱动47319隔离桌面的配对设置，默认先确认无未提交输入再重载隔离Renderer；`FENJUE_E2E_QR_NO_RELOAD=1`只检查当前隔离Renderer并原位生成短时码，避免重载当前有未提交输入的设置页。可选输出到外置私有夹具目录，仅包含PNG及期望摘要/过期时间；不输出配对码。二维码识别须由Android扫描器实际验证，DOM中有img不等于识别通过。
 
 普通APK探针可通过`FENJUE_E2E_UI_APPROVAL=1`改走真实桌面批准按钮：只匹配本轮设备名与新令牌对应的pairRequestId，不批准其他请求。MutationObserver在匹配后或finally清理，不改变生产配对状态所有者。
 
 `verify_android_scan.mjs`默认驱动emulator-5556，也可通过FENJUE_ANDROID_DEVICE指定ADB设备序列号；使用已有普通APK操作：需要已授权相机、三输入框空目录页及`FENJUE_E2E_QR_FIXTURE_DIR`中的新鲜expected.json。先清空码再点击扫码，读取新UI层级校验原码哈希，不注入结果、不批准配对、不安装卸载或修改系统权限；finally删除模拟器临时XML。相机图像由测试环境预先提供。
+
+`verify_android_gallery_scan.mjs`使用同一短时桌面PNG夹具，不安装/卸载应用、不清空数据或批准配对；将图片暂存到设备Pictures并打开扫码页的系统相册选择器，等待用户选择实际图片后核对配对表单回填的SHA-256。取消或超时不会报告通过，finally清理设备临时图片和XML。
 
 `verify_desktop_session.mts --check-v1-admission`用签名绑定`clientRole=controller`的临时手机身份，先尝试旧v1握手：必须在服务端发hello前拒绝；随后同一身份的v2 bootstrap/bridge应正常通过。探针不发送桌面RPC，finally撤销临时配对；拒绝不能以连接超时冒充。
 
