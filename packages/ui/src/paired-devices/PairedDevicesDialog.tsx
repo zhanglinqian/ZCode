@@ -328,7 +328,7 @@ export function PairedDevicesSettings() {
   return (
     <div
       data-testid="paired-devices-settings"
-      className="space-y-5 rounded-xl border border-card-border bg-card p-4"
+      className="space-y-4 rounded-xl border border-card-border bg-card p-4"
     >
       <section className="space-y-1">
         <h3 className="text-ui-sm font-medium">
@@ -352,7 +352,7 @@ export function PairedDevicesSettings() {
         )}
       </section>
 
-      <section className="space-y-2">
+      <section className="space-y-2.5">
         <h3 className="text-ui-sm font-medium">
           {intl.formatMessage({ id: "pairedDevices.code.title" })}
         </h3>
@@ -360,66 +360,86 @@ export function PairedDevicesSettings() {
           {intl.formatMessage({ id: "pairedDevices.code.hint" })}
         </p>
         {ownCode ? (
-          <div className="space-y-2">
+          <div className="grid min-w-0 gap-3 rounded-lg border border-border bg-background p-3 md:grid-cols-[12rem_minmax(0,1fr)] md:items-start">
             {pairingQr?.code === ownCode.code ? (
               <img
                 data-testid="paired-code-qr"
                 src={pairingQr.src}
                 alt={intl.formatMessage({ id: "pairedDevices.code.qr" })}
-                className="size-64 max-w-full rounded-md"
-                width={256}
-                height={256}
+                className="size-48 max-w-full rounded-md bg-white p-2"
+                width={192}
+                height={192}
               />
-            ) : null}
-            <textarea
-              data-testid="paired-code-value"
-              readOnly
-              value={ownCode.code}
-              aria-label={intl.formatMessage({
-                id: "pairedDevices.code.title",
-              })}
-              className="w-full resize-none break-all rounded-md border border-border bg-background p-2 font-mono text-ui-xs"
-              rows={2}
-              onFocus={(event) => event.currentTarget.select()}
-            />
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="paired-code-copy"
-              onClick={() => void handleCopyCode()}
-            >
-              <Copy className="size-4" />
-              {intl.formatMessage({ id: "pairedDevices.code.copy" })}
-            </Button>
-            <p className="text-ui-xs text-muted-foreground">
-              {intl.formatMessage({
-                id: "pairedDevices.code.valid",
-              })}
-            </p>
+            ) : (
+              <div
+                className="size-48 max-w-full rounded-md bg-muted"
+                role="status"
+                aria-label={intl.formatMessage({ id: "pairedDevices.code.loading" })}
+              />
+            )}
+            <div className="min-w-0 space-y-2">
+              <textarea
+                data-testid="paired-code-value"
+                readOnly
+                value={ownCode.code}
+                aria-label={intl.formatMessage({
+                  id: "pairedDevices.code.title",
+                })}
+                className="w-full resize-none break-all rounded-md border border-border bg-input p-2 font-mono text-ui-xs"
+                rows={3}
+                onFocus={(event) => event.currentTarget.select()}
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="paired-code-copy"
+                  onClick={() => void handleCopyCode()}
+                >
+                  <Copy className="size-4" />
+                  {intl.formatMessage({ id: "pairedDevices.code.copy" })}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={generating}
+                  data-testid="paired-code-generate"
+                  onClick={() => void handleGenerateCode(true)}
+                >
+                  {intl.formatMessage({ id: "pairedDevices.code.regenerate" })}
+                </Button>
+              </div>
+              <p className="text-ui-xs text-muted-foreground">
+                {intl.formatMessage({ id: "pairedDevices.code.valid" })}
+              </p>
+            </div>
           </div>
         ) : generating ? (
           <p className="text-ui-xs text-muted-foreground" role="status">
             {intl.formatMessage({ id: "pairedDevices.code.loading" })}
           </p>
         ) : null}
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={generating}
-          data-testid="paired-code-generate"
-          onClick={() => void handleGenerateCode(true)}
-        >
-          {intl.formatMessage({ id: "pairedDevices.code.regenerate" })}
-        </Button>
+        {!ownCode ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={generating}
+            data-testid="paired-code-generate"
+            onClick={() => void handleGenerateCode(true)}
+          >
+            {intl.formatMessage({ id: "pairedDevices.code.regenerate" })}
+          </Button>
+        ) : null}
       </section>
 
       <section className="space-y-2">
         <h3 className="text-ui-sm font-medium">
           {intl.formatMessage({ id: "pairedDevices.add.title" })}
         </h3>
-        <div className="flex items-start gap-2">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
           <textarea
             data-testid="paired-code-input"
             value={codeInput}
@@ -428,10 +448,16 @@ export function PairedDevicesSettings() {
               id: "pairedDevices.add.codePlaceholder",
             })}
             aria-label={intl.formatMessage({ id: "pairedDevices.add.title" })}
-            rows={3}
+            rows={2}
             className="flex-1 resize-none break-all rounded-md border border-border bg-background p-2 font-mono text-ui-xs"
           />
-          <Button type="button" size="sm" onClick={handleAdd} disabled={adding}>
+          <Button
+            type="button"
+            size="sm"
+            className="shrink-0"
+            onClick={handleAdd}
+            disabled={adding}
+          >
             <UserPlus className="size-4" />
             {adding
               ? intl.formatMessage({ id: "pairedDevices.add.waiting" })
@@ -444,28 +470,30 @@ export function PairedDevicesSettings() {
           {intl.formatMessage({ id: "pairedDevices.list" })}
         </h3>
         {devices.length === 0 ? (
-          <p className="text-ui-xs text-muted-foreground">
+          <p className="rounded-lg border border-dashed border-border px-3 py-4 text-ui-xs text-muted-foreground">
             {intl.formatMessage({ id: "pairedDevices.empty" })}
           </p>
         ) : (
-          <ul className="space-y-2">
+          <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-background">
             {devices.map((device) => (
               <li
                 key={device.deviceId}
-                className="rounded-xl border border-card-border bg-background px-4 py-3"
+                className="px-3 py-2.5"
               >
-                <div className="flex items-center gap-2">
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-ui-sm font-medium">
-                      {device.displayName}
-                    </p>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                  <div className="min-w-0 flex-1 basis-48">
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                      <p className="truncate text-ui-sm font-medium">
+                        {device.displayName}
+                      </p>
                     {device.clientRole === "controller" && (
-                      <p className="text-ui-xs text-muted-foreground">
+                      <span className="rounded-md bg-tag px-1.5 py-0.5 text-ui-xs text-muted-foreground">
                         {intl.formatMessage({
                           id: "pairedDevices.role.controller",
                         })}
-                      </p>
+                      </span>
                     )}
+                    </div>
                     <p className="truncate text-ui-xs text-muted-foreground">
                       {device.lanEndpoint
                         ? `${device.lanEndpoint.host}:${device.lanEndpoint.port}`
@@ -498,7 +526,7 @@ export function PairedDevicesSettings() {
                   </Button>
                 </div>
                 {renaming?.deviceId === device.deviceId ? (
-                  <div className="mt-2 flex items-center gap-2">
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
                     <Input
                       value={renaming.value}
                       onChange={(event) =>
