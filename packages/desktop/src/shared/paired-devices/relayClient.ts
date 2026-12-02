@@ -24,8 +24,14 @@ export interface ByteStream {
   /** 流被带原因终止（中继拒绝开流等）；error 监听者收到后流随后关闭。 */
   on(event: "error", listener: (error: Error) => void): unknown;
   on(event: "close", listener: () => void): unknown;
-  once(event: "close" | "error" | "data", listener: (chunk?: Buffer) => void): unknown;
-  off(event: "close" | "error" | "data", listener: (chunk?: Buffer) => void): unknown;
+  once(
+    event: "close" | "error" | "data",
+    listener: (chunk?: Buffer) => void,
+  ): unknown;
+  off(
+    event: "close" | "error" | "data",
+    listener: (chunk?: Buffer) => void,
+  ): unknown;
   setNoDelay(): void;
   end(): void;
   destroy(error?: Error): void;
@@ -73,12 +79,18 @@ export class RelayStream extends EventEmitter {
     return this;
   }
 
-  once(event: "close" | "error" | "data", listener: (chunk?: Buffer) => void): this {
+  once(
+    event: "close" | "error" | "data",
+    listener: (chunk?: Buffer) => void,
+  ): this {
     super.once(event, listener as never);
     return this;
   }
 
-  off(event: "close" | "error" | "data", listener: (chunk?: Buffer) => void): this {
+  off(
+    event: "close" | "error" | "data",
+    listener: (chunk?: Buffer) => void,
+  ): this {
     super.off(event, listener as never);
     return this;
   }
@@ -131,7 +143,10 @@ export interface RelayClientOptions {
     resolve: (accept: boolean, device?: PairedDeviceRecord) => Promise<void>;
   }) => void;
   /** 目标端：对端经中继打开了一条字节流。 */
-  onIncomingStream?: (stream: RelayStream, sourceDeviceId: PairedDeviceId) => void;
+  onIncomingStream?: (
+    stream: RelayStream,
+    sourceDeviceId: PairedDeviceId,
+  ) => void;
   onPresence?: (deviceId: PairedDeviceId, online: boolean) => void;
   /** 对端经中继撤销了与本机的配对。 */
   onRevoked?: (byDeviceId: PairedDeviceId) => void;
@@ -149,8 +164,8 @@ export interface RelayClient {
   /** 等待中继鉴权完成；超时或未配置中继时抛错。 */
   whenOnline(): Promise<void>;
   readonly online: boolean;
-  /** 目标端：生成一枚短配对码（5 分钟有效、一次性）。 */
-  createPairingCode(): Promise<{ code: string; expiresAt: number }>;
+  /** 目标端：创建可选持久化的邀请码；持久码仅在显式刷新时轮换。 */
+  createPairingCode(options?: { persistent?: boolean }): Promise<{ code: string; expiresAt: number }>;
   /** 发起方：用对端的短配对码发起配对，等到对端批准后返回对端设备记录。 */
   requestPair(code: string, pairingToken?: string): Promise<PairedDeviceRecord>;
   /** 打开一条到已配对设备的字节流。 */
@@ -219,6 +234,21 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
       });
       return;
     }
+    const existing = await createPairedDeviceStore().resolveRecord(
+      request.requester.deviceId,
+    );
+    if (existing && existing.clientRole !== request.requester.clientRole) {
+      // 角色绑定公钥身份；重复申请不能静默扩大或改写既有授权。
+      options.logger.warn(
+        `[paired-devices][relay] rejected role change device=${request.requester.deviceId}`,
+      );
+      send({
+        type: "pair-resolve",
+        pairRequestId: message.pairRequestId,
+        accept: false,
+      });
+      return;
+    }
     options.onPairingRequest({
       request,
       resolve: async (accept, device) => {
@@ -246,7 +276,9 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
         attempts = 0;
         for (const entry of onlineWaiters) entry.resolve(undefined);
         onlineWaiters.clear();
-        options.logger.info(`[paired-devices][relay] online device=${message.deviceId}`);
+        options.logger.info(
+          `[paired-devices][relay] online device=${message.deviceId}`,
+        );
         options.onOnline?.();
         return;
       }
@@ -259,14 +291,22 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
         return;
       case "pair-result":
         if (message.outcome === "delivered") return;
-        settle(`pair:${message.pairRequestId ?? message.requestId}`, (entry) => {
-          if (message.outcome === "accepted" && message.peer) entry.resolve(message.peer);
-          else entry.reject(new Error(`paired-device.pair.${message.outcome}`));
-        });
+        settle(
+          `pair:${message.pairRequestId ?? message.requestId}`,
+          (entry) => {
+            if (message.outcome === "accepted" && message.peer)
+              entry.resolve(message.peer);
+            else
+              entry.reject(new Error(`paired-device.pair.${message.outcome}`));
+          },
+        );
         return;
       case "pair-incoming":
         void handlePairIncoming(message).catch((error: unknown) => {
-          options.logger.warn("[paired-devices][relay] pair-incoming failed", error);
+          options.logger.warn(
+            "[paired-devices][relay] pair-incoming failed",
+            error,
+          );
         });
         return;
       case "presence":
@@ -282,7 +322,8 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
           streams.delete(message.streamId),
         );
         streams.set(message.streamId, stream);
-        if (options.onIncomingStream) options.onIncomingStream(stream, message.sourceDeviceId);
+        if (options.onIncomingStream)
+          options.onIncomingStream(stream, message.sourceDeviceId);
         else stream.destroy();
         return;
       }
@@ -309,7 +350,9 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
         }
         if (requestId) {
           settle(`code:${requestId}`, (entry) =>
-            entry.reject(new Error(`paired-device.relay.${message.error.code}`)),
+            entry.reject(
+              new Error(`paired-device.relay.${message.error.code}`),
+            ),
           );
         }
         options.logger.warn(
@@ -365,7 +408,9 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
       }, 20_000);
     });
     current.on("message", (data) => {
-      const parsed = relayServerMessageSchema.safeParse(JSON.parse(String(data)));
+      const parsed = relayServerMessageSchema.safeParse(
+        JSON.parse(String(data)),
+      );
       if (!parsed.success) {
         // 只记录类型与出错字段的路径，不记录消息内容。
         options.logger.warn(
@@ -377,7 +422,10 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
       try {
         handleMessage(parsed.data);
       } catch (error) {
-        options.logger.warn("[paired-devices][relay] message handling failed", error);
+        options.logger.warn(
+          "[paired-devices][relay] message handling failed",
+          error,
+        );
       }
     });
     const onDown = () => {
@@ -387,7 +435,8 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
       failAll(new Error("paired-device.relay.disconnected"));
       if (stopped) return;
       const delay =
-        Math.min(RECONNECT_BASE_MS * 2 ** attempts, RECONNECT_MAX_MS) * (0.8 + Math.random() * 0.4);
+        Math.min(RECONNECT_BASE_MS * 2 ** attempts, RECONNECT_MAX_MS) *
+        (0.8 + Math.random() * 0.4);
       attempts++;
       reconnectTimer = setTimeout(() => void connect().catch(onDown), delay);
       reconnectTimer.unref?.();
@@ -439,13 +488,13 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
     get online() {
       return socket?.readyState === WebSocket.OPEN;
     },
-    async createPairingCode() {
+    async createPairingCode(options = {}) {
       await this.whenOnline();
       const requestId = randomUUID();
       return (await new Promise<unknown>((resolve, reject) => {
         pending.set(`code:${requestId}`, { resolve, reject });
         try {
-          send({ type: "pair-code-create", requestId });
+          send({ type: "pair-code-create", requestId, persistent: options.persistent === true });
         } catch (error) {
           pending.delete(`code:${requestId}`);
           reject(error);
@@ -467,7 +516,10 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
         pairRequestId: randomUUID(),
         requester,
         requestedAt: Date.now(),
-        signature: signDeviceMessage(identity.privateKey, pairingRequestSigningPayload(requester)),
+        signature: signDeviceMessage(
+          identity.privateKey,
+          pairingRequestSigningPayload(requester),
+        ),
       };
       const peer = (await new Promise<unknown>((resolve, reject) => {
         pending.set(`pair:${request.pairRequestId}`, { resolve, reject });
@@ -502,7 +554,9 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
       }
     },
     openStream(targetDeviceId) {
-      const stream = new RelayStream(randomUUID(), send, () => streams.delete(stream?.streamId));
+      const stream = new RelayStream(randomUUID(), send, () =>
+        streams.delete(stream?.streamId),
+      );
       streams.set(stream.streamId, stream);
       try {
         send({
@@ -511,7 +565,9 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
           targetDeviceId,
         });
       } catch (error) {
-        stream.destroy(error instanceof Error ? error : new Error(String(error)));
+        stream.destroy(
+          error instanceof Error ? error : new Error(String(error)),
+        );
         throw error;
       }
       return stream;

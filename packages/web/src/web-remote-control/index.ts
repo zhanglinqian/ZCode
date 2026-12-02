@@ -15,3 +15,7 @@ export * from "#src/web-remote-control/app/webRemoteControlTaskView.js";
 export * from "#src/web-remote-control/app/webRemoteControlVersion.js";
 export * from "#src/web-remote-control/app/webRemoteControlWorkspaceBridgeSession.js";
 export * from "#src/web-remote-control/domain/webRemoteControlDeviceGroups.js";
+export {
+  NativeTerminalTransport,
+  type NativeTransportPort,
+} from "#src/web-remote-control/adapters/nativeTransport.js";

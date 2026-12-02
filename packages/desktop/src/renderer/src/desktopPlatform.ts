@@ -244,7 +244,8 @@ export function createDesktopPlatform(options: {
     // 已配对设备：Renderer 只认这里映射过的 bridge，preload 暴露但不映射时入口不会渲染。
     listPairedDevices: () => window.zcode.listPairedDevices?.() ?? Promise.resolve([]),
     getPairedDeviceSelf: () => window.zcode.getPairedDeviceSelf?.(),
-    createPairedDevicePairingCode: () => window.zcode.createPairedDevicePairingCode?.(),
+    createPairedDevicePairingCode: (options) =>
+      window.zcode.createPairedDevicePairingCode?.(options),
     listDiscoveredPairedDevices: () =>
       window.zcode.listDiscoveredPairedDevices?.() ?? Promise.resolve([]),
     onDiscoveredPairedDevicesChanged: (handler) =>

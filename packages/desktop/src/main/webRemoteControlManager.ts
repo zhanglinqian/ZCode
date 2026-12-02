@@ -1,3 +1,4 @@
+import { parseWebRemoteControlAppPayload } from "@zcode/shared";
 import type { RendererTelemetryEventPayload } from "@zcode/shared";
 /* eslint-disable max-lines -- Web 远程控制 manager 承担外部 relay app payload 路由与 workspace bridge 编排。 */
 import type { MessagePortMain, UtilityProcess as ElectronUtilityProcess } from "electron";
@@ -172,6 +173,8 @@ interface WindowControlRuntime {
 }
 
 interface WebRemoteControlManagerDependencies {
+  /** 配对实例拥有独立会话与attachment目录，不订阅官方账号生命周期。 */
+  admissionMode?: "relay-v2" | "paired-device";
   /** 当前界面语言（Main 的 currentApplicationLocale），用于 ZCode endpoint 请求的 X-Client-Language。 */
   getClientLanguage?: () => string | undefined;
   getEndpointUrls?: () => Promise<ZCodeEndpointUrls> | ZCodeEndpointUrls;
@@ -1809,6 +1812,51 @@ export function createWebRemoteControlManager(dependencies: WebRemoteControlMana
   }
 
   return {
+    async attachAuthenticatedPairedSession(params: {
+      windowId: number;
+      deviceId: string;
+      context: WebRemoteControlContext;
+      transport: WebRemoteControlDeviceTransportLike;
+    }) {
+      if (dependencies.admissionMode !== "paired-device") {
+        throw new Error("paired mobile admission requires isolated manager");
+      }
+      await stopWindowRuntime(params.windowId, "paired-session-replaced");
+      const runtime: WindowControlRuntime = {
+        windowId: params.windowId,
+        workspacePath: params.context.workspacePath,
+        workspaceIdentity: params.context.workspaceIdentity,
+        remoteSessionId: params.context.remoteSessionId,
+        initialTaskId: params.context.initialTaskId,
+        theme: params.context.theme,
+        status: "active",
+        deviceSid: params.deviceId,
+        deviceMid: params.deviceId,
+        connectUrl: "",
+        qrUrl: "",
+        transport: params.transport,
+        mobileConnected: true,
+        hasEverPaired: true,
+        hasObservedSendReadyForPairing: true,
+        transportState: "paired",
+        pendingOutboundPayloads: [],
+      };
+      runtimes.set(params.windowId, runtime);
+      syncRuntimeRemoteSession(runtime);
+      return {
+        acceptPayload(value: unknown): void {
+          if (runtimes.get(params.windowId) !== runtime) return;
+          const payload = parseWebRemoteControlAppPayload(value);
+          if (!payload) throw new Error("paired mobile app payload invalid");
+          routePayload(runtime, payload);
+        },
+        async dispose(): Promise<void> {
+          if (runtimes.get(params.windowId) === runtime) {
+            await stopWindowRuntime(params.windowId, "paired-session-closed");
+          }
+        },
+      };
+    },
     startNotifications: () => notificationConnection.start(),
     refreshNotifications: () => notificationConnection.refresh(),
     observeNotificationRun: (run: unknown) => notificationConnection.observeRun(run),
@@ -1830,6 +1878,8 @@ export function createWebRemoteControlManager(dependencies: WebRemoteControlMana
       windowId: number,
       context: WebRemoteControlContext,
     ): Promise<WebRemoteControlStartResult> {
+      if (dependencies.admissionMode === "paired-device")
+        throw new Error("paired manager has no relay-v2 admission");
       clearStartAuthorizationsForWindow(windowId);
       dependencies.featureGate.assertEnabled();
       startupRestoreClaimed = true;
@@ -2067,6 +2117,7 @@ export function createWebRemoteControlManager(dependencies: WebRemoteControlMana
       windowId: number,
       change: WebRemoteControlAuthStateChange,
     ): Promise<void> {
+      if (dependencies.admissionMode === "paired-device") return;
       const revision = ++authNotificationRevision;
       if (change.state === "signed-in") {
         const login = await dependencies.getLogin();
@@ -2127,6 +2178,7 @@ export function createWebRemoteControlManager(dependencies: WebRemoteControlMana
       windowId: number,
       candidates: Array<WebRemoteControlContext & { label?: string }>,
     ): Promise<boolean> {
+      if (dependencies.admissionMode === "paired-device") return false;
       // 修复原因：候选快照与 syncAvailableWorkspaces 共用同一份 WorkspaceTarget 表，label 是必填展示字段；
       // 生产调用方传入完整目标，只有仅携带 context 的调用需要回退到路径，不能写入缺 label 的列表项。
       availableWorkspacesByWindowId.set(

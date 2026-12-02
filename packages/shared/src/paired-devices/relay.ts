@@ -6,6 +6,7 @@
 import { z } from "zod";
 import {
   pairedDeviceIdSchema,
+  pairedDevicePlatformSchema,
   pairedDeviceRecordSchema,
   pairingRequestSchema,
 } from "./contract.js";
@@ -54,7 +55,7 @@ export const relayAuthMessageSchema = z
     device: z
       .object({
         displayName: z.string().trim().min(1).max(80),
-        platform: z.enum(["darwin", "win32", "linux"]),
+        platform: pairedDevicePlatformSchema,
         appVersion: z.string().max(40),
         publicKey: z.string().min(1).max(1024),
       })
@@ -83,8 +84,8 @@ const streamDataSchema = z
 export const relayClientMessageSchema = z.discriminatedUnion("type", [
   relayAuthMessageSchema,
   z.object({ type: z.literal("ping"), clientTs: z.number().int().positive() }).strict(),
-  /** 创建一个新的短配对码；同一设备同时只允许一个未过期码。 */
-  z.object({ type: z.literal("pair-code-create"), requestId: z.string().min(8).max(80) }).strict(),
+  /** 创建目标邀请码；persistent 码经哈希持久化，refresh 会替换该设备旧码。 */
+  z.object({ type: z.literal("pair-code-create"), requestId: z.string().min(8).max(80), persistent: z.boolean().optional() }).strict(),
   /** 输入了对端短配对码的设备发起；中继校验码后转交给目标设备。 */
   z
     .object({

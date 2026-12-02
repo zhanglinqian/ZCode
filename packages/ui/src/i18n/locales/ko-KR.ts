@@ -8643,6 +8643,7 @@ const koKR: Record<string, string> = {
   "remoteSync.providers.error.sessionUnavailable": "원격 연결을 더 이상 사용할 수 없습니다",
   "remoteSync.providers.error.hostExecutionFailed": "이 기기에서 동기화를 실행할 수 없습니다",
   "remoteSync.providers.error.unknown": "알 수 없는 오류",
+  "pairedDevices.code.qr": "휴대전화로 이 페어링 코드를 스캔하세요",
 };
 
 export default koKR;

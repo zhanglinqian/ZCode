@@ -1,0 +1,33 @@
+# fenjue-mobile-tools
+
+意图：构建手机内嵌Web资源，并验证Dart与桌面设备加密协议互操作。
+
+- bundle_web从仓库packages/web构建专用native入口，生成Flutter assets声明；产物不提交。
+- verify_node_interop直接导入桌面加密实现，只处理随机/固定测试身份，不读生产凭据。
+- 命令退出0只说明对应构建/密码学探针通过，不代表手机远控业务验收通过。
+- TypeScript架构检查覆盖工具脚本及跨包边界；Dart由flutter analyze与运行时探针单独检查。
+- mobile_provider_fixture仅在外置盘隔离桌面目录配置合成模型上游，复用仓库回放器；退出恢复原配置，不处理生产凭据。
+
+## Windows目标验收
+
+- run_android_e2e允许通过FENJUE_E2E_CDP_URL连接SSH转发的隔离Windows实例；仍强制目标入站端口47319，拒绝生产实例。
+- mobile_provider_fixture允许FENJUE_E2E_ROOT指定独立验收根；配置只允许位于其desktop-home下，输出只位于provider下。Windows使用本机loopback模型夹具，Android状态探针通过SSH转发访问；不得共享原工作区node_modules或配置。
+- 缺省路径保持Mac外置盘目录。文件URL必须使用平台转换，避免Windows盘符路径失真。
+
+- run_android_e2e的FENJUE_E2E_STORAGE_ONLY场景验证实际WebView在返回设备页再打开后的同origin存储；只写验收标记，不修改目标模型、任务或Host配置。
+
+- verify_android_restart.mjs默认驱动emulator-5556，也可通过FENJUE_ANDROID_DEVICE指定ADB设备序列号；使用普通APK及47319隔离桌面，要求设备页为空目录且默认手机名称，绝不清空App数据。每次先删除旧XML再导出新层级，暂时无根节点时在原截止时间内重试；解析XML属性时解码标准实体，完整码核验后才提交。强制停止、冷启动、重新握手和最终在线撤销均须真实完成，失败不作通过证据。
+
+- verify_pairing_qr.mjs仅驱动47319隔离桌面的配对设置，先确认无未提交输入再重载隔离Renderer，检查已有生成入口的真实二维码。可选输出到外置私有夹具目录，仅包含PNG及期望摘要/过期时间；不输出配对码。二维码识别须由Android扫描器实际验证，DOM中有img不等于识别通过。
+
+普通APK探针可通过`FENJUE_E2E_UI_APPROVAL=1`改走真实桌面批准按钮：只匹配本轮设备名与新令牌对应的pairRequestId，不批准其他请求。MutationObserver在匹配后或finally清理，不改变生产配对状态所有者。
+
+`verify_android_scan.mjs`默认驱动emulator-5556，也可通过FENJUE_ANDROID_DEVICE指定ADB设备序列号；使用已有普通APK操作：需要已授权相机、三输入框空目录页及`FENJUE_E2E_QR_FIXTURE_DIR`中的新鲜expected.json。先清空码再点击扫码，读取新UI层级校验原码哈希，不注入结果、不批准配对、不安装卸载或修改系统权限；finally删除模拟器临时XML。相机图像由测试环境预先提供。
+
+`verify_desktop_session.mts --check-v1-admission`用签名绑定`clientRole=controller`的临时手机身份，先尝试旧v1握手：必须在服务端发hello前拒绝；随后同一身份的v2 bootstrap/bridge应正常通过。探针不发送桌面RPC，finally撤销临时配对；拒绝不能以连接超时冒充。
+
+`FENJUE_E2E_STABILITY_ONLY=1`为10分钟空闲WSS观察后接任务/审批的独立验收模式。原生closed/ready事件不得新增，结束后必须完成真实Host/CLI业务；仅跑计时不能判通过。长测沿用现有短时私有define文件及finally撤销，不把探针令牌写入仓库。
+
+`FENJUE_E2E_RECONCILE_ONLY=1`仅使用LAN47319隔离流，不能与relay-only合用。驱动支持带本轮token的drop-inbound/status/restore；只挂本轮INPUT链，不拦出站，返回实际DROP包计数。mobile_provider_fixture新增/send-status只返回专用合成fixture的请求数，不返回输入或凭据。页面内临时扣住精确sendText帧再放行一次，结束恢复stringify钩子与内核规则，失败不算未知ACK已验证。
+
+`FENJUE_E2E_FAILOVER_ONLY=1`与relay-only互斥：ZP2保留LAN入口，表单及目标配置自建WSS。network/drop在此模式持续保留47319双向阻断，Dart场景不提前restore；必须在确认LAN仍不可达时恢复首页并执行任务/审批，Root驱动finally清除规则。

@@ -1,6 +1,7 @@
 /* oxlint-disable eslint(max-lines) -- 配对设置与全局入站裁决复用平台设备目录。 */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Copy, UserPlus } from "lucide-react";
+import QRCode from "qrcode";
 import {
   PAIRED_DEVICE_RELAY_HOST,
   buildPairedDeviceServerTarget,
@@ -34,7 +35,9 @@ import {
 } from "@/store/pairedDeviceSwitcherStore.js";
 
 /** 已配对设备在远程项目目录里的主机 id：与地址无关，设备换 IP 不换身份。 */
-export function pairedDeviceHostId(device: Pick<PairedDeviceRecord, "deviceId">): string {
+export function pairedDeviceHostId(
+  device: Pick<PairedDeviceRecord, "deviceId">,
+): string {
   return remoteHostIdFromWorkspaceIdentity(
     buildRemoteWorkspaceIdentity(
       "/",
@@ -47,7 +50,9 @@ export function pairedDeviceHostId(device: Pick<PairedDeviceRecord, "deviceId">)
   )!;
 }
 
-export function pairedDeviceTarget(device: PairedDeviceRecord): RemoteTarget | null {
+export function pairedDeviceTarget(
+  device: PairedDeviceRecord,
+): RemoteTarget | null {
   // 没有局域网地址的设备（经中继配对）用 relay 主机名标记，连接时自动走中枢殿。
   return buildPairedDeviceServerTarget({
     deviceId: device.deviceId,
@@ -67,11 +72,33 @@ export function PairedDevicesSettings() {
   const [codeInput, setCodeInput] = useState("");
   const [adding, setAdding] = useState(false);
   const [generating, setGenerating] = useState(false);
-  const [now, setNow] = useState(Date.now());
   const [ownCode, setOwnCode] = useState<{
     code: string;
     expiresAt: number;
   } | null>(null);
+  const ownCodeValue = ownCode?.code ?? "";
+  const [pairingQr, setPairingQr] = useState<{
+    code: string;
+    src: string;
+  } | null>(null);
+  const pairingCodeLoadRequestedRef = useRef(false);
+  useEffect(() => {
+    if (!ownCodeValue) return;
+    let cancelled = false;
+    // 二维码只派生自当前配对码；重新生成或卸载后，旧异步结果不能覆盖新码。
+    void QRCode.toDataURL(ownCodeValue, {
+      width: 512,
+      margin: 4,
+      errorCorrectionLevel: "M",
+    })
+      .then((src) => {
+        if (!cancelled) setPairingQr({ code: ownCodeValue, src });
+      })
+      .catch(() => logger.warn("failed to render pairing QR code"));
+    return () => {
+      cancelled = true;
+    };
+  }, [ownCodeValue]);
   const [relayUrlInput, setRelayUrlInput] = useState("");
   const [discovered, setDiscovered] = useState<
     { deviceId: string; displayName: string; host: string; port: number }[]
@@ -85,10 +112,16 @@ export function PairedDevicesSettings() {
   const useOptionalPlatformRef = useRef(platform);
   useOptionalPlatformRef.current = platform;
   // 连接状态由切换器同步进 store（单一写入方），弹窗只读；目录重读后 bump 让切换器跟着刷新。
-  const connectionStatus = usePairedDeviceSwitcherStore((state) => state.connectionStatus);
-  const bumpDirectoryVersion = usePairedDeviceSwitcherStore((state) => state.bumpDirectoryVersion);
+  const connectionStatus = usePairedDeviceSwitcherStore(
+    (state) => state.connectionStatus,
+  );
+  const bumpDirectoryVersion = usePairedDeviceSwitcherStore(
+    (state) => state.bumpDirectoryVersion,
+  );
 
-  const directoryVersion = usePairedDeviceSwitcherStore((state) => state.directoryVersion);
+  const directoryVersion = usePairedDeviceSwitcherStore(
+    (state) => state.directoryVersion,
+  );
 
   const reload = useCallback(async () => {
     if (!platform?.listPairedDevices || !platform.getPairedDeviceSelf) return;
@@ -116,36 +149,46 @@ export function PairedDevicesSettings() {
       void (async () => {
         setDiscovered(await (platform.listDiscoveredPairedDevices?.() ?? []));
         setDevices(await (platform.listPairedDevices?.() ?? []));
-      })().catch((error) => logger.warn("failed to refresh discovered paired devices", error));
+      })().catch((error) =>
+        logger.warn("failed to refresh discovered paired devices", error),
+      );
     });
   }, []);
 
-  useEffect(() => {
-    if (!ownCode) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [ownCode]);
-
-  const handleGenerateCode = useCallback(async () => {
+  const handleGenerateCode = useCallback(async (refresh: boolean) => {
     setGenerating(true);
     try {
-      const result = await platform?.createPairedDevicePairingCode?.();
+      const result = await platform?.createPairedDevicePairingCode?.({
+        refresh,
+      });
       if (!result || !result.success) {
         toast(
-          intl.formatMessage({ id: "pairedDevices.code.failed" }, { error: result?.error ?? "" }),
+          intl.formatMessage(
+            { id: "pairedDevices.code.failed" },
+            { error: result?.error ?? "" },
+          ),
           { variant: "warning" },
         );
         return;
       }
-      setOwnCode({ code: result.code, expiresAt: result.expiresAt });
-      setNow(Date.now());
+      setOwnCode({ code: result.code, expiresAt: Number.MAX_SAFE_INTEGER });
     } finally {
       setGenerating(false);
     }
   }, [platform, intl]);
 
+  useEffect(() => {
+    if (
+      !platform?.createPairedDevicePairingCode ||
+      pairingCodeLoadRequestedRef.current
+    )
+      return;
+    pairingCodeLoadRequestedRef.current = true;
+    void handleGenerateCode(false);
+  }, [handleGenerateCode, platform]);
+
   const handleCopyCode = useCallback(async () => {
-    if (!ownCode || ownCode.expiresAt <= Date.now()) return;
+    if (!ownCode) return;
     try {
       await navigator.clipboard.writeText(ownCode.code);
       toast(intl.formatMessage({ id: "pairedDevices.code.copied" }), {
@@ -252,7 +295,10 @@ export function PairedDevicesSettings() {
     });
     if (!result?.success) {
       toast(
-        intl.formatMessage({ id: "pairedDevices.rename.failed" }, { error: result?.error ?? "" }),
+        intl.formatMessage(
+          { id: "pairedDevices.rename.failed" },
+          { error: result?.error ?? "" },
+        ),
         { variant: "warning" },
       );
       return;
@@ -266,7 +312,9 @@ export function PairedDevicesSettings() {
   const handleRemove = useCallback(
     async (device: PairedDeviceRecord) => {
       try {
-        await services.remoteProjectService?.removeHost(pairedDeviceHostId(device));
+        await services.remoteProjectService?.removeHost(
+          pairedDeviceHostId(device),
+        );
       } catch {
         // 设备可能从未加入项目目录；继续撤销配对关系。
       }
@@ -291,7 +339,10 @@ export function PairedDevicesSettings() {
             {self.displayName}
             <br />
             {self.inboundPort
-              ? intl.formatMessage({ id: "pairedDevices.selfPort" }, { port: self.inboundPort })
+              ? intl.formatMessage(
+                  { id: "pairedDevices.selfPort" },
+                  { port: self.inboundPort },
+                )
               : intl.formatMessage({ id: "pairedDevices.selfPortOff" })}
           </p>
         ) : (
@@ -310,6 +361,16 @@ export function PairedDevicesSettings() {
         </p>
         {ownCode ? (
           <div className="space-y-2">
+            {pairingQr?.code === ownCode.code ? (
+              <img
+                data-testid="paired-code-qr"
+                src={pairingQr.src}
+                alt={intl.formatMessage({ id: "pairedDevices.code.qr" })}
+                className="size-64 max-w-full rounded-md"
+                width={256}
+                height={256}
+              />
+            ) : null}
             <textarea
               data-testid="paired-code-value"
               readOnly
@@ -325,7 +386,6 @@ export function PairedDevicesSettings() {
               type="button"
               size="sm"
               variant="outline"
-              disabled={ownCode.expiresAt <= now}
               data-testid="paired-code-copy"
               onClick={() => void handleCopyCode()}
             >
@@ -334,13 +394,14 @@ export function PairedDevicesSettings() {
             </Button>
             <p className="text-ui-xs text-muted-foreground">
               {intl.formatMessage({
-                id:
-                  ownCode.expiresAt <= now
-                    ? "pairedDevices.code.expired"
-                    : "pairedDevices.code.valid",
+                id: "pairedDevices.code.valid",
               })}
             </p>
           </div>
+        ) : generating ? (
+          <p className="text-ui-xs text-muted-foreground" role="status">
+            {intl.formatMessage({ id: "pairedDevices.code.loading" })}
+          </p>
         ) : null}
         <Button
           type="button"
@@ -348,11 +409,9 @@ export function PairedDevicesSettings() {
           variant="outline"
           disabled={generating}
           data-testid="paired-code-generate"
-          onClick={() => void handleGenerateCode()}
+          onClick={() => void handleGenerateCode(true)}
         >
-          {intl.formatMessage({
-            id: ownCode ? "pairedDevices.code.regenerate" : "pairedDevices.code.generate",
-          })}
+          {intl.formatMessage({ id: "pairedDevices.code.regenerate" })}
         </Button>
       </section>
 
@@ -397,7 +456,16 @@ export function PairedDevicesSettings() {
               >
                 <div className="flex items-center gap-2">
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-ui-sm font-medium">{device.displayName}</p>
+                    <p className="truncate text-ui-sm font-medium">
+                      {device.displayName}
+                    </p>
+                    {device.clientRole === "controller" && (
+                      <p className="text-ui-xs text-muted-foreground">
+                        {intl.formatMessage({
+                          id: "pairedDevices.role.controller",
+                        })}
+                      </p>
+                    )}
                     <p className="truncate text-ui-xs text-muted-foreground">
                       {device.lanEndpoint
                         ? `${device.lanEndpoint.host}:${device.lanEndpoint.port}`
@@ -408,7 +476,9 @@ export function PairedDevicesSettings() {
                   <span
                     className="flex shrink-0 items-center gap-1.5 text-ui-xs text-muted-foreground"
                     data-testid="paired-device-dialog-status"
-                    data-connection-status={connectionStatus[device.deviceId] ?? "offline"}
+                    data-connection-status={
+                      connectionStatus[device.deviceId] ?? "offline"
+                    }
                   >
                     <span
                       aria-hidden="true"
@@ -445,7 +515,11 @@ export function PairedDevicesSettings() {
                         if (event.key === "Enter") void handleRename();
                       }}
                     />
-                    <Button type="button" size="sm" onClick={() => void handleRename()}>
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => void handleRename()}
+                    >
                       {intl.formatMessage({ id: "pairedDevices.rename.save" })}
                     </Button>
                     <Button
@@ -532,14 +606,18 @@ export function PairedDevicesSettings() {
           ) : (
             <ul className="space-y-1">
               {discovered.map((device) => {
-                const paired = devices.some((item) => item.deviceId === device.deviceId);
+                const paired = devices.some(
+                  (item) => item.deviceId === device.deviceId,
+                );
                 return (
                   <li
                     key={device.deviceId}
                     className="flex items-center gap-2 rounded-md border border-border p-2"
                   >
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-ui-sm font-medium">{device.displayName}</p>
+                      <p className="truncate text-ui-sm font-medium">
+                        {device.displayName}
+                      </p>
                       <p className="truncate text-ui-xs text-muted-foreground">
                         {device.host}:{device.port}
                       </p>
@@ -597,15 +675,23 @@ function IncomingPairingRequest({
     }
   };
   return (
-    <AlertDialog open onOpenChange={(next) => (!next ? void resolve(false) : undefined)}>
-      <AlertDialogContent>
+    <AlertDialog
+      open
+      onOpenChange={(next) => (!next ? void resolve(false) : undefined)}
+    >
+      <AlertDialogContent data-pair-request-id={request.pairRequestId}>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {intl.formatMessage({ id: "pairedDevices.incoming.title" })}
           </AlertDialogTitle>
           <AlertDialogDescription>
             {intl.formatMessage(
-              { id: "pairedDevices.incoming.description" },
+              {
+                id:
+                  request.requester.clientRole === "controller"
+                    ? "pairedDevices.incoming.controllerDescription"
+                    : "pairedDevices.incoming.description",
+              },
               {
                 name: request.requester.displayName,
                 id: request.requester.deviceId,
@@ -614,10 +700,16 @@ function IncomingPairingRequest({
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel onClick={() => void resolve(false)}>
+          <AlertDialogCancel
+            data-testid="paired-request-reject"
+            onClick={() => void resolve(false)}
+          >
             {intl.formatMessage({ id: "pairedDevices.incoming.reject" })}
           </AlertDialogCancel>
-          <AlertDialogAction onClick={() => void resolve(true)}>
+          <AlertDialogAction
+            data-testid="paired-request-accept"
+            onClick={() => void resolve(true)}
+          >
             {intl.formatMessage({ id: "pairedDevices.incoming.accept" })}
           </AlertDialogAction>
         </AlertDialogFooter>
@@ -630,11 +722,15 @@ function IncomingPairingRequest({
 export function PairedDevicesTrigger() {
   const platform = useOptionalPlatform();
   const [incoming, setIncoming] = useState<PairingRequest | null>(null);
-  const bumpDirectoryVersion = usePairedDeviceSwitcherStore((state) => state.bumpDirectoryVersion);
+  const bumpDirectoryVersion = usePairedDeviceSwitcherStore(
+    (state) => state.bumpDirectoryVersion,
+  );
 
   useEffect(() => {
     if (!platform?.onPairedDevicePairingRequested) return;
-    return platform.onPairedDevicePairingRequested((request) => setIncoming(request));
+    return platform.onPairedDevicePairingRequested((request) =>
+      setIncoming(request),
+    );
   }, [platform]);
 
   if (!platform?.listPairedDevices) return null;
@@ -647,7 +743,9 @@ export function PairedDevicesTrigger() {
           onDone={() => {
             // 旧裁决的迟到结果不能清除后续申请。
             setIncoming((current) =>
-              current?.pairRequestId === incoming.pairRequestId ? null : current,
+              current?.pairRequestId === incoming.pairRequestId
+                ? null
+                : current,
             );
             bumpDirectoryVersion();
           }}

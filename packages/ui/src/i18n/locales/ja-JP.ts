@@ -8853,6 +8853,7 @@ const jaJP: Record<string, string> = {
   "remoteSync.providers.error.sessionUnavailable": "リモート接続は利用できなくなりました",
   "remoteSync.providers.error.hostExecutionFailed": "このデバイスで同期を実行できませんでした",
   "remoteSync.providers.error.unknown": "不明なエラー",
+  "pairedDevices.code.qr": "スマートフォンでこのペアリングコードをスキャン",
 };
 
 export default jaJP;

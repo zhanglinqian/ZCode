@@ -1,6 +1,6 @@
 // paired-device relay：中枢殿上的配对设备中继。
 //
-// 职责严格限定为：设备鉴权与登记、短配对码、配对申请转交、在线状态、设备间字节流转发。
+// 职责严格限定为：设备鉴权与登记、邀请码哈希路由、配对申请转交、在线状态、设备间字节流转发。
 // 它不解析也不保存任何 RPC / 项目 / 会话内容：转发的字节已经过设备间端到端会话加密。
 // 只使用标准库（WebSocket 按 RFC 6455 最小实现），便于交叉编译成单个静态二进制部署。
 package main
@@ -10,6 +10,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -52,6 +53,8 @@ type state struct {
 	Devices map[string]storedDevice `json:"devices"`
 	// 配对关系用 "a|b"（a < b）表示，无向。
 	Pairs map[string]bool `json:"pairs"`
+	// RelayCodes 只保存邀请码 SHA-256 到设备 ID 的映射，不保存可用明文码。
+	RelayCodes map[string]string `json:"relayCodes,omitempty"`
 }
 
 type pairRequest struct {
@@ -194,7 +197,7 @@ func (s *server) saveLocked() {
 }
 
 func loadState(path string) state {
-	st := state{Devices: map[string]storedDevice{}, Pairs: map[string]bool{}}
+	st := state{Devices: map[string]storedDevice{}, Pairs: map[string]bool{}, RelayCodes: map[string]string{}}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return st
@@ -209,6 +212,12 @@ func loadState(path string) state {
 	}
 	if loaded.Pairs != nil {
 		st.Pairs = loaded.Pairs
+	}
+	if loaded.RelayCodes != nil {
+		st.RelayCodes = loaded.RelayCodes
+	}
+	if st.RelayCodes == nil {
+		st.RelayCodes = map[string]string{}
 	}
 	return st
 }
@@ -384,6 +393,25 @@ type requester struct {
 	Platform    string `json:"platform"`
 	AppVersion  string `json:"appVersion"`
 	PublicKey   string `json:"publicKey"`
+	ClientRole  string `json:"clientRole,omitempty"`
+}
+
+// pairingSigningPayload keeps legacy desktop bytes stable and binds controller role to v2.
+func pairingSigningPayload(req requester) (string, bool) {
+	version := "zcode-paired-pair/v1"
+	if req.ClientRole != "" {
+		if req.ClientRole != "controller" {
+			return "", false
+		}
+		version = "zcode-paired-pair/v2"
+	} else if req.Platform == "android" {
+		return "", false
+	}
+	payload := version + "\n" + req.DeviceID + "\n" + req.DisplayName + "\n" + req.Platform + "\n" + req.AppVersion + "\n" + req.PublicKey
+	if req.ClientRole == "controller" {
+		payload += "\ncontroller"
+	}
+	return payload, true
 }
 
 type pairRequestMsg struct {
@@ -404,6 +432,7 @@ type pairRequestInner struct {
 type envelope struct {
 	Type          string          `json:"type"`
 	RequestID     string          `json:"requestId"`
+	Persistent    bool            `json:"persistent"`
 	PairRequestID string          `json:"pairRequestId"`
 	Accept        bool            `json:"accept"`
 	Device        json.RawMessage `json:"device"`
@@ -558,9 +587,22 @@ func (s *server) handleAuth(dev *device, msg authMsg) error {
 	return nil
 }
 
-func (s *server) handlePairCodeCreate(dev *device, requestID string) {
+func (s *server) handlePairCodeCreate(dev *device, requestID string, persistent bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if persistent {
+		for hash, deviceID := range s.state.RelayCodes {
+			if deviceID == dev.id {
+				delete(s.state.RelayCodes, hash)
+			}
+		}
+		code := newPairCode()
+		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(code)))
+		s.state.RelayCodes[hash] = dev.id
+		s.saveLocked()
+		send(dev.conn, map[string]any{"type": "pair-code", "requestId": requestID, "code": code, "expiresAt": int64(1<<53 - 1)})
+		return
+	}
 	// 同一设备同时只保留一个有效码。
 	for code, entry := range s.pairCodes {
 		if entry.DeviceID == dev.id || entry.ExpiresAt.Before(time.Now()) {
@@ -589,28 +631,49 @@ func (s *server) handlePairRequest(dev *device, msg pairRequestMsg, requestID st
 	}
 	req := inner.Requester
 	pub, ok := parseEd25519(req.PublicKey)
-	payload := "zcode-paired-pair/v1\n" + req.DeviceID + "\n" + req.DisplayName + "\n" + req.Platform + "\n" + req.AppVersion + "\n" + req.PublicKey
+	payload, roleValid := pairingSigningPayload(req)
+	if !roleValid {
+		// 未声明角色的旧手机无法建立可限制的身份；要求升级后重新配对。
+		s.sendError(dev, "AUTH_FAILED", "mobile pairing requires a signed controller role", msg.RequestID)
+		return
+	}
 	if !ok || !verify(pub, payload, inner.Signature) || req.DeviceID != dev.id {
 		s.sendError(dev, "AUTH_FAILED", "pairing request signature invalid", msg.RequestID)
 		return
 	}
+	s.mu.Lock()
 	entry, valid := s.pairCodes[msg.Code]
-	if !valid || entry.ExpiresAt.Before(time.Now()) {
+	targetID := ""
+	persistent := false
+	if valid && !entry.ExpiresAt.Before(time.Now()) {
+		targetID = entry.DeviceID
+	}
+	if targetID == "" {
+		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(msg.Code)))
+		targetID = s.state.RelayCodes[hash]
+		persistent = targetID != ""
+	}
+	if targetID == "" {
 		delete(s.pairCodes, msg.Code)
+		s.mu.Unlock()
 		s.sendError(dev, "PAIR_CODE_INVALID", "pairing code is invalid or expired", requestID)
 		return
 	}
-	target, online := s.mainOf(entry.DeviceID), s.mainOf(entry.DeviceID) != nil
-	if !online || entry.DeviceID == dev.id {
+	target, online := s.mainOf(targetID), s.mainOf(targetID) != nil
+	if !online || targetID == dev.id {
+		s.mu.Unlock()
 		s.sendError(dev, "TARGET_OFFLINE", "target device is offline", requestID)
 		return
 	}
-	delete(s.pairCodes, msg.Code)
+	if !persistent {
+		delete(s.pairCodes, msg.Code) // legacy short codes remain one-use
+	}
 	s.pairReqs[inner.PairRequestID] = &pairRequest{
-		ID: inner.PairRequestID, From: dev.id, FromRole: dev.role, To: entry.DeviceID,
+		ID: inner.PairRequestID, From: dev.id, FromRole: dev.role, To: targetID,
 		Request:   append(json.RawMessage(nil), msg.Request...),
 		ExpiresAt: time.Now().Add(pairRequestTTL),
 	}
+	s.mu.Unlock()
 	send(target.conn, map[string]any{"type": "pair-incoming", "pairRequestId": inner.PairRequestID, "request": msg.Request})
 	send(dev.conn, map[string]any{"type": "pair-result", "requestId": requestID, "pairRequestId": inner.PairRequestID, "outcome": "delivered"})
 }
@@ -733,17 +796,23 @@ func (s *server) handleRevoke(dev *device, targetID string) {
 			delete(s.streams, id)
 		}
 	}
-	target := s.mainOf(targetID)
+	var targets []*device
+	for _, role := range []string{"main", "host"} {
+		if target := s.online[onlineKey(targetID, role)]; target != nil {
+			targets = append(targets, target)
+		}
+	}
 	s.mu.Unlock()
+	// 手机只持host角色；先通知所有当前角色撤销，再关闭流，避免把撤销误判为断网重连。
+	for _, target := range targets {
+		send(target.conn, map[string]any{"type": "revoked", "byDeviceId": dev.id})
+	}
 	for _, st := range closed {
 		peer := st.A
 		if st.A.id == dev.id {
 			peer = st.B
 		}
 		send(peer.conn, map[string]any{"type": "stream-close", "streamId": st.ID})
-	}
-	if target != nil {
-		send(target.conn, map[string]any{"type": "revoked", "byDeviceId": dev.id})
 	}
 	if wasPaired {
 		log.Printf("pair revoked %s -> %s", dev.id, targetID)
@@ -843,7 +912,7 @@ func (s *server) serveWS(w http.ResponseWriter, r *http.Request) {
 			_ = json.Unmarshal(data, &ping)
 			send(conn, map[string]any{"type": "pong", "clientTs": ping.ClientTs})
 		case "pair-code-create":
-			s.handlePairCodeCreate(dev, msg.RequestID)
+			s.handlePairCodeCreate(dev, msg.RequestID, msg.Persistent)
 		case "pair-request":
 			var pr pairRequestMsg
 			if json.Unmarshal(data, &pr) != nil {

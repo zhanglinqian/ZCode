@@ -17,14 +17,14 @@ export interface PairedDeviceInboundAcceptor {
   /** 监听 LAN 端口；resolve 时已完成 bind。 */
   start(): Promise<{ port: number }>;
   stop(): Promise<void>;
+  /** 目录失效后调用；废弃在途admission，手机先发认证撤销通知再结束流，重复调用无副作用。 */
+  disconnectDevice(deviceId: string): void;
   /** 新的对端连接通过握手并挂到主窗口 Host 后触发。 */
   onPeerAttached(listener: (peer: PairedDeviceInboundPeer) => void): () => void;
   /** 处理一条经中枢殿中继到达的入站字节流（由中继客户端在收到 stream-open 时调用）。 */
   handleRelayStream(stream: ByteStream): void;
-  /** 生成一枚本机的局域网配对码（短时、一次性）；acceptor 未启动时抛错。 */
-  createPairingCode(): Promise<{ code: string; expiresAt: number }>;
-  /** 原子消费本机当前有效的一次性配对令牌，LAN 与 relay 共用。 */
-  claimPairingCode(token: string): boolean;
+  /** 为稳定邀请码构造当前 LAN 路由；acceptor 未启动时抛错。 */
+  createPairingCode(token: string): Promise<import("@zcode/shared/paired-devices").PersistentLanPairingCodePayload>;
   /** 裁决一条等待中的配对申请；该申请已超时或不存在时返回 false。 */
   resolvePairing(pairRequestId: string, accept: boolean): Promise<boolean>;
 }

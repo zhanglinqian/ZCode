@@ -20,8 +20,20 @@ export const pairedDevicePublicKeySchema = z
   .regex(/^[A-Za-z0-9+/]+={0,2}$/);
 export type PairedDevicePublicKey = z.infer<typeof pairedDevicePublicKeySchema>;
 
-export const pairedDevicePlatformSchema = z.enum(["darwin", "win32", "linux"]);
+// 手机使用真实平台声明；平台不授予受信 Host 或凭据能力。
+export const pairedDevicePlatformSchema = z.enum([
+  "darwin",
+  "win32",
+  "linux",
+  "android",
+]);
 export type PairedDevicePlatform = z.infer<typeof pairedDevicePlatformSchema>;
+
+/** 配对能力由签名身份明确声明；缺省只代表旧桌面 v1 身份。 */
+export const pairedDeviceClientRoleSchema = z.literal("controller");
+export type PairedDeviceClientRole = z.infer<
+  typeof pairedDeviceClientRoleSchema
+>;
 
 /** 控制端本地持久化的一个已配对设备。公钥是后续认证的唯一依据。 */
 export const pairedDeviceRecordSchema = z.object({
@@ -30,6 +42,8 @@ export const pairedDeviceRecordSchema = z.object({
   platform: pairedDevicePlatformSchema,
   appVersion: z.string().max(40),
   publicKey: pairedDevicePublicKeySchema,
+  /** 缺省为旧桌面身份；手机控制端必须持久化为 controller。 */
+  clientRole: pairedDeviceClientRoleSchema.optional(),
   /** Unix 毫秒。 */
   pairedAt: z.number().int().nonnegative(),
   /** 局域网直连入口；由发起方记录自己连过的地址。经中继配对或地址未知时缺省。 */
@@ -45,10 +59,11 @@ export type PairedDeviceRecord = z.infer<typeof pairedDeviceRecordSchema>;
 
 /**
  * 配对码：125 bit 熵的 base32（Crockford 字母表，去 I/L/O/U），分 5 组便于手动输入。
- * 短时、单次成功后失效；服务端只保存其 SHA-256。
+ * 中继短码兼容旧客户端时短时、单次；服务端只保存其 SHA-256。ZP3 长码规则见 pairing-code.ts。
  */
 export const PAIRING_CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-export const PAIRING_CODE_PATTERN = /^[0-9A-HJKMNP-TV-Z]{5}(-[0-9A-HJKMNP-TV-Z]{5}){4}$/;
+export const PAIRING_CODE_PATTERN =
+  /^[0-9A-HJKMNP-TV-Z]{5}(-[0-9A-HJKMNP-TV-Z]{5}){4}$/;
 
 /** 把用户输入归一成标准配对码；长度或字母表不合法返回 null。 */
 export function normalizePairingCodeInput(input: string): string | null {
@@ -85,13 +100,15 @@ export const pairingRequestSchema = z
         platform: pairedDevicePlatformSchema,
         appVersion: z.string().max(40),
         publicKey: pairedDevicePublicKeySchema,
+        /** 角色属于签名身份；旧桌面 v1 请求缺省。 */
+        clientRole: pairedDeviceClientRoleSchema.optional(),
       })
       .strict(),
     /** Unix 毫秒。 */
     requestedAt: z.number().int().positive(),
     /** 发起方设备私钥对 pairingRequestSigningPayload(requester) 的 Ed25519 签名（base64）。 */
     signature: z.string().min(1).max(200),
-    /** ZP2 的共同一次性令牌；中继只透传，目标 Main 与 LAN 共用消费入口。 */
+    /** ZP2/ZP3 绑定的 LAN/relay 目标令牌；中继只透传，目标 Main 校验且不消费。 */
     pairingToken: z
       .string()
       .regex(/^[0-9a-f]{32}$/)
@@ -102,7 +119,20 @@ export type PairingRequest = z.infer<typeof pairingRequestSchema>;
 export type PairingRequester = PairingRequest["requester"];
 
 /** 配对申请的签名对象：字段顺序固定，两端与中继都用同一个函数拼。 */
-export function pairingRequestSigningPayload(requester: PairingRequester): string {
+export function pairingRequestSigningPayload(
+  requester: PairingRequester,
+): string {
+  if (requester.clientRole === "controller") {
+    return [
+      "zcode-paired-pair/v2",
+      requester.deviceId,
+      requester.displayName,
+      requester.platform,
+      requester.appVersion,
+      requester.publicKey,
+      "controller",
+    ].join("\n");
+  }
   return [
     "zcode-paired-pair/v1",
     requester.deviceId,

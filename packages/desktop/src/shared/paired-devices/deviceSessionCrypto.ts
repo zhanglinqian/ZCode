@@ -13,6 +13,9 @@ import {
 import {
   deviceSessionDataFrameSchema,
   deviceSessionHelloSchema,
+  mobileDeviceSessionHelloSchema,
+  mobileDeviceHelloSigningPayload,
+  type MobileDeviceSessionHello,
   type DeviceSessionDataFrame,
   type DeviceSessionHello,
   type PairedDeviceId,
@@ -106,6 +109,17 @@ export function completeDeviceSession(params: {
   ) {
     throw new Error("paired-device.handshake.badSignature");
   }
+  return deriveVerifiedDeviceSession(params, peerHello);
+}
+
+/** 仅在身份及签名验证后调用；v1与v2共享会话加密实现，避免两套计数器规则。 */
+function deriveVerifiedDeviceSession(
+  params: {
+    identity: { deviceId: PairedDeviceId };
+    own: { hello: { ephemeralPublicKey: string }; ephemeralPrivateKeyPem: string };
+  },
+  peerHello: { deviceId: string; ephemeralPublicKey: string },
+): PairedDevicePeerSession {
   const sharedSecret = diffieHellman({
     privateKey: createPrivateKey(params.own.ephemeralPrivateKeyPem),
     publicKey: createPublicKey({
@@ -163,4 +177,63 @@ export function completeDeviceSession(params: {
       return plaintext;
     },
   };
+}
+
+export interface MobileDeviceSessionOwnHello {
+  hello: MobileDeviceSessionHello;
+  ephemeralPrivateKeyPem: string;
+}
+
+export function createMobileDeviceSessionHandshake(params: {
+  identity: { deviceId: PairedDeviceId; privateKey: string };
+  peerDeviceId: PairedDeviceId;
+}): MobileDeviceSessionOwnHello {
+  const { publicKey, privateKey } = generateKeyPairSync("x25519");
+  const fields = {
+    protocolVersion: 2 as const,
+    clientKind: "mobile" as const,
+    deviceId: params.identity.deviceId,
+    peerDeviceId: params.peerDeviceId,
+    ephemeralPublicKey: (publicKey.export({ type: "spki", format: "der" }) as Buffer).toString(
+      "base64",
+    ),
+  };
+  const signature = signBytes(
+    null,
+    Buffer.from(mobileDeviceHelloSigningPayload(fields), "utf8"),
+    createPrivateKey(params.identity.privateKey),
+  ).toString("base64");
+  return {
+    hello: mobileDeviceSessionHelloSchema.parse({ ...fields, signature }),
+    ephemeralPrivateKeyPem: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+  };
+}
+
+export function completeMobileDeviceSession(params: {
+  identity: { deviceId: PairedDeviceId };
+  peer: { deviceId: PairedDeviceId; publicKey: PairedDevicePublicKey };
+  own: MobileDeviceSessionOwnHello;
+  peerHello: unknown;
+}): PairedDevicePeerSession {
+  const hello = mobileDeviceSessionHelloSchema.parse(params.peerHello);
+  if (hello.deviceId !== params.peer.deviceId || hello.peerDeviceId !== params.identity.deviceId) {
+    throw new Error("paired-device.handshake.identityMismatch");
+  }
+  // v2签名绑定手机和replayable，禁止把手机连接降级成受信桌面中继。
+  const key = createPublicKey({
+    key: Buffer.from(params.peer.publicKey, "base64"),
+    format: "der",
+    type: "spki",
+  });
+  if (
+    !verifyBytes(
+      null,
+      Buffer.from(mobileDeviceHelloSigningPayload(hello), "utf8"),
+      key,
+      Buffer.from(hello.signature, "base64"),
+    )
+  ) {
+    throw new Error("paired-device.handshake.badSignature");
+  }
+  return deriveVerifiedDeviceSession(params, hello);
 }

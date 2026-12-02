@@ -329,8 +329,8 @@ contextBridge.exposeInMainWorld("zcode", {
     ipcRenderer.invoke(PlatformChannels.ListPairedDevices),
   getPairedDeviceSelf: async (): Promise<PairedDeviceSelf> =>
     ipcRenderer.invoke(PlatformChannels.GetPairedDeviceSelf),
-  createPairedDevicePairingCode: async () =>
-    ipcRenderer.invoke(PlatformChannels.CreatePairedDevicePairingCode),
+  createPairedDevicePairingCode: async (options?: { refresh?: boolean }) =>
+    ipcRenderer.invoke(PlatformChannels.CreatePairedDevicePairingCode, options ?? {}),
   listDiscoveredPairedDevices: async (): Promise<
     { deviceId: string; displayName: string; host: string; port: number }[]
   > => ipcRenderer.invoke(PlatformChannels.ListDiscoveredPairedDevices),

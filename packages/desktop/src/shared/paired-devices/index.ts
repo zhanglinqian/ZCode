@@ -8,7 +8,12 @@ export {
   signDeviceMessage,
   verifyDeviceMessage,
 } from "./deviceIdentity.js";
-export { createDeviceSessionHandshake, completeDeviceSession } from "./deviceSessionCrypto.js";
+export {
+  createMobileDeviceSessionHandshake,
+  completeMobileDeviceSession,
+  createDeviceSessionHandshake,
+  completeDeviceSession,
+} from "./deviceSessionCrypto.js";
 export { createFrameDecoder, encodeFrame } from "./frameCodec.js";
 export {
   createIsolatedPairedDeviceStore,

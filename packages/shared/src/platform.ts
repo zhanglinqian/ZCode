@@ -916,7 +916,7 @@ export interface IPlatformService {
   /** 配对设备（多设备统一管理）。仅 Desktop 提供；Web 平台不实现。 */
   listPairedDevices?(): Promise<import("./paired-devices/index.js").PairedDeviceRecord[]>;
   getPairedDeviceSelf?(): Promise<import("./paired-devices/index.js").PairedDeviceSelf>;
-  createPairedDevicePairingCode?(): Promise<
+  createPairedDevicePairingCode?(options?: { refresh?: boolean }): Promise<
     | {
         success: true;
         code: string;

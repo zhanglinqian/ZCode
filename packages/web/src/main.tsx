@@ -87,6 +87,8 @@ import {
   resolveWebRemoteControlRecoveryTarget,
   getWebRemoteControlBridgeRecoveryRetryDelay,
   WebRemoteControlTerminalTransport,
+  NativeTerminalTransport,
+  type NativeTransportPort,
   type WebRemoteControlTerminalTransportDiagnostic,
   type WebRemoteControlTerminalTransportState,
   createWebRemoteControlAppPayloadRequester,
@@ -193,7 +195,10 @@ async function markOpenedWebRemoteControlBridgeTaskRead({
 
 function resolveWebThemePreference(defaultTheme: Theme = WEB_REMOTE_CONTROL_DEFAULT_THEME): Theme {
   const saved = localStorage.getItem("zcode-theme");
-  return resolveWebRemoteControlInitialTheme({ storedTheme: saved, defaultTheme });
+  return resolveWebRemoteControlInitialTheme({
+    storedTheme: saved,
+    defaultTheme,
+  });
 }
 
 // 初始化主题：默认 Zai dark，后续由 useTheme hook 接管
@@ -344,7 +349,9 @@ async function renderConversationSharePage(): Promise<void> {
     ? new (
         await import("./share/mockConversationSharePreviewClient.js")
       ).MockConversationSharePreviewClient()
-    : new ConversationSharePreviewClient({ baseUrl: `${endpointOrigin}/api/v1` });
+    : new ConversationSharePreviewClient({
+        baseUrl: `${endpointOrigin}/api/v1`,
+      });
   const getMockToken = () =>
     mockMode && window.sessionStorage.getItem("zcode:share:mock-auth") === "owner"
       ? "mock-owner-token"
@@ -410,7 +417,9 @@ const remoteEntry = new WebRemoteControlEntry({
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => document.removeEventListener("visibilitychange", onVisibilityChange);
   },
-  loginOptions: { devReturnTo: resolveWebAuthDevReturnTo(WEB_ZAI_OAUTH_CONFIG) },
+  loginOptions: {
+    devReturnTo: resolveWebAuthDevReturnTo(WEB_ZAI_OAUTH_CONFIG),
+  },
   token: createWebRemoteControlV2TokenClient(window.location.origin),
   connect: (connection) => {
     void bootstrapExternalRelayWebRemoteControl(connection);
@@ -756,7 +765,10 @@ export function createHomeOnlyWebRemoteControlServices(): RootServices {
     skillsService: createEmptyHomeOnlyService<RootServices["skillsService"]>({
       list: async () => ({
         skills: [],
-        capability: { userScopeAvailable: false, userScopeReason: "desktop_only" },
+        capability: {
+          userScopeAvailable: false,
+          userScopeReason: "desktop_only",
+        },
         diagnostics: [],
       }),
       buildPromptContext: async ({ prompt }: { prompt: string }) => ({
@@ -790,7 +802,10 @@ export function createHomeOnlyWebRemoteControlServices(): RootServices {
         commands: [],
         userCommands: [],
         pluginCommands: [],
-        capability: { userScopeAvailable: false, userScopeReason: "desktop_only" },
+        capability: {
+          userScopeAvailable: false,
+          userScopeReason: "desktop_only",
+        },
       }),
       setCommandEnabled: async () => undefined,
     }),
@@ -816,7 +831,9 @@ export function createHomeOnlyWebRemoteControlServices(): RootServices {
 }
 
 function resolveExternalRelayWsUrl(): string {
-  return resolveWebRemoteControlRelayWsUrl({ endpointOrigin: window.location.origin });
+  return resolveWebRemoteControlRelayWsUrl({
+    endpointOrigin: window.location.origin,
+  });
 }
 
 function isZhLocale(): boolean {
@@ -835,6 +852,26 @@ function renderWebRemoteControlLoading(
       device={device}
     />,
   );
+}
+
+function resolveNativeRemotePort(): NativeTransportPort | undefined {
+  if (import.meta.env.VITE_FENJUE_NATIVE !== "1") return undefined;
+  const nativeWindow = window as unknown as {
+    FenJueNative?: { postMessage(value: string): void };
+  };
+  if (!nativeWindow.FenJueNative) throw new Error("Missing native transport bridge");
+  const bridgeKey = new URLSearchParams(window.location.search).get("bridgeKey");
+  if (!bridgeKey || !/^[0-9a-f]{64}$/.test(bridgeKey))
+    throw new Error("Missing native bridge capability");
+  return {
+    post: (value) =>
+      nativeWindow.FenJueNative!.postMessage(JSON.stringify({ ...(value as object), bridgeKey })),
+    subscribe(listener) {
+      const handler = (event: Event) => listener((event as CustomEvent).detail);
+      window.addEventListener("fenjue-native", handler);
+      return () => window.removeEventListener("fenjue-native", handler);
+    },
+  };
 }
 
 async function bootstrapExternalRelayWebRemoteControl(
@@ -856,6 +893,14 @@ async function bootstrapExternalRelayWebRemoteControl(
     deviceName: relayParams.deviceName,
     devicePlatform: connectingDevice.platform,
     chooseOtherDevice: () => {
+      if (import.meta.env.VITE_FENJUE_NATIVE === "1") {
+        resolveNativeRemotePort()?.post({
+          version: 1,
+          generation: 0,
+          type: "leave",
+        });
+        return;
+      }
       if (!connection.signal.aborted) void remoteEntry.chooseOtherDevice();
     },
   };
@@ -870,6 +915,8 @@ async function bootstrapExternalRelayWebRemoteControl(
   let bridgeRecoveryRetryAttempt = 0;
   let bridgeRecoveryRetryTimer: ReturnType<typeof setTimeout> | undefined;
   let nextBridgeGeneration = 0;
+  // 用户导航是恢复目标的唯一裁决者；旧bootstrap不能在异步返回后覆盖新草稿。
+  let navigationGeneration = 0;
   const checkVersionOnRecovery = window.location.pathname.replace(/\/+$/, "") === "/remote/v4";
   let disposeVersionNotice: (() => void) | undefined;
   const versionGuard = createWebRemoteControlVersionGuard({
@@ -902,7 +949,11 @@ async function bootstrapExternalRelayWebRemoteControl(
     | WebRemoteControlWorkspaceBridgeServiceRegistration
     | undefined;
   let sendMobileDiagnosticPayload:
-    | ((payload: WebRemoteControlAppPayload & { zcode_type: "mobile-diagnostic" }) => void)
+    | ((
+        payload: WebRemoteControlAppPayload & {
+          zcode_type: "mobile-diagnostic";
+        },
+      ) => void)
     | undefined;
   const workspaceListUpdateListeners = new Set<WebRemoteControlWorkspaceListUpdateListener>();
 
@@ -1020,7 +1071,11 @@ async function bootstrapExternalRelayWebRemoteControl(
   };
 
   let bootstrapPairedSession:
-    | ((options?: { preferredWorkspaceKey?: string; preferredTaskId?: string }) => Promise<void>)
+    | ((options?: {
+        preferredWorkspaceKey?: string;
+        preferredTaskId?: string;
+        recoveryNavigationGeneration?: number;
+      }) => Promise<void>)
     | undefined;
 
   const isLifecycleRecoveryReason = (reason: string): boolean =>
@@ -1057,6 +1112,9 @@ async function bootstrapExternalRelayWebRemoteControl(
     if (isPageUnloading || terminated || versionGuard.isBlocked()) {
       return;
     }
+    // 主动切换已有bridge owner，旧active的失效不能抢占它。
+    if (pendingBridgeAbort && !pendingBridgeAbort.signal.aborted) return;
+    const recoveryNavigationGeneration = navigationGeneration;
     const preferredWorkspaceKey = currentWorkspaceKey;
     const preferredTaskId = currentTaskId;
     const isBridgeRebuildRetry = reason === "bridge-rebuild-retry";
@@ -1086,6 +1144,7 @@ async function bootstrapExternalRelayWebRemoteControl(
       }
       await transport.recoverConnection();
       transportRecovered = true;
+      if (navigationGeneration !== recoveryNavigationGeneration) return;
       if (!requiresBridgeRebuild && activeRelayProtocol && !activeRelayProtocol.isDegraded()) {
         if (checkVersionOnRecovery) {
           try {
@@ -1109,9 +1168,11 @@ async function bootstrapExternalRelayWebRemoteControl(
       await bootstrapPairedSession?.({
         preferredWorkspaceKey,
         preferredTaskId,
+        recoveryNavigationGeneration,
       });
       clearBridgeRecoveryRetry();
     } catch (error) {
+      if (navigationGeneration !== recoveryNavigationGeneration) return;
       if (!import.meta.env.PROD) {
         console.warn(
           "[web-remote-control] terminal recover timed out, keeping current page for retry",
@@ -1138,7 +1199,15 @@ async function bootstrapExternalRelayWebRemoteControl(
   const taskViewPublisher = createWebRemoteControlTaskViewPublisher(
     (payload) => !terminated && !versionGuard.isBlocked() && transport.sendPayload(payload),
   );
-  const transport = new WebRemoteControlTerminalTransport({
+  const nativePort = resolveNativeRemotePort();
+  const Transport = nativePort
+    ? class extends NativeTerminalTransport {
+        constructor(options: ConstructorParameters<typeof WebRemoteControlTerminalTransport>[0]) {
+          super(nativePort!, options);
+        }
+      }
+    : WebRemoteControlTerminalTransport;
+  const transport = new Transport({
     relayWsUrl: resolveExternalRelayWsUrl(),
     deviceSid: relayParams.deviceSid,
     deviceMid: relayParams.deviceMid,
@@ -1227,7 +1296,11 @@ async function bootstrapExternalRelayWebRemoteControl(
       // 已有校验操作自行跨重连消费一次重试；配对事件不能启动另一个恢复 owner。
       if (bootstrapping && pendingVersionCheck) return;
       // healthy bridge 与在途初始化都不能并发新建 bridge，但新配对仍必须检查桌面版本。
-      if ((activeRelayProtocol && !activeRelayProtocol.isDegraded()) || bootstrapping) {
+      if (
+        (activeRelayProtocol && !activeRelayProtocol.isDegraded()) ||
+        bootstrapping ||
+        (pendingBridgeAbort && !pendingBridgeAbort.signal.aborted)
+      ) {
         if (!checkVersionOnRecovery) return;
         void checkDesktopVersion().catch((error) => {
           // 版本读取失败沿用恢复链路，不卸载已挂载页面和草稿。
@@ -1243,9 +1316,11 @@ async function bootstrapExternalRelayWebRemoteControl(
         return;
       }
       bootstrapping = true;
+      const bootstrapNavigationGeneration = navigationGeneration;
       void bootstrapPairedSession()
         .catch((error) => {
-          renderBootstrapError(error);
+          // 主动导航已替换首屏接入时，旧bridge取消不是全页失败。
+          if (bootstrapNavigationGeneration === navigationGeneration) renderBootstrapError(error);
         })
         .finally(() => {
           bootstrapping = false;
@@ -1268,7 +1343,10 @@ async function bootstrapExternalRelayWebRemoteControl(
     onSendReady: () => {
       if (versionGuard.isBlocked()) return;
       taskViewPublisher.flush();
-      replayWebRemoteControlWorkspaceBridgeFrames({ activeRelayProtocol, pendingRelayProtocol });
+      replayWebRemoteControlWorkspaceBridgeFrames({
+        activeRelayProtocol,
+        pendingRelayProtocol,
+      });
     },
     reloadPage: () => {
       window.location.reload();
@@ -1312,11 +1390,11 @@ async function bootstrapExternalRelayWebRemoteControl(
       }
       return result;
     };
-    const request = requestWithRelayRecovery(readCurrentVersion, { recoverTimeout: true }).finally(
-      () => {
-        if (pendingVersionCheck === request) pendingVersionCheck = undefined;
-      },
-    );
+    const request = requestWithRelayRecovery(readCurrentVersion, {
+      recoverTimeout: true,
+    }).finally(() => {
+      if (pendingVersionCheck === request) pendingVersionCheck = undefined;
+    });
     pendingVersionCheck = request;
     return request;
   };
@@ -1427,6 +1505,7 @@ async function bootstrapExternalRelayWebRemoteControl(
   const openWorkspaceBridge = async (
     workspaceKey: string,
     options?: WebRemoteControlWorkspaceSwitchOptions & {
+      recoveryNavigationGeneration?: number;
       project?: Extract<
         WebRemoteControlAppPayload,
         { zcode_type: "workspace-bridge-open" }
@@ -1437,105 +1516,119 @@ async function bootstrapExternalRelayWebRemoteControl(
     services: Awaited<ReturnType<typeof connectViaProtocol>>;
     relayProtocol: ReturnType<typeof createAcknowledgedWebRemoteControlRelayProtocol>;
   }> => {
+    if (options?.recoveryNavigationGeneration === undefined) {
+      navigationGeneration += 1;
+      currentRecoveryId = undefined;
+      clearBridgeRecoveryRetry();
+    } else if (options.recoveryNavigationGeneration !== navigationGeneration) {
+      throw new Error("Workspace navigation superseded recovery.");
+    }
     const bridgeSessionId = createWebRemoteControlRequestId("bridge");
     const bridgeGeneration = ++nextBridgeGeneration;
     pendingBridgeAbort?.abort();
     const bridgeAbort = new AbortController();
     pendingBridgeAbort = bridgeAbort;
-    const isCurrent = () =>
-      !terminated && !versionGuard.isBlocked() && bridgeGeneration === nextBridgeGeneration;
-    const response = await requestWithRelayRecovery(() =>
-      requestAppPayload(
-        {
-          zcode_type: "workspace-bridge-open",
-          terminalClientSessionId,
-          requestId: createWebRemoteControlRequestId("workspace-bridge"),
-          bridgeSessionId,
-          bridgeGeneration,
-          ...(currentRecoveryId ? { recoveryId: currentRecoveryId } : {}),
-          workspaceKey,
-          ...(options?.taskId ? { taskId: options.taskId } : {}),
-          ...(options?.taskHostId ? { taskHostId: options.taskHostId } : {}),
-          ...(options?.fileTreeTaskId ? { fileTreeTaskId: options.fileTreeTaskId } : {}),
-          ...(options?.project ? { project: options.project } : {}),
-        },
-        (
-          payload,
-        ): payload is Extract<
-          WebRemoteControlAppPayload,
-          { zcode_type: "workspace-bridge-ready" }
-        > =>
-          payload.zcode_type === "workspace-bridge-ready" &&
-          payload.bridgeSessionId === bridgeSessionId,
-      ),
-    );
-    if (!isCurrent() || bridgeAbort.signal.aborted) {
-      throw new Error("Web remote control version changed before the workspace bridge was ready.");
-    }
-    currentRecoveryId = undefined;
-    const relayProtocol = createAcknowledgedWebRemoteControlRelayProtocol({
-      bridgeSessionId: response.bridge.bridgeSessionId,
-      bridgeGeneration: response.bridge.bridgeGeneration,
-      recoveryId: response.bridge.recoveryId,
-      measureFrameBytes: (frame) => transport.measurePayloadBytes(frame),
-      sendFrame: (frame) => {
-        if (versionGuard.isBlocked()) return false;
-        const result = transport.sendPayloadResult(frame);
-        if (result.kind === "oversize") {
-          throw new Error("remote.rpcFrame.envelopeTooLarge");
-        }
-        return result.kind === "sent";
-      },
-    });
-    relayProtocol.onDegraded((fault) => {
-      if (activeRelayProtocol !== relayProtocol) return;
-      if (!import.meta.env.PROD) {
-        console.warn("[web-remote-control] raw relay bridge degraded", {
-          bridgeSessionId: relayProtocol.getBridgeSessionId(),
-          reasonCode: fault.reasonCode,
-        });
+    try {
+      const isCurrent = () =>
+        !terminated && !versionGuard.isBlocked() && bridgeGeneration === nextBridgeGeneration;
+      const response = await requestWithRelayRecovery(() =>
+        requestAppPayload(
+          {
+            zcode_type: "workspace-bridge-open",
+            terminalClientSessionId,
+            requestId: createWebRemoteControlRequestId("workspace-bridge"),
+            bridgeSessionId,
+            bridgeGeneration,
+            ...(currentRecoveryId ? { recoveryId: currentRecoveryId } : {}),
+            workspaceKey,
+            ...(options?.taskId ? { taskId: options.taskId } : {}),
+            ...(options?.taskHostId ? { taskHostId: options.taskHostId } : {}),
+            ...(options?.fileTreeTaskId ? { fileTreeTaskId: options.fileTreeTaskId } : {}),
+            ...(options?.project ? { project: options.project } : {}),
+          },
+          (
+            payload,
+          ): payload is Extract<
+            WebRemoteControlAppPayload,
+            { zcode_type: "workspace-bridge-ready" }
+          > =>
+            payload.zcode_type === "workspace-bridge-ready" &&
+            payload.bridgeSessionId === bridgeSessionId,
+        ),
+      );
+      if (!isCurrent() || bridgeAbort.signal.aborted) {
+        throw new Error(
+          "Web remote control version changed before the workspace bridge was ready.",
+        );
       }
-      void recoverVisibleSession(fault.reasonCode);
-    });
-    const services = await connectWebRemoteControlWorkspaceBridgeServices({
-      relayProtocol,
-      windowProjectDirectory:
-        response.bridge.kind === "remote" &&
-        response.bridge.capabilities?.windowProjectDirectory === true,
-      activateTransport: () => {
-        // 能力 RPC 必须先有收帧目标；服务与 Root 仍等就绪后才切换。
-        pendingRelayProtocol = relayProtocol;
-        return () => {
-          if (pendingRelayProtocol === relayProtocol) pendingRelayProtocol = undefined;
-        };
-      },
-      isCurrent,
-      signal: bridgeAbort.signal,
-    });
-    const bridgeServiceRegistration = registerWebRemoteControlWorkspaceBridgeServices({
-      bridge: response.bridge,
-      services,
-    });
-    // 已读写入是打开 task 的伴随动作，不等待它完成，避免慢磁盘/远程 IO 阻塞 bridge 切换。
-    void markOpenedWebRemoteControlBridgeTaskRead({
-      bridge: response.bridge,
-      expectedUnreadAt: options?.markTaskReadExpectedUnreadAt,
-      services,
-    });
-    const previousRelayProtocol = activeRelayProtocol;
-    const previousBridgeServiceRegistration = activeBridgeServiceRegistration;
-    activeRelayProtocol = relayProtocol;
-    taskViewPublisher.setBridge(response.bridge);
-    if (pendingRelayProtocol === relayProtocol) pendingRelayProtocol = undefined;
-    if (pendingBridgeAbort === bridgeAbort) pendingBridgeAbort = undefined;
-    activeBridgeServiceRegistration = bridgeServiceRegistration;
-    previousRelayProtocol?.dispose();
-    previousBridgeServiceRegistration?.dispose();
-    currentWorkspaceKey = response.bridge.workspaceKey;
-    currentTaskId = response.bridge.initialTaskId;
-    await updateMobileViewState(response.bridge.workspaceKey, response.bridge.initialTaskId);
-    if (!isCurrent()) throw new Error("Workspace bridge request was superseded.");
-    return { bridge: response.bridge, services, relayProtocol };
+      currentRecoveryId = undefined;
+      const relayProtocol = createAcknowledgedWebRemoteControlRelayProtocol({
+        bridgeSessionId: response.bridge.bridgeSessionId,
+        bridgeGeneration: response.bridge.bridgeGeneration,
+        recoveryId: response.bridge.recoveryId,
+        measureFrameBytes: (frame) => transport.measurePayloadBytes(frame),
+        sendFrame: (frame) => {
+          if (versionGuard.isBlocked()) return false;
+          const result = transport.sendPayloadResult(frame);
+          if (result.kind === "oversize") {
+            throw new Error("remote.rpcFrame.envelopeTooLarge");
+          }
+          return result.kind === "sent";
+        },
+      });
+      relayProtocol.onDegraded((fault) => {
+        if (activeRelayProtocol !== relayProtocol) return;
+        if (!import.meta.env.PROD) {
+          console.warn("[web-remote-control] raw relay bridge degraded", {
+            bridgeSessionId: relayProtocol.getBridgeSessionId(),
+            reasonCode: fault.reasonCode,
+          });
+        }
+        void recoverVisibleSession(fault.reasonCode);
+      });
+      const services = await connectWebRemoteControlWorkspaceBridgeServices({
+        relayProtocol,
+        windowProjectDirectory:
+          response.bridge.kind === "remote" &&
+          response.bridge.capabilities?.windowProjectDirectory === true,
+        activateTransport: () => {
+          // 能力 RPC 必须先有收帧目标；服务与 Root 仍等就绪后才切换。
+          pendingRelayProtocol = relayProtocol;
+          return () => {
+            if (pendingRelayProtocol === relayProtocol) pendingRelayProtocol = undefined;
+          };
+        },
+        isCurrent,
+        signal: bridgeAbort.signal,
+      });
+      const bridgeServiceRegistration = registerWebRemoteControlWorkspaceBridgeServices({
+        bridge: response.bridge,
+        services,
+      });
+      // 已读写入是打开 task 的伴随动作，不等待它完成，避免慢磁盘/远程 IO 阻塞 bridge 切换。
+      void markOpenedWebRemoteControlBridgeTaskRead({
+        bridge: response.bridge,
+        expectedUnreadAt: options?.markTaskReadExpectedUnreadAt,
+        services,
+      });
+      const previousRelayProtocol = activeRelayProtocol;
+      const previousBridgeServiceRegistration = activeBridgeServiceRegistration;
+      activeRelayProtocol = relayProtocol;
+      taskViewPublisher.setBridge(response.bridge);
+      if (pendingRelayProtocol === relayProtocol) pendingRelayProtocol = undefined;
+      if (pendingBridgeAbort === bridgeAbort) pendingBridgeAbort = undefined;
+      activeBridgeServiceRegistration = bridgeServiceRegistration;
+      previousRelayProtocol?.dispose();
+      previousBridgeServiceRegistration?.dispose();
+      currentWorkspaceKey = response.bridge.workspaceKey;
+      currentTaskId = response.bridge.initialTaskId;
+      await updateMobileViewState(response.bridge.workspaceKey, response.bridge.initialTaskId);
+      if (!isCurrent()) throw new Error("Workspace bridge request was superseded.");
+      return { bridge: response.bridge, services, relayProtocol };
+    } finally {
+      // 失败也必须释放在途标记，才允许既有有界恢复继续，不能留下永久切换态。
+      if (pendingBridgeAbort === bridgeAbort) pendingBridgeAbort = undefined;
+    }
   };
 
   const renderExternalRelayRoot = (
@@ -1565,7 +1658,10 @@ async function bootstrapExternalRelayWebRemoteControl(
                     .or(mobilePluginDiscoveryTelemetrySchema)
                     .safeParse(event);
                   if (parsed.success)
-                    transport.sendPayload({ zcode_type: "telemetry-report", event: parsed.data });
+                    transport.sendPayload({
+                      zcode_type: "telemetry-report",
+                      event: parsed.data,
+                    });
                 },
               },
             })}
@@ -1639,6 +1735,7 @@ async function bootstrapExternalRelayWebRemoteControl(
   const openProjectDraft = async (
     request: NonNullable<ComponentProps<typeof Root>["initialTaskDraft"]>,
     navigation: "open" | "restore" = "open",
+    recoveryNavigationGeneration?: number,
   ) => {
     const projectId = request.projectId ?? null;
     const pendingDraft =
@@ -1650,11 +1747,15 @@ async function bootstrapExternalRelayWebRemoteControl(
           })
         : null;
     const result = await openWorkspaceBridge(currentWorkspaceKey ?? "project-navigation", {
+      recoveryNavigationGeneration,
       project: {
         projectId,
         ...(request.hostId ? { hostId: request.hostId } : {}),
         ...(pendingDraft
-          ? { draftId: pendingDraft.draftId, reuseDraft: Boolean(pendingDraft.workspacePath) }
+          ? {
+              draftId: pendingDraft.draftId,
+              reuseDraft: Boolean(pendingDraft.workspacePath),
+            }
           : {}),
       },
     });
@@ -1698,7 +1799,10 @@ async function bootstrapExternalRelayWebRemoteControl(
                     .or(mobilePluginDiscoveryTelemetrySchema)
                     .safeParse(event);
                   if (parsed.success)
-                    transport.sendPayload({ zcode_type: "telemetry-report", event: parsed.data });
+                    transport.sendPayload({
+                      zcode_type: "telemetry-report",
+                      event: parsed.data,
+                    });
                 },
               },
             })}
@@ -1756,11 +1860,23 @@ async function bootstrapExternalRelayWebRemoteControl(
   bootstrapPairedSession = async (options?: {
     preferredWorkspaceKey?: string;
     preferredTaskId?: string;
+    recoveryNavigationGeneration?: number;
   }) => {
+    const recoveryNavigationGeneration =
+      options?.recoveryNavigationGeneration ?? navigationGeneration;
     const bootstrapResult = await checkDesktopVersion();
-    if (!bootstrapResult || terminated || versionGuard.isBlocked()) return;
+    if (
+      !bootstrapResult ||
+      terminated ||
+      versionGuard.isBlocked() ||
+      recoveryNavigationGeneration !== navigationGeneration
+    )
+      return;
     const savedView = options?.preferredWorkspaceKey
-      ? { activeWorkspaceKey: options.preferredWorkspaceKey, activeTaskId: options.preferredTaskId }
+      ? {
+          activeWorkspaceKey: options.preferredWorkspaceKey,
+          activeTaskId: options.preferredTaskId,
+        }
       : bootstrapResult.mobileViewState;
     const savedScope =
       savedView?.activeWorkspaceKey && !savedView.activeTaskId
@@ -1779,7 +1895,11 @@ async function bootstrapExternalRelayWebRemoteControl(
     ) {
       // 刷新会释放旧 bridge，手机独有的草稿目录随之退出 workspace 候选。
       // 同时核对当前设备的作用域与 draftId，由 Host 重新校验目录；同目录的项目草稿不能误认领。
-      await openProjectDraft({ projectId: null, hostId: "local" }, "restore");
+      await openProjectDraft(
+        { projectId: null, hostId: "local" },
+        "restore",
+        recoveryNavigationGeneration,
+      );
       return;
     }
     const selectedWorkspace = resolveWebRemoteControlRecoveryTarget(bootstrapResult, options);
@@ -1805,6 +1925,7 @@ async function bootstrapExternalRelayWebRemoteControl(
     }
 
     const result = await openWorkspaceBridge(selectedWorkspace.workspaceKey, {
+      recoveryNavigationGeneration,
       taskId: selectedWorkspace.taskId,
       taskHostId: selectedWorkspace.taskHostId,
     });
@@ -1825,7 +1946,9 @@ async function bootstrapExternalRelayWebRemoteControl(
     },
   });
   window.addEventListener("beforeunload", disposeConnection, { once: true });
-  connection.signal.addEventListener("abort", disposeConnection, { once: true });
+  connection.signal.addEventListener("abort", disposeConnection, {
+    once: true,
+  });
   transport.start();
 }
 
@@ -1844,6 +1967,25 @@ async function bootstrapWebApp() {
     return;
   }
 
+  if (import.meta.env.VITE_FENJUE_NATIVE === "1") {
+    const params = new URLSearchParams(window.location.search);
+    const deviceId = params.get("deviceId");
+    if (!deviceId || !/^[0-9a-f]{32}$/.test(deviceId)) throw new Error("Invalid native target");
+    await bootstrapExternalRelayWebRemoteControl({
+      params: {
+        deviceSid: deviceId,
+        deviceMid: deviceId,
+        deviceName: params.get("name") ?? undefined,
+      },
+      signal: new AbortController().signal,
+      getToken: async () => {
+        throw new Error("Native transport does not use official tokens");
+      },
+      onPaired() {},
+      onFailure: renderWebRemoteControlFailure,
+    });
+    return;
+  }
   if (isWebRemoteControlRoute()) {
     await remoteEntry.start();
     return;

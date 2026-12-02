@@ -108,7 +108,8 @@
 - 新增 `pendingRejections: Map<number, (err: Error) => void>`，在 `requestPromise` 入口登记（**不是**在 `doRequest` 内——覆盖 dispose 早于 Initialize 的排队请求），请求 settle 时随 `handlers.delete(id)` 一并删除。
 - `dispose(reason?: Error)`：逐一 reject（默认 `new Error("ChannelClient disposed")`，`name="ConnectionClosed"`）。签名向后兼容 `IDisposable`。
 - 事件监听 handler（`requestEvent` 注册的 emitter）不在 reject 范围内——`handlers` map 混存两类，必须用独立 map 区分。
-- `call()` 在 disposed 后本就返回 reject（`channelClient.ts:42-44`），本改动使 in-flight 语义与其一致。
+- `call()` 在 disposed 后立即reject，同样使用 `name="ConnectionClosed"`；默认在途拒绝与关闭后新调用共用错误构造，保留各自原 message。显式 `dispose(reason)` 仍将原 reason 传给在途请求，不改写业务错误。
+- 2026-12-02 Android LAN→WSS实际回归发现旧实现只给在途错误命名ConnectionClosed，后到调用仍是普通Error("ChannelClient is disposed")，导致首启取消被误判为迁移失败；通过真实Android故障场景验证两条路径一致，不恢复退役App单测。
 
 **dispose 调用点审计**（全部为连接终结路径，reject 语义正确）：
 

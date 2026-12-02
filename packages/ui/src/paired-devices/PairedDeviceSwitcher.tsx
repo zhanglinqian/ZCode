@@ -2,7 +2,10 @@ import { useTabStore } from "@/store/TabStoreProvider.js";
 import { setPendingSettingsSectionIntent } from "@/lib/settingsNavigation.js";
 import { useCallback, useEffect } from "react";
 import { ChevronsUpDownIcon, MonitorSmartphone, Settings2 } from "lucide-react";
-import { TID_PAIRED_DEVICES_OPEN, TID_PAIRED_DEVICE_SWITCHER_ITEM } from "@zcode/shared/test-ids";
+import {
+  TID_PAIRED_DEVICES_OPEN,
+  TID_PAIRED_DEVICE_SWITCHER_ITEM,
+} from "@zcode/shared/test-ids";
 import { Button } from "@/components/ui/button.js";
 import {
   DropdownMenu,
@@ -24,7 +27,10 @@ import {
   type PairedDeviceConnectionStatus,
   type SelectedDeviceId,
 } from "@/store/pairedDeviceSwitcherStore.js";
-import { pairedDeviceHostId, pairedDeviceTarget } from "@/paired-devices/index.js";
+import {
+  pairedDeviceHostId,
+  pairedDeviceTarget,
+} from "@/paired-devices/index.js";
 import { logger } from "@/logger.js";
 import { parsePairedDeviceServerTarget } from "@zcode/shared/paired-devices";
 
@@ -39,7 +45,11 @@ export function toSelectedDeviceId(value: string): SelectedDeviceId {
 function resolveLocalPlatform(): "darwin" | "win32" | "linux" {
   if (typeof navigator === "undefined") return "darwin";
   if (/windows/i.test(navigator.userAgent)) return "win32";
-  if (/linux/i.test(navigator.userAgent) && !/android/i.test(navigator.userAgent)) return "linux";
+  if (
+    /linux/i.test(navigator.userAgent) &&
+    !/android/i.test(navigator.userAgent)
+  )
+    return "linux";
   return "darwin";
 }
 const localPlatform = resolveLocalPlatform();
@@ -54,18 +64,28 @@ export function PairedDeviceSwitcher() {
   const platform = useOptionalPlatform();
   const services = useBaseWorkspaceServices();
   const supported = Boolean(platform?.listPairedDevices);
-  const selectedDeviceId = usePairedDeviceSwitcherStore((state) => state.selectedDeviceId);
-  const selectDevice = usePairedDeviceSwitcherStore((state) => state.selectDevice);
+  const selectedDeviceId = usePairedDeviceSwitcherStore(
+    (state) => state.selectedDeviceId,
+  );
+  const selectDevice = usePairedDeviceSwitcherStore(
+    (state) => state.selectDevice,
+  );
   const devices = usePairedDeviceSwitcherStore((state) => state.devices);
-  const setStoreDevices = usePairedDeviceSwitcherStore((state) => state.setDevices);
-  const statusByDevice = usePairedDeviceSwitcherStore((state) => state.connectionStatus);
+  const setStoreDevices = usePairedDeviceSwitcherStore(
+    (state) => state.setDevices,
+  );
+  const statusByDevice = usePairedDeviceSwitcherStore(
+    (state) => state.connectionStatus,
+  );
   const openSettingsTab = useTabStore((state) => state.openSettingsTab);
 
   const reload = useCallback(
     async (isCurrent: () => boolean, onConnectionSettled: () => void) => {
       // list 为 null = 平台不支持或读取失败：跳过清理与补登记，绝不能把「读不到配对列表」
       // 当成「没有配对设备」去删目录条目。
-      const list = platform?.listPairedDevices ? await platform.listPairedDevices() : null;
+      const list = platform?.listPairedDevices
+        ? await platform.listPairedDevices()
+        : null;
       if (!isCurrent()) return;
       if (!list) {
         setStoreDevices([], {});
@@ -73,13 +93,22 @@ export function PairedDeviceSwitcher() {
       }
       // 自指防护（docs/paired-devices §7.3）：目录里不应出现指向本机的条目；即使出现，
       // 也不能为它 saveHost / 维持连接（连接侧另有 selfTarget 永久错误兜底）。
-      const selfDeviceId = await platform?.getPairedDeviceSelf?.().catch(() => undefined);
+      const selfDeviceId = await platform
+        ?.getPairedDeviceSelf?.()
+        .catch(() => undefined);
+      const hostDevices = list.filter(
+        (device) => device.clientRole !== "controller",
+      );
       const knownDevices = new Set(
-        list.filter((device) => device.deviceId !== selfDeviceId?.deviceId).map((d) => d.deviceId),
+        hostDevices
+          .filter((device) => device.deviceId !== selfDeviceId?.deviceId)
+          .map((d) => d.deviceId),
       );
       const remoteProjectService = (services.windowProjectDirectory ?? services)
         .remoteProjectService;
-      const directory = await remoteProjectService?.readDirectory().catch(() => undefined);
+      const directory = await remoteProjectService
+        ?.readDirectory()
+        .catch(() => undefined);
       if (!directory || !remoteProjectService || !isCurrent()) return;
       // 残留清理（docs/paired-devices §7.3）：撤销配对只删凭据记录与连接，不删远程目录条目；
       // 对端 pair-sync 全量重声明也不触碰本地目录。目录里「配对主机但设备已不在配对列表」的
@@ -92,20 +121,22 @@ export function PairedDeviceSwitcher() {
         const paired = parsePairedDeviceServerTarget(target);
         if (!paired) continue;
         if (knownDevices.has(paired.deviceId)) continue;
-        await remoteProjectService.removeHost(host.id).catch((error: unknown) => {
-          logger.warn("[paired-device-switcher] 清理残留配对主机失败", {
-            hostId: host.id,
-            deviceId: paired.deviceId,
-            error: error instanceof Error ? error.message : String(error),
+        await remoteProjectService
+          .removeHost(host.id)
+          .catch((error: unknown) => {
+            logger.warn("[paired-device-switcher] 清理残留配对主机失败", {
+              hostId: host.id,
+              deviceId: paired.deviceId,
+              error: error instanceof Error ? error.message : String(error),
+            });
           });
-        });
       }
       // 自动保活（docs/paired-devices §7.3）：配对设备必须进 remote-projects 目录，Host 启动时的
       // runStartupReconnectBatch 才会为它建连、断线后才会重连。以前要用户点「连接」才 saveHost；
       // 现在这里补登记——saveHost 幂等（同 id 覆盖 target、保留 membershipId），只对目录里还没有
       // 或地址变了的设备写，避免每次刷新都触发一次目录变更广播。
       const known = new Map(directory.hosts.map((host) => [host.id, host]));
-      for (const device of list) {
+      for (const device of hostDevices) {
         const hostId = pairedDeviceHostId(device);
         const target = pairedDeviceTarget(device);
         if (!target) continue;
@@ -133,18 +164,24 @@ export function PairedDeviceSwitcher() {
           )
           .finally(onConnectionSettled);
       }
-      const refreshed = await remoteProjectService.readDirectory().catch(() => directory);
+      const refreshed = await remoteProjectService
+        .readDirectory()
+        .catch(() => directory);
       const next: Record<string, PairedDeviceConnectionStatus> = {};
-      for (const device of list) {
-        const host = refreshed.hosts.find((item) => item.id === pairedDeviceHostId(device));
+      for (const device of hostDevices) {
+        const host = refreshed.hosts.find(
+          (item) => item.id === pairedDeviceHostId(device),
+        );
         next[device.deviceId] = host?.connectionStatus ?? "offline";
       }
-      if (isCurrent()) setStoreDevices(list, next);
+      if (isCurrent()) setStoreDevices(hostDevices, next);
     },
     [platform, services, setStoreDevices],
   );
 
-  const directoryVersion = usePairedDeviceSwitcherStore((state) => state.directoryVersion);
+  const directoryVersion = usePairedDeviceSwitcherStore(
+    (state) => state.directoryVersion,
+  );
   useEffect(() => {
     if (!supported) return;
     let disposed = false;
@@ -163,7 +200,11 @@ export function PairedDeviceSwitcher() {
             try {
               await reload(() => !disposed, refresh);
             } catch (error) {
-              if (!disposed) logger.warn("[paired-device-switcher] 刷新配对设备状态失败", error);
+              if (!disposed)
+                logger.warn(
+                  "[paired-device-switcher] 刷新配对设备状态失败",
+                  error,
+                );
             }
           }
         } finally {
@@ -183,13 +224,18 @@ export function PairedDeviceSwitcher() {
 
   // 所选设备被撤销/消失时回到本机，避免停在一个不存在的设备上看到空列表。
   useEffect(() => {
-    if (selectedDeviceId && !devices.some((device) => device.deviceId === selectedDeviceId))
+    if (
+      selectedDeviceId &&
+      !devices.some((device) => device.deviceId === selectedDeviceId)
+    )
       selectDevice(null);
   }, [devices, selectedDeviceId, selectDevice]);
 
   if (!supported) return null;
 
-  const selected = devices.find((device) => device.deviceId === selectedDeviceId);
+  const selected = devices.find(
+    (device) => device.deviceId === selectedDeviceId,
+  );
   const selectedLabel = selected
     ? selected.displayName
     : intl.formatMessage({ id: "pairedDevices.switcher.local" });
@@ -211,7 +257,9 @@ export function PairedDeviceSwitcher() {
       data-selected-device-id={selectedDeviceId ?? LOCAL_DEVICE_VALUE}
     >
       <DevicePlatformIcon platform={selectedPlatform} className="size-4" />
-      <span className="min-w-0 flex-1 truncate text-left font-medium">{selectedLabel}</span>
+      <span className="min-w-0 flex-1 truncate text-left font-medium">
+        {selectedLabel}
+      </span>
       {devices.length > 0 ? (
         <ChevronsUpDownIcon className="size-4 shrink-0 text-foreground-subtle" />
       ) : null}
@@ -242,8 +290,13 @@ export function PairedDeviceSwitcher() {
                     data-testid={TID_PAIRED_DEVICE_SWITCHER_ITEM}
                     data-connection-status={status}
                   >
-                    <DevicePlatformIcon platform={device.platform} className="size-4" />
-                    <span className="min-w-0 flex-1 truncate">{device.displayName}</span>
+                    <DevicePlatformIcon
+                      platform={device.platform}
+                      className="size-4"
+                    />
+                    <span className="min-w-0 flex-1 truncate">
+                      {device.displayName}
+                    </span>
                     <span
                       aria-hidden="true"
                       className={`size-2 shrink-0 rounded-full ${PAIRED_DEVICE_STATUS_DOT_CLASS[status]}`}
@@ -272,11 +325,17 @@ export function PairedDeviceSwitcher() {
 
 /** 供侧栏判断：当前是否选中的是本机（本机才显示自动化/插件市场）。 */
 export function useIsLocalDeviceSelected(): boolean {
-  return usePairedDeviceSwitcherStore((state) => state.selectedDeviceId === null);
+  return usePairedDeviceSwitcherStore(
+    (state) => state.selectedDeviceId === null,
+  );
 }
 
 /** 供「新建任务」决定落点：选中的是对端时返回其 hostId，否则 undefined。 */
 export function useSelectedDeviceHostId(): string | undefined {
-  const selectedDeviceId = usePairedDeviceSwitcherStore((state) => state.selectedDeviceId);
-  return selectedDeviceId ? pairedDeviceHostId({ deviceId: selectedDeviceId }) : undefined;
+  const selectedDeviceId = usePairedDeviceSwitcherStore(
+    (state) => state.selectedDeviceId,
+  );
+  return selectedDeviceId
+    ? pairedDeviceHostId({ deviceId: selectedDeviceId })
+    : undefined;
 }

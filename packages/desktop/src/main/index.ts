@@ -59,7 +59,7 @@ import {
   shell,
   webContents,
 } from "electron";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { UtilityProcess as ElectronUtilityProcess } from "electron";
 import { spawn } from "node:child_process";
 import { join, resolve } from "node:path";
@@ -109,9 +109,16 @@ import {
   HostMessageTypes,
   InternalChannels,
 } from "@zcode/shared";
-import { logger, webRemoteControlRelayLogger, flushLocalTtftLogs } from "./logger.js";
+import {
+  logger,
+  webRemoteControlRelayLogger,
+  flushLocalTtftLogs,
+} from "./logger.js";
 import { markMainLaunchAppReady } from "./desktopLaunchMarks.js";
-import { createCuaPipFocusRouter, resolveCuaPipWindowKey } from "./cuaPipFocusRouter.js";
+import {
+  createCuaPipFocusRouter,
+  resolveCuaPipWindowKey,
+} from "./cuaPipFocusRouter.js";
 import { createDesktopTelemetryFetch } from "./desktopTelemetryFetch.js";
 import {
   acknowledgePostUpdateReleaseNotes,
@@ -148,7 +155,10 @@ import {
 import { createPrimaryWindowCoordinator } from "./primaryWindowCoordinator.js";
 import { createTempTextAttachment } from "./tempTextAttachment.js";
 import { flushMainE2ECoverage } from "./e2eCoverage.js";
-import { resolveStartupWindowBootstrap, type StartupWindowBootstrap } from "./startupWorkspace.js";
+import {
+  resolveStartupWindowBootstrap,
+  type StartupWindowBootstrap,
+} from "./startupWorkspace.js";
 import {
   createStartupDeepLinkConsumptionGate,
   type ExplicitStartupWorkspaceRequest,
@@ -170,7 +180,10 @@ import {
   executeDesktopCommand,
   showRendererCrashDialog,
 } from "@desktop/main/desktopCommandHandlers.js";
-import { clampDesktopZoomLevel, resolveDesktopZoomLevelFromFactor } from "./desktopZoom.js";
+import {
+  clampDesktopZoomLevel,
+  resolveDesktopZoomLevelFromFactor,
+} from "./desktopZoom.js";
 import {
   getDesktopMenuLabel as getDesktopMenuLabelByLocale,
   rebuildApplicationMenu,
@@ -182,7 +195,10 @@ import { resolveWindowsAppUserModelIdForFlavor } from "../../scripts/desktop-pro
 import type { DesktopWindowSize } from "./desktopWindowSize.js";
 import { maybeWarnArchitectureMismatch } from "./desktopArchitectureGuard.js";
 import { maybeBlockStartupForForceUpdate } from "./forceUpdateGuard.js";
-import { createDesktopTray, updateWindowsDesktopTrayMenu } from "./desktopTray.js";
+import {
+  createDesktopTray,
+  updateWindowsDesktopTrayMenu,
+} from "./desktopTray.js";
 import {
   createCloseToTrayCapabilityMonitor,
   resolveCloseToTrayBootstrapValue,
@@ -224,7 +240,10 @@ import {
   loadWindow,
   spawnHostProcess,
 } from "./desktopHostProcess.js";
-import { spawnCronScheduler, type CronSchedulerHandle } from "./desktopCronScheduler.js";
+import {
+  spawnCronScheduler,
+  type CronSchedulerHandle,
+} from "./desktopCronScheduler.js";
 import { createExtensionHostSupervisor } from "#src/main/extensionHostSupervisor.js";
 import {
   clearOAuthRoutesForWindow,
@@ -290,7 +309,10 @@ import {
   registerDesktopZCodeDataSizeTelemetry,
   stopDesktopZCodeDataSizeTelemetry,
 } from "./desktopZCodeDataSizeTelemetry.js";
-import { configureDesktopMcpTelemetry, reportMcpTelemetryToArms } from "./desktopMcpTelemetry.js";
+import {
+  configureDesktopMcpTelemetry,
+  reportMcpTelemetryToArms,
+} from "./desktopMcpTelemetry.js";
 import {
   configureDesktopNetworkTelemetry,
   registerDesktopNetworkTelemetry,
@@ -348,7 +370,6 @@ import {
   type RelayClient,
 } from "./paired-devices/index.js";
 import {
-  decodeLanPairingCode,
   encodeUnifiedPairingCode,
   type PairedDeviceRecord,
   type PairingRequest,
@@ -377,12 +398,19 @@ const fallbackEnabled = enablePrivateFileKeyFallback({
     const detail = { ...event, platform: process.platform };
     if (status === "reset")
       logger.info("[credential] 凭据密钥不可用，已备份并重置凭据存储", detail);
-    else if (status === "failed") logger.warn("[credential] 凭据存储自动重置失败", detail);
-    else logger.info("[credential] 凭据存储自动重置已放弃（锁内复核不再满足）", detail);
+    else if (status === "failed")
+      logger.warn("[credential] 凭据存储自动重置失败", detail);
+    else
+      logger.info(
+        "[credential] 凭据存储自动重置已放弃（锁内复核不再满足）",
+        detail,
+      );
   },
 });
 if (!fallbackEnabled) {
-  logger.warn("[credential] 凭据已在回退开启前被访问，本次进程保持系统凭据库规则");
+  logger.warn(
+    "[credential] 凭据已在回退开启前被访问，本次进程保持系统凭据库规则",
+  );
 }
 
 registerLocalMediaPreviewScheme(protocol, [
@@ -394,7 +422,10 @@ const localMediaPreviewPathRegistry = createLocalMediaPreviewPathRegistry();
 // e2e 由 Chromedriver 管理远程调试端口；如果这里继续固定到 9229，
 // 会和开发态已打开的 ZCode Dev 抢端口，导致 WebDriver session 创建前白屏超时。
 // 仅本地开发运行默认开启远程调试端口，并允许 e2e 通过环境变量交给 Chromedriver 接管。
-if (!app.isPackaged && process.env.ZCODE_DISABLE_FIXED_REMOTE_DEBUGGING_PORT !== "1") {
+if (
+  !app.isPackaged &&
+  process.env.ZCODE_DISABLE_FIXED_REMOTE_DEBUGGING_PORT !== "1"
+) {
   app.commandLine.appendSwitch("remote-debugging-port", "9229");
 }
 
@@ -435,7 +466,8 @@ const linuxDesktopIntegrationIconPath =
 // 以前要等 whenReady 异步读完设置才赋值，这之前发出的请求（远控 notification/status、遥测等）
 // 都带 X-Client-Language=zh-CN。首次启动没有设置文件时，在 app ready 后按系统语言确定。
 const bootstrapApplicationLocale = readBootstrapApplicationLocale();
-let currentApplicationLocale: Locale = bootstrapApplicationLocale ?? DEFAULT_LOCALE;
+let currentApplicationLocale: Locale =
+  bootstrapApplicationLocale ?? DEFAULT_LOCALE;
 // 界面语言是否已确定（持久化设置 / 系统语言 / renderer 推送三者之一）。未确定前，
 // 可选带语言头的请求一律不带 X-Client-Language，不能拿 DEFAULT_LOCALE 冒充用户语言。
 let applicationLocaleResolved = bootstrapApplicationLocale !== undefined;
@@ -466,40 +498,50 @@ function reconcileKeepAwakeBlocker(): void {
   const shouldBlock = keepAwakeWhileRunning;
   if (shouldBlock && powerSaveBlockerId === null) {
     powerSaveBlockerId = powerSaveBlocker.start("prevent-app-suspension");
-    logger.info(`[keep-awake] powerSaveBlocker started id=${powerSaveBlockerId}`);
+    logger.info(
+      `[keep-awake] powerSaveBlocker started id=${powerSaveBlockerId}`,
+    );
   } else if (!shouldBlock && powerSaveBlockerId !== null) {
     try {
       powerSaveBlocker.stop(powerSaveBlockerId);
     } catch {
       // 忽略：id 可能已失效。
     }
-    logger.info(`[keep-awake] powerSaveBlocker stopped id=${powerSaveBlockerId}`);
+    logger.info(
+      `[keep-awake] powerSaveBlocker stopped id=${powerSaveBlockerId}`,
+    );
     powerSaveBlockerId = null;
   }
 }
 
-const embeddedBrowserDialogController = new EmbeddedBrowserJavaScriptDialogController({
-  iconPath,
-  getLocale: () => currentApplicationLocale,
-  logger,
-});
-ipcMain.on(PlatformChannels.EmbeddedBrowserJavaScriptDialog, (event, payload: unknown) => {
-  event.returnValue = embeddedBrowserDialogController.handleDialogRequest(
-    event.sender.id,
-    event.senderFrame?.url ?? "",
-    payload,
-  );
-});
+const embeddedBrowserDialogController =
+  new EmbeddedBrowserJavaScriptDialogController({
+    iconPath,
+    getLocale: () => currentApplicationLocale,
+    logger,
+  });
+ipcMain.on(
+  PlatformChannels.EmbeddedBrowserJavaScriptDialog,
+  (event, payload: unknown) => {
+    event.returnValue = embeddedBrowserDialogController.handleDialogRequest(
+      event.sender.id,
+      event.senderFrame?.url ?? "",
+      payload,
+    );
+  },
+);
 // browser-use CDP-on-guest pivot：main 进程按 key 管理 `<webview>` guest 的
 // webContents + CDP，为 executor 提供 ControlledView。所有 execute/attach 出口都走这里。
 // BrowserGuestManager 虽是 main singleton，但 tab owner 带 window/workspace/session/generation；
 // create/close 只投递到 owner window，禁止旧的全窗口广播造成跨窗口 attach。
-const browserScreenshotSurfaceCoordinator = createDesktopBrowserScreenshotSurfaceCoordinator({
-  fromId: (windowId) => BrowserWindow.fromId(windowId),
-  fromWebContentsId: (webContentsId) => webContents.fromId(webContentsId) ?? null,
-  log: (message) => logger.debug(message),
-  warn: (message) => logger.warn(message),
-});
+const browserScreenshotSurfaceCoordinator =
+  createDesktopBrowserScreenshotSurfaceCoordinator({
+    fromId: (windowId) => BrowserWindow.fromId(windowId),
+    fromWebContentsId: (webContentsId) =>
+      webContents.fromId(webContentsId) ?? null,
+    log: (message) => logger.debug(message),
+    warn: (message) => logger.warn(message),
+  });
 const browserGuestManager = new BrowserGuestManager(
   (msg) => logger.debug(msg),
   undefined,
@@ -517,7 +559,9 @@ const browserGuestManager = new BrowserGuestManager(
     if (win && !win.isDestroyed()) {
       win.webContents.send(PlatformChannels.BrowserViewReady, {
         workspaceKey: owner.workspaceKey,
-        ...(owner.remoteSessionId ? { remoteSessionId: owner.remoteSessionId } : {}),
+        ...(owner.remoteSessionId
+          ? { remoteSessionId: owner.remoteSessionId }
+          : {}),
         sessionId: owner.sessionId,
         tabId,
         browserId: owner.browserId,
@@ -544,7 +588,9 @@ const browserGuestManager = new BrowserGuestManager(
     if (win && !win.isDestroyed()) {
       win.webContents.send(PlatformChannels.BrowserViewViewportChanged, {
         workspaceKey: owner.workspaceKey,
-        ...(owner.remoteSessionId ? { remoteSessionId: owner.remoteSessionId } : {}),
+        ...(owner.remoteSessionId
+          ? { remoteSessionId: owner.remoteSessionId }
+          : {}),
         sessionId: owner.sessionId,
         tabId,
         browserId: owner.browserId,
@@ -554,7 +600,9 @@ const browserGuestManager = new BrowserGuestManager(
     }
   },
   (base64Png, target) => {
-    const source = nativeImage.createFromBuffer(Buffer.from(base64Png, "base64"));
+    const source = nativeImage.createFromBuffer(
+      Buffer.from(base64Png, "base64"),
+    );
     if (source.isEmpty()) return undefined;
     const resized = source.resize({
       width: target.width,
@@ -603,13 +651,17 @@ const browserGuestManager = new BrowserGuestManager(
     warn: (message) => logger.warn(message),
     recording: {
       createRecorder: (input) =>
-        createElectronBrowserWebmRecorder(input, (message) => logger.debug(message)),
+        createElectronBrowserWebmRecorder(input, (message) =>
+          logger.debug(message),
+        ),
     },
   },
   // 隐藏窗口截图的透明 presentation：capture 期间 showInactive + opacity 0 主动要帧。
   (windowId) => BrowserWindow.fromId(windowId),
 );
-setBrowserUseGuestWebContentsIdsProvider(() => browserGuestManager.listGuestWebContentsIds());
+setBrowserUseGuestWebContentsIdsProvider(() =>
+  browserGuestManager.listGuestWebContentsIds(),
+);
 
 // browser-use：带诊断日志地执行 browser 命令（两处 spawnHostProcess wiring 共用）。
 // 打入口/出口便于定位卡点（如 navigate loadURL 挂起、CDP 报错等）。
@@ -630,7 +682,9 @@ async function runBrowserCommandOnView(params: {
   sessionContext?: "live" | "cached";
   command: unknown;
 }): Promise<{ ok: boolean; [k: string]: unknown }> {
-  const endDialogAutomation = embeddedBrowserDialogController.beginAutomation(params.win.id);
+  const endDialogAutomation = embeddedBrowserDialogController.beginAutomation(
+    params.win.id,
+  );
   const command = params.command as { method?: string; tabId?: unknown } | null;
   const method = command?.method ?? "?";
   const workspaceKey =
@@ -644,7 +698,9 @@ async function runBrowserCommandOnView(params: {
     if (params.win.isDestroyed()) return;
     params.win.webContents.send(PlatformChannels.BrowserViewOperation, {
       workspaceKey,
-      ...(params.remoteSessionId ? { remoteSessionId: params.remoteSessionId } : {}),
+      ...(params.remoteSessionId
+        ? { remoteSessionId: params.remoteSessionId }
+        : {}),
       sessionId: params.sessionId,
       tabId,
       browserId: params.browserId ?? "legacy-iab",
@@ -669,7 +725,9 @@ async function runBrowserCommandOnView(params: {
         workspaceKey,
         sessionId: params.sessionId,
         ...(params.turnId ? { turnId: params.turnId } : {}),
-        ...(params.remoteSessionId ? { remoteSessionId: params.remoteSessionId } : {}),
+        ...(params.remoteSessionId
+          ? { remoteSessionId: params.remoteSessionId }
+          : {}),
         clientMode: params.clientMode ?? "desktop-continuous",
       },
       params.command as Parameters<typeof browserGuestManager.execute>[1],
@@ -696,7 +754,10 @@ let currentDesktopZoomLevel = 0;
 let currentDesktopWindowSize: DesktopWindowSize | undefined;
 const preloadPath = join(import.meta.dirname, "../preload/index.cjs");
 const settingsFile = resolveZCodeDataRootPath("v2/setting.json");
-let activeAppShutdownPolicy = resolveAppShutdownPolicy("normal", process.platform);
+let activeAppShutdownPolicy = resolveAppShutdownPolicy(
+  "normal",
+  process.platform,
+);
 let activeAppShutdownKind: AppShutdownKind | null = null;
 const WINDOWS_AGENT_FORCE_KILL_TIMEOUT_MS = 2_000;
 
@@ -704,13 +765,18 @@ const broadcastHub = new BroadcastHub();
 const taskRealtimeBus = new TaskRealtimeBus({ logger });
 // 内存诊断计数器：desktopResourceTelemetry 每 60s collect
 // 一次写主日志。will-download 监听数用于观察关窗后 defaultSession 是否残留监听。
-mainMemoryDiagnosticsRegistry.register("taskBus", () => taskRealtimeBus.collectMemoryDiagnostics());
-mainMemoryDiagnosticsRegistry.register("broadcast", () => broadcastHub.collectMemoryDiagnostics());
+mainMemoryDiagnosticsRegistry.register("taskBus", () =>
+  taskRealtimeBus.collectMemoryDiagnostics(),
+);
+mainMemoryDiagnosticsRegistry.register("broadcast", () =>
+  broadcastHub.collectMemoryDiagnostics(),
+);
 mainMemoryDiagnosticsRegistry.register("guest", () =>
   browserGuestManager.collectMemoryDiagnostics(),
 );
 mainMemoryDiagnosticsRegistry.register("app", () => ({
-  windows: BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed()).length,
+  windows: BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed())
+    .length,
   willDownloadListeners: session.defaultSession.listenerCount("will-download"),
 }));
 const hostProcessLocalEnv = loadHostProcessEnvFromLocalFiles();
@@ -793,7 +859,10 @@ const cuaPipFocusRouter = createCuaPipFocusRouter({
   },
 });
 const hostRunningTaskCountMap = new Map<ElectronUtilityProcess, number>();
-const hostQuitBlockersMap = new Map<ElectronUtilityProcess, HostQuitBlocker[]>();
+const hostQuitBlockersMap = new Map<
+  ElectronUtilityProcess,
+  HostQuitBlocker[]
+>();
 const windowsCuaOperationIndicator = createWindowsCuaOperationIndicator({
   platform: process.platform,
   getLocale: () => currentApplicationLocale,
@@ -806,18 +875,19 @@ let preinstalledToolsProcess: PreinstalledToolsProcessHandle | undefined;
 // 全 App 唯一的扩展进程监管器（docs/plugins/extension-host.md §12.1）。
 // 先于任何窗口创建，以便登记每个 Window Host；扩展进程在首个 Window Host 就绪时才拉起。
 // 每次启动扩展进程前读一次设置页的网络出口（§18.1 H3）；读取发生在拉起时，晚于 mainSettingService 初始化。
-let extensionHostSupervisor: ReturnType<typeof createExtensionHostSupervisor> | null =
-  createExtensionHostSupervisor({
-    logger,
-    readNetworkSettings: async () => {
-      const settings = await mainSettingService.get();
-      return {
-        httpProxy: settings.httpProxy,
-        noProxy: settings.httpProxyNoProxy,
-        caCertPath: settings.httpProxyCaCertPath,
-      };
-    },
-  });
+let extensionHostSupervisor: ReturnType<
+  typeof createExtensionHostSupervisor
+> | null = createExtensionHostSupervisor({
+  logger,
+  readNetworkSettings: async () => {
+    const settings = await mainSettingService.get();
+    return {
+      httpProxy: settings.httpProxy,
+      noProxy: settings.httpProxyNoProxy,
+      caCertPath: settings.httpProxyCaCertPath,
+    };
+  },
+});
 // host → main 的定时任务派发结果，转交给 scheduler 结算。经模块变量转发以避免 spawn 顺序耦合。
 function forwardCronRunResult(
   result: Parameters<CronSchedulerHandle["handleCronRunResult"]>[0],
@@ -853,7 +923,8 @@ const closingUpdateStatusWindows = new WeakSet<BrowserWindow>();
 const UPDATE_STATUS_WINDOW_WIDTH = 512;
 const UPDATE_STATUS_WINDOW_COMPACT_HEIGHT = 205;
 const UPDATE_STATUS_WINDOW_PROGRESS_HEIGHT = 224;
-const UPDATE_STATUS_WINDOW_READY_HEIGHT = UPDATE_STATUS_WINDOW_PROGRESS_HEIGHT - 54;
+const UPDATE_STATUS_WINDOW_READY_HEIGHT =
+  UPDATE_STATUS_WINDOW_PROGRESS_HEIGHT - 54;
 const UPDATE_STATUS_WINDOW_TRAFFIC_LIGHT_POSITION = { x: 10, y: 10 } as const;
 const mainSettingService = createSettingService();
 const webRemoteControlCredentialService = createCredentialService();
@@ -868,7 +939,9 @@ async function resolveCurrentZCodeEndpointOrigin() {
     overrideOrigin: (await mainSettingService.get()).zcodeEndpointOrigin,
   });
 }
-let desktopContextPromptRollout: ReturnType<typeof createDesktopContextPromptRollout> | undefined;
+let desktopContextPromptRollout:
+  | ReturnType<typeof createDesktopContextPromptRollout>
+  | undefined;
 function resolveDesktopContextPromptEnabledForHost(): boolean {
   const rollout = desktopContextPromptRollout;
   if (!rollout) {
@@ -901,28 +974,39 @@ function awaitFirstHostSpawnDecision(): Promise<void> {
       const decision = await rollout.awaitFirstDecision(
         DESKTOP_FIRST_HOST_SPAWN_DECISION_TIMEOUT_MS,
       );
-      logger.info("[desktop-context-prompt] first host spawn decision resolved", {
-        enabled: decision.enabled,
-        configVersion: decision.configVersion,
-      });
+      logger.info(
+        "[desktop-context-prompt] first host spawn decision resolved",
+        {
+          enabled: decision.enabled,
+          configVersion: decision.configVersion,
+        },
+      );
     } catch (error) {
       // awaitFirstDecision 永不 reject（refresh 内部已 catch + timeout 回退快照），此处仅兜底。
-      logger.warn("[desktop-context-prompt] first host spawn decision failed, fail-open", {
-        error,
-      });
+      logger.warn(
+        "[desktop-context-prompt] first host spawn decision failed, fail-open",
+        {
+          error,
+        },
+      );
     }
   })();
   return firstHostSpawnDecisionPromise;
 }
 const appTelemetryCore = createTelemetryCore({
   loadUserId: createTelemetryUserIdLoader(appTelemetryCredentialService),
-  loadAuthorization: createTelemetryAuthorizationLoader(appTelemetryCredentialService),
-  loadMarketingParams: createTelemetryMarketingParamsLoader(appTelemetryCredentialService),
+  loadAuthorization: createTelemetryAuthorizationLoader(
+    appTelemetryCredentialService,
+  ),
+  loadMarketingParams: createTelemetryMarketingParamsLoader(
+    appTelemetryCredentialService,
+  ),
   resolveZCodeEndpointOrigin: resolveCurrentZCodeEndpointOrigin,
   // 遥测的语言取 Main 的实时界面语言，不用 renderer 的 Intl 系统语言；未确定前不覆盖。
   resolveClientLanguage: resolveKnownApplicationLocale,
   fetchImpl: createDesktopTelemetryFetch({
-    fetch: (input, init) => net.fetch(input instanceof URL ? input.toString() : input, init),
+    fetch: (input, init) =>
+      net.fetch(input instanceof URL ? input.toString() : input, init),
   }),
 });
 const appTelemetryRuntime = createAppTelemetryRuntime({
@@ -930,8 +1014,8 @@ const appTelemetryRuntime = createAppTelemetryRuntime({
   appLaunchCoordinator,
 });
 
-const reportRemoteConversationTelemetry = createRemoteConversationTelemetryDispatcher(
-  async (event) => {
+const reportRemoteConversationTelemetry =
+  createRemoteConversationTelemetryDispatcher(async (event) => {
     const locale = Intl.DateTimeFormat().resolvedOptions();
     const context = appTelemetryRuntime.getLatestRendererContext() ?? {
       clientTimezone: locale.timeZone,
@@ -940,11 +1024,12 @@ const reportRemoteConversationTelemetry = createRemoteConversationTelemetryDispa
       screenResolution: "",
     };
     await appTelemetryCore.reportEvent({ ...event, context });
-  },
-  appTelemetryCore.trackPendingReport,
-);
+  }, appTelemetryCore.trackPendingReport);
 
-function reportRemoteUsageEventForRenderer(rendererId: number, event: TelemetryEventPayload): void {
+function reportRemoteUsageEventForRenderer(
+  rendererId: number,
+  event: TelemetryEventPayload,
+): void {
   const context =
     appTelemetryRuntime.getRendererContext(rendererId) ??
     appTelemetryRuntime.getLatestRendererContext();
@@ -989,7 +1074,10 @@ const remoteSessionManager = createRemoteWorkspaceSessionManager({
   logger,
   windowHostProcessMap,
   resolveRemoteAssetDirs: () =>
-    resolveRemoteAssetDirs({ locale: currentApplicationLocale }, hostProcessLocalEnv),
+    resolveRemoteAssetDirs(
+      { locale: currentApplicationLocale },
+      hostProcessLocalEnv,
+    ),
   resolveWslTarget: resolveCanonicalWslTarget,
   reportRemoteConnectionStateChanged: reportRemoteConnectionStateChangedToArms,
   reportRemoteDisconnect: reportRemoteDisconnectToArms,
@@ -997,27 +1085,81 @@ const remoteSessionManager = createRemoteWorkspaceSessionManager({
 });
 
 // 复用既有只读账号入口；HTTP 由 main 的 Node fetch 执行，不触发 host OAuth 登出。
-const loadRemoteControlUserId = createTelemetryUserIdLoader(webRemoteControlCredentialService);
+const loadRemoteControlUserId = createTelemetryUserIdLoader(
+  webRemoteControlCredentialService,
+);
 const loadRemoteControlAuthorization = createTelemetryAuthorizationLoader(
   webRemoteControlCredentialService,
 );
-const webRemoteControlSharedHostAttachments = createWebRemoteControlSharedHostAttachments({
-  windowHostProcessMap,
-  attachRemoteWorkspaceSessionHost: remoteSessionManager.attachRemoteWorkspaceSessionHost,
-  logger,
-});
+const webRemoteControlSharedHostAttachments =
+  createWebRemoteControlSharedHostAttachments({
+    windowHostProcessMap,
+    attachRemoteWorkspaceSessionHost:
+      remoteSessionManager.attachRemoteWorkspaceSessionHost,
+    logger,
+  });
 // 配对设备入站入口（多设备统一管理）。桌面端默认开启：没有它本机就不能被其他设备配对。
 // 固定端口让已配对的对端在重启后仍能直连；端口被占用时退回系统分配端口（配对码里会带实际端口）。
 const DEFAULT_PAIRED_DEVICE_PORT = 47310;
 const pairedDeviceStore = createPairedDeviceStore();
+const pairedDeviceInviteCredentials = createCredentialService();
+const PAIRED_DEVICE_INVITE_KEY = "paired-devices:invite:v3";
+type StoredPairedDeviceInvite = { token: string; code: string };
+let inviteWriteChain: Promise<unknown> = Promise.resolve();
+async function readStoredPairedDeviceInvite(): Promise<StoredPairedDeviceInvite | null> {
+  const values = await pairedDeviceInviteCredentials.loadMany([PAIRED_DEVICE_INVITE_KEY]);
+  if (!values[PAIRED_DEVICE_INVITE_KEY]) return null;
+  try {
+    const value: unknown = JSON.parse(values[PAIRED_DEVICE_INVITE_KEY]!);
+    if (typeof value === "object" && value !== null &&
+      typeof (value as StoredPairedDeviceInvite).token === "string" &&
+      typeof (value as StoredPairedDeviceInvite).code === "string") return value as StoredPairedDeviceInvite;
+  } catch { /* 损坏凭据将触发新码生成 */ }
+  return null;
+}
 const configuredPairedDevicePort = Number.parseInt(
   process.env["ZCODE_PAIRED_DEVICES_INBOUND_PORT"] ?? "",
   10,
 );
 function createPairedDeviceAcceptor(port: number): PairedDeviceInboundAcceptor {
   return startInboundPairedDeviceAcceptor({
+    onMobileSession: async ({ deviceId, sessionId, send }) => {
+      const primary = getApplicationWindowsExcludingCuaIndicator()[0];
+      if (!primary) throw new Error("paired-device.hostUnavailable");
+      const workspaces = pairedMobileWorkspaces.get(primary.id) ?? [];
+      const context =
+        workspaces.find((candidate) => candidate.kind === "local") ??
+        workspaces[0];
+      if (!context) throw new Error("paired-device.workspaceUnavailable");
+      const manager = createPairedMobileManager();
+      manager.syncAvailableWorkspaces(primary.id, workspaces);
+      const session = await manager.attachAuthenticatedPairedSession({
+        windowId: primary.id,
+        deviceId,
+        context,
+        transport: { start() {}, dispose() {}, sendPayload: send },
+      });
+      pairedMobileManagers.set(sessionId, manager);
+      const dispose = async () => {
+        pairedMobileManagers.delete(sessionId);
+        primary.removeListener("closed", closed);
+        await session.dispose();
+        manager.disposeNotifications();
+      };
+      const closed = () => {
+        void dispose();
+      };
+      primary.once("closed", closed);
+      return { acceptPayload: session.acceptPayload, dispose };
+    },
     identity: getOrCreateDeviceIdentity,
-    resolvePeerPublicKey: pairedDeviceStore.resolvePublicKey,
+    resolvePeerRecord: pairedDeviceStore.resolveRecord,
+    isPairingTokenValid: async (token, deviceId) => {
+      const invite = await readStoredPairedDeviceInvite();
+      if (!invite || invite.token !== token) return false;
+      const identity = await getOrCreateDeviceIdentity();
+      return identity.deviceId === deviceId;
+    },
     savePeer: (record) =>
       pairedDeviceStore.upsert(record).then(() => {
         // 局域网配对不经中继：本机落库后向中继声明这条配对关系（docs/paired-devices §7.2）。
@@ -1027,7 +1169,9 @@ function createPairedDeviceAcceptor(port: number): PairedDeviceInboundAcceptor {
       presentIncomingPairedDevicePairing(pending.request, pending.resolve),
     getPrimaryHostProcess: () => {
       const [primaryWindow] = BrowserWindow.getAllWindows();
-      return primaryWindow ? windowHostProcessMap.get(primaryWindow.webContents.id) : undefined;
+      return primaryWindow
+        ? windowHostProcessMap.get(primaryWindow.webContents.id)
+        : undefined;
     },
     port,
     logger,
@@ -1039,12 +1183,16 @@ const pairedDeviceInboundAcceptor = createPairedDeviceAcceptor(
     : DEFAULT_PAIRED_DEVICE_PORT,
 );
 // 端口冲突回退后 acceptor 实例会更换，所有入口都经这个引用取当前实例。
-const pairedDeviceInboundAcceptorRef: { current: PairedDeviceInboundAcceptor } = {
-  current: pairedDeviceInboundAcceptor,
-};
+const pairedDeviceInboundAcceptorRef: { current: PairedDeviceInboundAcceptor } =
+  {
+    current: pairedDeviceInboundAcceptor,
+  };
 let pairedDeviceInboundPortValue: number | null = null;
 // 等待用户裁决的配对申请；acceptor 的 60 秒超时会自行清理并关闭连接，这里只做幂等删除。
-const incomingPairingResolvers = new Map<string, (accept: boolean) => Promise<boolean>>();
+const incomingPairingResolvers = new Map<
+  string,
+  (accept: boolean) => Promise<boolean>
+>();
 void pairedDeviceInboundAcceptor
   .start()
   .catch(async (error: unknown) => {
@@ -1059,7 +1207,8 @@ void pairedDeviceInboundAcceptor
   })
   .then((result) => {
     pairedDeviceInboundPortValue = result?.port ?? null;
-    if (pairedDeviceInboundPortValue) startPairedDeviceLanDiscovery(pairedDeviceInboundPortValue);
+    if (pairedDeviceInboundPortValue)
+      startPairedDeviceLanDiscovery(pairedDeviceInboundPortValue);
   })
   .catch((error: unknown) => {
     logger.error("[paired-devices] failed to start inbound acceptor", error);
@@ -1075,7 +1224,9 @@ function startPairedDeviceLanDiscovery(port: number): void {
       pairedDeviceLanDiscovery.onUpdated(() => {
         for (const win of BrowserWindow.getAllWindows()) {
           if (!win.isDestroyed())
-            win.webContents.send(PlatformChannels.DiscoveredPairedDevicesChanged);
+            win.webContents.send(
+              PlatformChannels.DiscoveredPairedDevicesChanged,
+            );
         }
         // 已配对设备出现在局域网里：更新它的直连地址，连接时优先直连。
         const found = pairedDeviceLanDiscovery?.list() ?? [];
@@ -1084,9 +1235,12 @@ function startPairedDeviceLanDiscovery(port: number): void {
           .then((records) =>
             Promise.all(
               records.flatMap((record) => {
-                const hit = found.find((item) => item.deviceId === record.deviceId);
+                const hit = found.find(
+                  (item) => item.deviceId === record.deviceId,
+                );
                 return hit &&
-                  (record.lanEndpoint?.host !== hit.host || record.lanEndpoint?.port !== hit.port)
+                  (record.lanEndpoint?.host !== hit.host ||
+                    record.lanEndpoint?.port !== hit.port)
                   ? [
                       pairedDeviceStore.upsert({
                         ...record,
@@ -1116,11 +1270,15 @@ app.on("will-quit", () => {
 });
 
 // 配对设备的 renderer ↔ main 通道。Main 只做设备目录、配对裁决与 acceptor 的转发，不持业务状态。
-ipcMain.handle(PlatformChannels.ListPairedDevices, () => pairedDeviceStore.list());
+ipcMain.handle(PlatformChannels.ListPairedDevices, () =>
+  pairedDeviceStore.list(),
+);
 // 中枢殿中继客户端（Main 侧）：承担「被配对」与「被连接」的入站方向；发起方的出站连接由 Host 自己的客户端完成。
 let pairedDeviceRelay: RelayClient | undefined;
 /** 把一条已在本机落库的配对关系声明给中继；两侧都声明后中继才放行字节流。中继未连上时静默跳过。 */
-function syncPairedDeviceToRelay(deviceId: PairedDeviceRecord["deviceId"]): void {
+function syncPairedDeviceToRelay(
+  deviceId: PairedDeviceRecord["deviceId"],
+): void {
   pairedDeviceRelay?.syncPair(deviceId);
 }
 function startPairedDeviceRelay(): void {
@@ -1139,36 +1297,65 @@ function startPairedDeviceRelay(): void {
           void pairedDeviceStore
             .list()
             .then((records) => {
-              for (const record of records) syncPairedDeviceToRelay(record.deviceId);
+              for (const record of records)
+                syncPairedDeviceToRelay(record.deviceId);
             })
             .catch((error: unknown) =>
-              logger.warn("[paired-devices] failed to sync pairs to relay", error),
+              logger.warn(
+                "[paired-devices] failed to sync pairs to relay",
+                error,
+              ),
             );
         },
         onIncomingStream: (stream) =>
           pairedDeviceInboundAcceptorRef.current.handleRelayStream(stream),
         onPairingRequest: (pending) => {
-          // 两条路由必须消费同一令牌；缺少令牌也拒绝，不能拆出 relay 码绕过一次性规则。
-          if (
-            !pending.request.pairingToken ||
-            !pairedDeviceInboundAcceptorRef.current.claimPairingCode(pending.request.pairingToken)
-          ) {
-            void pending.resolve(false);
-            return;
-          }
-          void presentRelayPairingRequest(pending).catch((error: unknown) => {
-            logger.warn("[paired-devices] relay pairing request failed", error);
-            void pending.resolve(false);
-          });
+          // 中继只转发长期令牌；Main 凭据中的同一令牌是唯一校验事实源。
+          void readStoredPairedDeviceInvite()
+            .then((invite) => {
+              if (!invite || invite.token !== pending.request.pairingToken) {
+                void pending.resolve(false);
+                return;
+              }
+              void presentRelayPairingRequest(pending).catch(
+                (error: unknown) => {
+                  logger.warn(
+                    "[paired-devices] relay pairing request failed",
+                    error,
+                  );
+                  void pending.resolve(false);
+                },
+              );
+            })
+            .catch((error: unknown) => {
+              logger.warn(
+                "[paired-devices] pairing invite validation failed",
+                error,
+              );
+              void pending.resolve(false);
+            });
         },
         onRevoked: (byDeviceId) => {
           // 对端撤销了配对：只删除本机记录，不再回传撤销（否则两端会互相通知个不停）。
-          logger.info(`[paired-devices] pairing revoked by remote device=${byDeviceId}`);
+          logger.info(
+            `[paired-devices] pairing revoked by remote device=${byDeviceId}`,
+          );
           void pairedDeviceStore
             .remove(byDeviceId)
-            .catch((error: unknown) =>
-              logger.warn("[paired-devices] failed to apply remote revoke", error),
-            );
+            .then(() =>
+              pairedDeviceInboundAcceptorRef.current.disconnectDevice(
+                byDeviceId,
+              ),
+            )
+            .catch((error: unknown) => {
+              pairedDeviceInboundAcceptorRef.current.disconnectDevice(
+                byDeviceId,
+              );
+              logger.warn(
+                "[paired-devices] failed to apply remote revoke",
+                error,
+              );
+            });
         },
       });
       pairedDeviceRelay = client;
@@ -1214,28 +1401,30 @@ ipcMain.handle(PlatformChannels.GetPairedDeviceSelf, async () => {
     relayOnline: pairedDeviceRelay?.online === true,
   };
 });
-ipcMain.handle(PlatformChannels.CreatePairedDevicePairingCode, async () => {
+type PairedDevicePairingCodeResult =
+  | { success: true; code: string; expiresAt: number }
+  | { success: false; error: string };
+let pairingCodeGeneration: Promise<PairedDevicePairingCodeResult> | null = null;
+
+async function createPairedDevicePairingCode(refresh: boolean): Promise<PairedDevicePairingCodeResult> {
   try {
-    const { code, expiresAt } = await pairedDeviceInboundAcceptorRef.current.createPairingCode();
-    // 中继码只在已配置且已鉴权时提供；拿不到不影响局域网卡。
+    const saved = await readStoredPairedDeviceInvite();
+    if (saved && !refresh) return { success: true, code: saved.code, expiresAt: Number.MAX_SAFE_INTEGER };
+    const token = randomBytes(16).toString("hex");
+    const lan = await pairedDeviceInboundAcceptorRef.current.createPairingCode(token);
     const relayCode = pairedDeviceRelay?.online
       ? await Promise.race([
-          pairedDeviceRelay.createPairingCode().catch(() => null),
+          pairedDeviceRelay.createPairingCode({ persistent: true }).catch(() => null),
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
         ])
       : null;
-    const lan = decodeLanPairingCode(code);
-    if (!lan) throw new Error("paired-device.pair.invalidCode");
-    const unifiedExpiresAt = Math.min(expiresAt, relayCode?.expiresAt ?? expiresAt);
     return {
       success: true,
       code: encodeUnifiedPairingCode({
-        v: 2,
-        lan,
-        expiresAt: unifiedExpiresAt,
+        ...lan,
         ...(relayCode ? { relayCode: relayCode.code } : {}),
       }),
-      expiresAt: unifiedExpiresAt,
+      expiresAt: Number.MAX_SAFE_INTEGER,
     };
   } catch (error) {
     return {
@@ -1243,7 +1432,35 @@ ipcMain.handle(PlatformChannels.CreatePairedDevicePairingCode, async () => {
       error: error instanceof Error ? error.message : String(error),
     };
   }
-});
+}
+
+ipcMain.handle(
+  PlatformChannels.CreatePairedDevicePairingCode,
+  async (_event, options: { refresh?: boolean } = {}) => {
+    // 修复依据：设置面板会随导航卸载；让 Main 持有当前码，避免重进设置时暗中轮换已分享的码。
+    if (pairingCodeGeneration) return pairingCodeGeneration;
+
+    const generation = inviteWriteChain.then(async () => {
+      const result = await createPairedDevicePairingCode(options.refresh === true);
+      if (result.success) {
+        const decoded = result.code;
+        // 持久化完整可分享码及校验令牌；凭据服务使用系统安全存储。
+        const payload = JSON.parse(Buffer.from(decoded.slice(4), "base64url").toString("utf8")) as { token: string };
+        await pairedDeviceInviteCredentials.updateMany({
+          [PAIRED_DEVICE_INVITE_KEY]: JSON.stringify({ token: payload.token, code: result.code }),
+        });
+      }
+      return result;
+    });
+    pairingCodeGeneration = generation;
+    try {
+      return await generation;
+    } finally {
+      inviteWriteChain = generation.catch(() => undefined);
+      if (pairingCodeGeneration === generation) pairingCodeGeneration = null;
+    }
+  },
+);
 ipcMain.handle(
   PlatformChannels.SetPairedDeviceRelayUrl,
   async (_event, payload: { url: string }) => {
@@ -1323,7 +1540,9 @@ ipcMain.handle(
         logger.warn("[paired-devices] relay revoke failed", error);
       }
     }
-    await revokePairedDevice(payload.deviceId);
+    await revokePairedDevice(payload.deviceId, () =>
+      pairedDeviceInboundAcceptorRef.current.disconnectDevice(payload.deviceId),
+    );
   },
 );
 function presentIncomingPairedDevicePairing(
@@ -1337,9 +1556,15 @@ function presentIncomingPairedDevicePairing(
     return;
   }
   incomingPairingResolvers.set(request.pairRequestId, resolve);
-  const timer = setTimeout(() => incomingPairingResolvers.delete(request.pairRequestId), 65_000);
+  const timer = setTimeout(
+    () => incomingPairingResolvers.delete(request.pairRequestId),
+    65_000,
+  );
   timer.unref();
-  primaryWindow.webContents.send(PlatformChannels.PairedDevicePairingRequested, request);
+  primaryWindow.webContents.send(
+    PlatformChannels.PairedDevicePairingRequested,
+    request,
+  );
 }
 const deviceMid = ensureDesktopDeviceMidSync();
 // 帮助和灰度共用当前凭据来源，但分别维护各自裁剪后的配置缓存。
@@ -1352,13 +1577,15 @@ const readHelpConfig = createDesktopHelpConfigReader({
 });
 // 同一个 /api/v1/client/configs fetcher 供两个灰度 rollout 共用（请求参数与鉴权完全一致，
 // 各自独立缓存/去重，服务端按 data.configs.<key> 区分功能）。
-const electronClientConfigsFetcher = createElectronDesktopContextPromptConfigFetcher({
-  resolveZcodeJwtToken: () => autoUpdateCredentialService.load("zcodejwttoken"),
-  appVersion: ZCODE_VERSION || app.getVersion(),
-  deviceMid,
-  getClientLanguage: () => currentApplicationLocale,
-  resolveEndpointOrigin: resolveCurrentZCodeEndpointOrigin,
-});
+const electronClientConfigsFetcher =
+  createElectronDesktopContextPromptConfigFetcher({
+    resolveZcodeJwtToken: () =>
+      autoUpdateCredentialService.load("zcodejwttoken"),
+    appVersion: ZCODE_VERSION || app.getVersion(),
+    deviceMid,
+    getClientLanguage: () => currentApplicationLocale,
+    resolveEndpointOrigin: resolveCurrentZCodeEndpointOrigin,
+  });
 desktopContextPromptRollout = createDesktopContextPromptRollout({
   fetchConfig: electronClientConfigsFetcher,
   logger,
@@ -1388,28 +1615,37 @@ const armsUserIdentitySync = createArmsUserIdentitySync({
   setUser: (user) => armsRum.setConfig("user", user),
 });
 const webRemoteControlAppVersion = ZCODE_VERSION || app.getVersion();
-const defaultZCodeEndpointUrls = buildZCodeEndpointUrls(DEFAULT_ZCODE_ENDPOINT_ORIGIN, {
-  appVersion: webRemoteControlAppVersion,
-});
+const defaultZCodeEndpointUrls = buildZCodeEndpointUrls(
+  DEFAULT_ZCODE_ENDPOINT_ORIGIN,
+  {
+    appVersion: webRemoteControlAppVersion,
+  },
+);
 const webRemoteControlRelayWsEnvOverride =
   process.env["ZCODE_WEB_REMOTE_CONTROL_RELAY_WS_URL"]?.trim();
-const webRemoteControlUrlEnvOverride = process.env["ZCODE_WEB_REMOTE_CONTROL_URL"]?.trim();
+const webRemoteControlUrlEnvOverride =
+  process.env["ZCODE_WEB_REMOTE_CONTROL_URL"]?.trim();
 
 function extractOpenWorkspacePathFromDeepLinkUrl(url: string): string | null {
   try {
     const parsedUrl = new URL(url);
-    return isWorkspaceOpenUrl(parsedUrl) ? extractWorkspaceOpenPath(parsedUrl) : null;
+    return isWorkspaceOpenUrl(parsedUrl)
+      ? extractWorkspaceOpenPath(parsedUrl)
+      : null;
   } catch {
     return null;
   }
 }
 
-const startupOpenWorkspaceArgPath = extractOpenWorkspacePathFromArgs(process.argv);
+const startupOpenWorkspaceArgPath = extractOpenWorkspacePathFromArgs(
+  process.argv,
+);
 const startupProtocolUrl = extractDeepLinkUrlFromArgs(process.argv);
 const startupDeepLinkWorkspacePath = startupOpenWorkspaceArgPath
   ? null
   : extractOpenWorkspacePathFromDeepLinkUrl(startupProtocolUrl ?? "");
-const startupDeepLinkConsumptionGate = createStartupDeepLinkConsumptionGate(startupProtocolUrl);
+const startupDeepLinkConsumptionGate =
+  createStartupDeepLinkConsumptionGate(startupProtocolUrl);
 let startupOpenWorkspaceRequest: ExplicitStartupWorkspaceRequest | null =
   startupOpenWorkspaceArgPath
     ? { path: startupOpenWorkspaceArgPath, source: "open-workspace-arg" }
@@ -1431,14 +1667,19 @@ function getMobileLogSink(): MobileLogSink {
   return mobileLogSink;
 }
 
-const webRemoteControlManager = createWebRemoteControlManager({
+const webRemoteControlDependencies: Parameters<
+  typeof createWebRemoteControlManager
+>[0] = {
   mobileLogSink: {
     append: (target, events) => getMobileLogSink().append(target, events),
   },
   getEndpointUrls: async () => {
-    const derived = buildZCodeEndpointUrls(await resolveCurrentZCodeEndpointOrigin(), {
-      appVersion: webRemoteControlAppVersion,
-    });
+    const derived = buildZCodeEndpointUrls(
+      await resolveCurrentZCodeEndpointOrigin(),
+      {
+        appVersion: webRemoteControlAppVersion,
+      },
+    );
     return {
       ...derived,
       relayWsUrl: resolveWebRemoteControlRelayWsUrl({
@@ -1452,7 +1693,8 @@ const webRemoteControlManager = createWebRemoteControlManager({
     endpointOrigin: DEFAULT_ZCODE_ENDPOINT_ORIGIN,
     overrideUrl: webRemoteControlRelayWsEnvOverride,
   }),
-  mobileRemoteControlUrl: webRemoteControlUrlEnvOverride || defaultZCodeEndpointUrls.remoteUrl,
+  mobileRemoteControlUrl:
+    webRemoteControlUrlEnvOverride || defaultZCodeEndpointUrls.remoteUrl,
   // 远控通知轮询在模块加载时就启动，界面语言确定前不带语言头（不拿默认中文冒充）。
   getClientLanguage: resolveKnownApplicationLocale,
   deviceMid,
@@ -1461,16 +1703,21 @@ const webRemoteControlManager = createWebRemoteControlManager({
   getLogin: async () => {
     const userId = await loadRemoteControlUserId();
     const authorization = await loadRemoteControlAuthorization(userId);
-    return authorization ? { userId, jwt: authorization.slice("Bearer ".length) } : undefined;
+    return authorization
+      ? { userId, jwt: authorization.slice("Bearer ".length) }
+      : undefined;
   },
   deviceStorage: createWebRemoteControlDeviceStorage({
     deleteLegacyCredential: () =>
-      webRemoteControlCredentialService.delete("web-remote-control:external-relay:pass_hash"),
+      webRemoteControlCredentialService.delete(
+        "web-remote-control:external-relay:pass_hash",
+      ),
     loadSettings: () => mainSettingService.get(),
     patchSettings: (patch) => mainSettingService.update(patch),
   }),
   startupRestoreStorageProvider: {
-    load: async () => (await mainSettingService.get()).webRemoteControlLastEnabledContext,
+    load: async () =>
+      (await mainSettingService.get()).webRemoteControlLastEnabledContext,
     save: async (context) => {
       await mainSettingService.update({
         webRemoteControlLastEnabledContext: {
@@ -1513,7 +1760,11 @@ const webRemoteControlManager = createWebRemoteControlManager({
   prepareProjectWorkspace: async (windowId, project, requestId) => {
     const win = BrowserWindow.fromId(windowId);
     if (!win || win.isDestroyed()) throw new Error("项目导航窗口已关闭");
-    return remoteSessionManager.prepareProjectWorkspace(win, project, requestId);
+    return remoteSessionManager.prepareProjectWorkspace(
+      win,
+      project,
+      requestId,
+    );
   },
   cancelProjectPreparation: (windowId, requestId) => {
     const win = BrowserWindow.fromId(windowId);
@@ -1535,19 +1786,80 @@ const webRemoteControlManager = createWebRemoteControlManager({
     reportRemoteUsageEventForRenderer(win.webContents.id, event);
   },
   onStatusChanged: (windowId, status) => {
-    sendWebRemoteControlStatusChangedToWindow(BrowserWindow.fromId(windowId), status);
+    sendWebRemoteControlStatusChangedToWindow(
+      BrowserWindow.fromId(windowId),
+      status,
+    );
   },
-  attachWorkspaceHost: webRemoteControlSharedHostAttachments.attachWorkspaceHost,
+  attachWorkspaceHost:
+    webRemoteControlSharedHostAttachments.attachWorkspaceHost,
   setTerminalOwner: webRemoteControlSharedHostAttachments.setTerminalOwner,
-  releaseWorkspaceHostAttachment: webRemoteControlSharedHostAttachments.releaseAttachment,
+  releaseWorkspaceHostAttachment:
+    webRemoteControlSharedHostAttachments.releaseAttachment,
   disposeWorkspaceHostAttachmentsForWindow: (windowId) =>
     webRemoteControlSharedHostAttachments.disposeWindow(windowId),
   disposeWorkspaceHostAttachmentsForRemoteSession: (remoteSessionId) =>
     webRemoteControlSharedHostAttachments.disposeRemoteSession(remoteSessionId),
-});
-webRemoteControlManagerRef.current = webRemoteControlManager;
+};
+const webRemoteControlManager = createWebRemoteControlManager(
+  webRemoteControlDependencies,
+);
+const pairedMobileWorkspaces = new Map<
+  number,
+  Parameters<
+    ReturnType<typeof createWebRemoteControlManager>["syncAvailableWorkspaces"]
+  >[1]
+>();
+const pairedMobileManagers = new Map<
+  string,
+  ReturnType<typeof createWebRemoteControlManager>
+>();
+function createPairedMobileManager() {
+  const attachments = createWebRemoteControlSharedHostAttachments({
+    windowHostProcessMap,
+    attachRemoteWorkspaceSessionHost:
+      remoteSessionManager.attachRemoteWorkspaceSessionHost,
+    logger,
+  });
+  return createWebRemoteControlManager({
+    ...webRemoteControlDependencies,
+    admissionMode: "paired-device",
+    // 配对会话不覆盖官方远控弹窗状态，也不发送官方遥测。
+    onStatusChanged: undefined,
+    reportRendererTelemetryEvent: undefined,
+    reportRemoteUsageEvent: undefined,
+    attachWorkspaceHost: attachments.attachWorkspaceHost,
+    setTerminalOwner: attachments.setTerminalOwner,
+    releaseWorkspaceHostAttachment: attachments.releaseAttachment,
+    disposeWorkspaceHostAttachmentsForWindow: (windowId) =>
+      attachments.disposeWindow(windowId),
+    disposeWorkspaceHostAttachmentsForRemoteSession: (sessionId) =>
+      attachments.disposeRemoteSession(sessionId),
+  });
+}
+webRemoteControlManagerRef.current = {
+  ...webRemoteControlManager,
+  failRemoteSession(
+    ...args: Parameters<typeof webRemoteControlManager.failRemoteSession>
+  ) {
+    webRemoteControlManager.failRemoteSession(...args);
+    for (const manager of pairedMobileManagers.values())
+      manager.failRemoteSession(...args);
+  },
+  async replaceRemoteSession(
+    ...args: Parameters<typeof webRemoteControlManager.replaceRemoteSession>
+  ) {
+    await webRemoteControlManager.replaceRemoteSession(...args);
+    await Promise.all(
+      [...pairedMobileManagers.values()].map((manager) =>
+        manager.replaceRemoteSession(...args),
+      ),
+    );
+  },
+};
 webRemoteControlManager.startNotifications();
-broadcastHub.onMobilePushRun = (run) => webRemoteControlManager.observeNotificationRun(run);
+broadcastHub.onMobilePushRun = (run) =>
+  webRemoteControlManager.observeNotificationRun(run);
 // owner 必须在事件到达时同步确认；开关与 locale 由 MobilePushConnection 在确认后再异步读取。
 broadcastHub.onMobilePushEvent = (event) =>
   webRemoteControlManager.sendNotification(event, () =>
@@ -1565,7 +1877,12 @@ broadcastHub.onMobilePushEvent = (event) =>
   );
 app
   .whenReady()
-  .then(() => powerMonitor.on("resume", () => void webRemoteControlManager.refreshNotifications()));
+  .then(() =>
+    powerMonitor.on(
+      "resume",
+      () => void webRemoteControlManager.refreshNotifications(),
+    ),
+  );
 app.on("will-quit", () => webRemoteControlManager.disposeNotifications());
 
 let forceUpdateMainWindowCreationBlocked = false;
@@ -1600,10 +1917,13 @@ const primaryWindowCoordinator = createPrimaryWindowCoordinator({
       const request = startupOpenWorkspaceRequest;
       startupOpenWorkspaceRequest = null;
       startupDeepLinkConsumptionGate.markStartupRequestConsumed(request);
-      const explicitBootstrap = resolveExplicitStartupWorkspaceBootstrap(request, {
-        confirmationCopy: resolveExternalWorkspaceConfirmationCopy(),
-        logger,
-      });
+      const explicitBootstrap = resolveExplicitStartupWorkspaceBootstrap(
+        request,
+        {
+          confirmationCopy: resolveExternalWorkspaceConfirmationCopy(),
+          logger,
+        },
+      );
       if (explicitBootstrap) {
         return Promise.resolve(explicitBootstrap);
       }
@@ -1655,7 +1975,9 @@ function syncCloseToTrayOnWindows(value: unknown) {
   logger.info(`[settings] closeToTrayOnWindows=${value}`);
 }
 
-function syncImmediateAppSettings(patch: ReturnType<typeof appSettingsPatchSchema.parse>) {
+function syncImmediateAppSettings(
+  patch: ReturnType<typeof appSettingsPatchSchema.parse>,
+) {
   syncCloseToTrayOnWindows(patch.closeToTrayOnWindows);
 
   if (typeof patch.keepAwakeWhileRunning === "boolean") {
@@ -1689,7 +2011,8 @@ function syncImmediateAppSettings(patch: ReturnType<typeof appSettingsPatchSchem
 async function getAutoUpdatePreferences() {
   const settings = await mainSettingService.get();
   return {
-    autoDownloadAndInstallUpdates: settings.autoDownloadAndInstallUpdates ?? false,
+    autoDownloadAndInstallUpdates:
+      settings.autoDownloadAndInstallUpdates ?? false,
   };
 }
 
@@ -1729,11 +2052,21 @@ async function setAutoDownloadAndInstallUpdates(enabled: boolean) {
   }
 }
 
-async function prepareAppQuit(reason: string, kind: AppShutdownKind = "normal"): Promise<void> {
-  const selection = selectAppShutdownPolicy(activeAppShutdownKind, kind, process.platform);
+async function prepareAppQuit(
+  reason: string,
+  kind: AppShutdownKind = "normal",
+): Promise<void> {
+  const selection = selectAppShutdownPolicy(
+    activeAppShutdownKind,
+    kind,
+    process.platform,
+  );
   activeAppShutdownKind = selection.kind;
   activeAppShutdownPolicy = selection.policy;
-  if (selection.upgraded && (hasPreparedAppQuit || appQuitPreparationInFlight)) {
+  if (
+    selection.upgraded &&
+    (hasPreparedAppQuit || appQuitPreparationInFlight)
+  ) {
     // 更新请求可能晚于普通退出屏障。已创建的 4s timer 无法靠修改全局策略延长；
     // 明确保留既有预算，并允许更新继续进入 fail-open 资源扫描和安装器。
     logger.warn(
@@ -1760,7 +2093,9 @@ async function prepareAppQuit(reason: string, kind: AppShutdownKind = "normal"):
   disposeRendererActionTraceIpc?.();
   disposeRendererActionTraceIpc = undefined;
   notifyStabilityAppExit(
-    getStabilityLifecycleScene() === "update_install" ? "update_install" : "app_quit",
+    getStabilityLifecycleScene() === "update_install"
+      ? "update_install"
+      : "app_quit",
     logger,
     { exitCode: 0, exitKind: "normal" },
   );
@@ -1773,7 +2108,10 @@ async function prepareAppQuit(reason: string, kind: AppShutdownKind = "normal"):
   extensionHostSupervisor = null;
 
   const hostProcesses = [
-    ...new Set([...windowHostProcessMap.values(), ...listDisposingHostProcesses()]),
+    ...new Set([
+      ...windowHostProcessMap.values(),
+      ...listDisposingHostProcesses(),
+    ]),
   ];
   logger.info(
     `[app-quit] waiting for host process cleanup (${reason}), kind=${activeAppShutdownKind}, hosts=${hostProcesses.length}, forceKillDelayMs=${activeAppShutdownPolicy.forceKillDelayMs}, waitTimeoutMs=${activeAppShutdownPolicy.waitTimeoutMs}`,
@@ -1789,7 +2127,10 @@ async function prepareAppQuit(reason: string, kind: AppShutdownKind = "normal"):
     localTtftExporter.shutdown(),
     flushLocalTtftLogs(),
     rendererActionTraceBroker.shutdown().catch((error) => {
-      logger.warn(`[app-quit] renderer action trace shutdown failed (${reason}):`, error);
+      logger.warn(
+        `[app-quit] renderer action trace shutdown failed (${reason}):`,
+        error,
+      );
     }),
     // 旧流程先等待 Cron 的 1.5s deadline，再启动 Host timer，导致声明的
     // 4.5s/9s 退出总预算被串行放大。两类 owner 无关闭依赖，统一并行进入同一屏障。
@@ -1797,7 +2138,10 @@ async function prepareAppQuit(reason: string, kind: AppShutdownKind = "normal"):
       try {
         await cronSchedulerToDispose?.dispose();
       } catch (error) {
-        logger.warn(`[app-quit] cron scheduler dispose failed (${reason}):`, error);
+        logger.warn(
+          `[app-quit] cron scheduler dispose failed (${reason}):`,
+          error,
+        );
       }
     })(),
     // 扩展进程与 Host、Cron 无关闭依赖，并行进入同一屏障；自身 1.5 秒内强杀，不放大退出预算。
@@ -1805,7 +2149,10 @@ async function prepareAppQuit(reason: string, kind: AppShutdownKind = "normal"):
       try {
         await extensionHostToDispose?.dispose();
       } catch (error) {
-        logger.warn(`[app-quit] extension host dispose failed (${reason}):`, error);
+        logger.warn(
+          `[app-quit] extension host dispose failed (${reason}):`,
+          error,
+        );
       }
     })(),
     // remote session、attachment 和 transport 都由窗口 Host 持有；这里先清理
@@ -1828,7 +2175,10 @@ async function prepareAppQuit(reason: string, kind: AppShutdownKind = "normal"):
       logger.info(`[app-quit] host process cleanup completed (${reason})`);
     })
     .catch((error) => {
-      logger.error(`[app-quit] host process cleanup failed (${reason}):`, error);
+      logger.error(
+        `[app-quit] host process cleanup failed (${reason}):`,
+        error,
+      );
     })
     .finally(() => {
       // before-quit 是同步事件。只发 Dispose 就继续退出 main 的话，
@@ -1869,7 +2219,10 @@ function exitPreparedApp(reason: string): never | void {
 }
 
 function getRunningAgentSessionCount() {
-  return [...hostRunningTaskCountMap.values()].reduce((total, count) => total + count, 0);
+  return [...hostRunningTaskCountMap.values()].reduce(
+    (total, count) => total + count,
+    0,
+  );
 }
 
 function delay(ms: number): Promise<void> {
@@ -1934,7 +2287,9 @@ async function forceTerminateWindowsAgentProcesses(pids: number[]): Promise<
     error?: string;
   }>
 > {
-  const uniquePids = [...new Set(pids.filter((pid) => Number.isInteger(pid) && pid > 0))];
+  const uniquePids = [
+    ...new Set(pids.filter((pid) => Number.isInteger(pid) && pid > 0)),
+  ];
   return Promise.all(
     uniquePids.map((pid) =>
       execWithTimeout(
@@ -1999,10 +2354,14 @@ function logWindowsBundledRuntimeIntegrityDiagnostic() {
 async function prepareWindowsProcessesForUpdateInstall() {
   const trackedAgentCount = listRegisteredHostAgentProcessIds().length;
 
-  logger.info(`[auto-update] preparing Windows update install: trackedAgent=${trackedAgentCount}`);
+  logger.info(
+    `[auto-update] preparing Windows update install: trackedAgent=${trackedAgentCount}`,
+  );
   logWindowsPackagedResourceSnapshot("before-dispose");
 
-  const resourceLockMarkers = resolveWindowsPackagedResourceLockMarkers(process.resourcesPath);
+  const resourceLockMarkers = resolveWindowsPackagedResourceLockMarkers(
+    process.resourcesPath,
+  );
   // prepareAppQuit 已经用同一屏障回收每窗口唯一 Host，并在 7.5 秒强杀、
   // 9 秒收口；Windows 专项阶段不能再追加一轮等待，也不能用退出前记录的 Host/Agent PID
   // 强杀，因为 PID 可能已经复用。这里只清理实时扫描仍引用随包资源的 runtime 进程，
@@ -2070,7 +2429,10 @@ function shouldConfirmAppQuit() {
   );
 }
 
-function worktreeCreatingDetailLine(count: number, isZh: boolean): string | null {
+function worktreeCreatingDetailLine(
+  count: number,
+  isZh: boolean,
+): string | null {
   if (count <= 0) return null;
   return isZh
     ? `正在新 worktree 中启动的任务：${count} 个，关闭后会丢失。`
@@ -2163,7 +2525,8 @@ async function executeDesktopCommandForApp(
       resolveZCodeDataRootDir() === officialImportTarget &&
       !(await mainSettingService.get()).dataBaseDir;
     const status = await officialDataImport.status();
-    if (command === DesktopCommandIds.OfficialDataImportStatus) return { ...status, enabled };
+    if (command === DesktopCommandIds.OfficialDataImportStatus)
+      return { ...status, enabled };
     if (!enabled) throw new Error("custom-import-target");
     const restore = command === DesktopCommandIds.RestoreOfficialDataBackup;
     const zh = toZhOrEnLocale(currentApplicationLocale) === "zh-CN";
@@ -2174,7 +2537,9 @@ async function executeDesktopCommandForApp(
       if (estimate && estimate.fileCount > 0) {
         const gb = estimate.totalBytes / 1024 ** 3;
         const size =
-          gb >= 1 ? `${gb.toFixed(2)} GB` : `${(estimate.totalBytes / 1024 ** 2).toFixed(1)} MB`;
+          gb >= 1
+            ? `${gb.toFixed(2)} GB`
+            : `${(estimate.totalBytes / 1024 ** 2).toFixed(1)} MB`;
         estimateLine = zh
           ? `\n\n待迁移 ${estimate.fileCount.toLocaleString()} 个文件 · ${size}。`
           : `\n\n${estimate.fileCount.toLocaleString()} files · ${size} to migrate.`;
@@ -2191,9 +2556,13 @@ async function executeDesktopCommandForApp(
       try {
         const { execFile } = await import("node:child_process");
         const { promisify } = await import("node:util");
-        const running = await promisify(execFile)("pgrep", ["-f", "/Applications/ZCode.app"], {
-          timeout: 3_000,
-        });
+        const running = await promisify(execFile)(
+          "pgrep",
+          ["-f", "/Applications/ZCode.app"],
+          {
+            timeout: 3_000,
+          },
+        );
         if (running.stdout.trim().length > 0) {
           runningWarning = zh
             ? "\n\n⚠️ 检测到官方 ZCode 或其 CLI 正在运行：迁移可能因文件变动失败，建议先完全退出官方 ZCode。"
@@ -2245,7 +2614,8 @@ async function executeDesktopCommandForApp(
     },
     settingService: mainSettingService,
     onZCodeEndpointChanged: handleZCodeEndpointChanged,
-    zcodeEndpointEnvBaseOrigin: resolveZCodeEndpointEnvBaseOrigin(hostProcessLocalEnv),
+    zcodeEndpointEnvBaseOrigin:
+      resolveZCodeEndpointEnvBaseOrigin(hostProcessLocalEnv),
     onRelaunchApp: async () => {
       await prepareAppQuit("desktop-command-relaunch");
       app.relaunch();
@@ -2257,12 +2627,16 @@ async function executeDesktopCommandForApp(
     pullMobileLogs: (windowId) =>
       pullAndExportMobileLogs(windowId, {
         findTarget: (id) => webRemoteControlManager.findMobileLogPullTarget(id),
-        pull: (id, query, onShard) => webRemoteControlManager.pullMobileLogs(id, query, onShard),
+        pull: (id, query, onShard) =>
+          webRemoteControlManager.pullMobileLogs(id, query, onShard),
         exportDir: getExportLogDir(),
         realtimeLogDir: getMobileRealtimeLogDir(),
         locale: currentApplicationLocale,
         showMessage: async (options) => {
-          const parent = senderWindow && !senderWindow.isDestroyed() ? senderWindow : undefined;
+          const parent =
+            senderWindow && !senderWindow.isDestroyed()
+              ? senderWindow
+              : undefined;
           const result = parent
             ? await dialog.showMessageBox(parent, options)
             : await dialog.showMessageBox(options);
@@ -2274,7 +2648,9 @@ async function executeDesktopCommandForApp(
   });
 }
 
-async function resolveZCodeEndpointSelection(): Promise<"production" | "test" | "custom"> {
+async function resolveZCodeEndpointSelection(): Promise<
+  "production" | "test" | "custom"
+> {
   if (ZCODE_ENV === "production") {
     return "production";
   }
@@ -2291,7 +2667,10 @@ async function resolveZCodeEndpointSelection(): Promise<"production" | "test" | 
 async function handleZCodeEndpointChanged() {
   rebuildMenu();
   for (const win of getApplicationWindowsExcludingCuaIndicator()) {
-    await webRemoteControlManagerRef.current?.suspend(win.id, "endpoint-changed");
+    await webRemoteControlManagerRef.current?.suspend(
+      win.id,
+      "endpoint-changed",
+    );
   }
 }
 
@@ -2300,7 +2679,10 @@ let shortcutRecordingActive = false;
 /** 发起录制的 webContents id；窗口关闭/崩溃时 renderer 不会发复位 IPC，main 侧据此收口。 */
 let shortcutRecordingOwnerWebContentsId: number | null = null;
 
-function setShortcutRecordingActive(active: boolean, ownerWebContentsId: number | null = null) {
+function setShortcutRecordingActive(
+  active: boolean,
+  ownerWebContentsId: number | null = null,
+) {
   if (active) {
     shortcutRecordingOwnerWebContentsId = ownerWebContentsId;
   }
@@ -2321,7 +2703,10 @@ function setShortcutRecordingActive(active: boolean, ownerWebContentsId: number 
  * 在既有窗口销毁清理里按发起 webContents 复位。
  */
 function resetShortcutRecordingForWebContents(webContentsId: number) {
-  if (!shortcutRecordingActive || shortcutRecordingOwnerWebContentsId !== webContentsId) {
+  if (
+    !shortcutRecordingActive ||
+    shortcutRecordingOwnerWebContentsId !== webContentsId
+  ) {
     return;
   }
   shortcutRecordingOwnerWebContentsId = null;
@@ -2330,21 +2715,22 @@ function resetShortcutRecordingForWebContents(webContentsId: number) {
 }
 
 function rebuildMenu() {
-  void Promise.all([resolveZCodeEndpointSelection(), mainSettingService.get()]).then(
-    ([zcodeEndpointSelection, settings]) => {
-      rebuildApplicationMenu({
-        currentApplicationLocale,
-        zcodeEndpointSelection,
-        executeDesktopCommand: executeDesktopCommandForApp,
-        currentZoomLevel: resolveFocusedDesktopZoomLevel(),
-        // 菜单 accelerator 跟随用户快捷键设置（shortcutBindings 用户覆盖）
-        shortcutBindings: settings.shortcutBindings,
-        // 快捷键录制态：摘掉可配置 accelerator，防止录制 menu 通道命令时按键直接触发原命令
-        // （macOS 系统菜单先于 renderer 吃掉按键，renderer 侧 preventDefault 拦不住）。
-        disableShortcutAccelerators: shortcutRecordingActive,
-      });
-    },
-  );
+  void Promise.all([
+    resolveZCodeEndpointSelection(),
+    mainSettingService.get(),
+  ]).then(([zcodeEndpointSelection, settings]) => {
+    rebuildApplicationMenu({
+      currentApplicationLocale,
+      zcodeEndpointSelection,
+      executeDesktopCommand: executeDesktopCommandForApp,
+      currentZoomLevel: resolveFocusedDesktopZoomLevel(),
+      // 菜单 accelerator 跟随用户快捷键设置（shortcutBindings 用户覆盖）
+      shortcutBindings: settings.shortcutBindings,
+      // 快捷键录制态：摘掉可配置 accelerator，防止录制 menu 通道命令时按键直接触发原命令
+      // （macOS 系统菜单先于 renderer 吃掉按键，renderer 侧 preventDefault 拦不住）。
+      disableShortcutAccelerators: shortcutRecordingActive,
+    });
+  });
   updateWindowsDesktopTrayMenu();
 }
 
@@ -2353,12 +2739,15 @@ function resolveFocusedDesktopZoomLevel(): number {
   if (!focusedWindow || focusedWindow.isDestroyed()) {
     return 0;
   }
-  return resolveDesktopZoomLevelFromFactor(focusedWindow.webContents.getZoomFactor());
+  return resolveDesktopZoomLevelFromFactor(
+    focusedWindow.webContents.getZoomFactor(),
+  );
 }
 
 function getApplicationWindowsExcludingCuaIndicator(): BrowserWindow[] {
   return BrowserWindow.getAllWindows().filter(
-    (win) => !win.isDestroyed() && !windowsCuaOperationIndicator.ownsWindow(win),
+    (win) =>
+      !win.isDestroyed() && !windowsCuaOperationIndicator.ownsWindow(win),
   );
 }
 
@@ -2583,7 +2972,8 @@ function createWindowInstance(startupBootstrap: StartupWindowBootstrap = {}) {
         closeToTraySupported: resolveCloseToTraySupported({
           platform: process.platform,
           desktopTrayReady,
-          capabilitySupported: closeToTrayCapabilityMonitor.getSync()?.supported,
+          capabilitySupported:
+            closeToTrayCapabilityMonitor.getSync()?.supported,
         }),
         isLastWindow: getMainApplicationWindows().length === 1,
         label,
@@ -2611,12 +3001,16 @@ function createWindowInstance(startupBootstrap: StartupWindowBootstrap = {}) {
         label,
         {
           ...initMessage,
-          browserBackendIdentity: browserGuestManager.getBackendIdentity(win.id),
-          zcodeBuiltinProviderConfigFilePath: resolveZCodeBuiltinProviderConfigFilePath(),
+          browserBackendIdentity: browserGuestManager.getBackendIdentity(
+            win.id,
+          ),
+          zcodeBuiltinProviderConfigFilePath:
+            resolveZCodeBuiltinProviderConfigFilePath(),
         },
         {
           hostProcessLocalEnv,
-          desktopContextPromptEnabled: resolveDesktopContextPromptEnabledForHost,
+          desktopContextPromptEnabled:
+            resolveDesktopContextPromptEnabledForHost,
           logger,
           broadcastHub,
           taskRealtimeBus,
@@ -2627,11 +3021,16 @@ function createWindowInstance(startupBootstrap: StartupWindowBootstrap = {}) {
             windowsCuaOperationIndicator.handleState(source, event),
           onCuaOperationStateSourceExited: (source) =>
             windowsCuaOperationIndicator.clearSource(source),
-          onAgentProcessExited: (event) => reportAgentProcessExitToArms(event, logger),
-          onAgentProcessError: (event) => reportAgentProcessSpawnErrorToArms(event, logger),
-          onAgentProcessException: (event) => reportAgentProcessExceptionToArms(event, logger),
-          onAgentProcessReady: (event) => reportAgentProcessReadyToArms(event, logger),
-          onAgentProcessSpawned: (event) => reportAgentProcessStartToArms(event, logger),
+          onAgentProcessExited: (event) =>
+            reportAgentProcessExitToArms(event, logger),
+          onAgentProcessError: (event) =>
+            reportAgentProcessSpawnErrorToArms(event, logger),
+          onAgentProcessException: (event) =>
+            reportAgentProcessExceptionToArms(event, logger),
+          onAgentProcessReady: (event) =>
+            reportAgentProcessReadyToArms(event, logger),
+          onAgentProcessSpawned: (event) =>
+            reportAgentProcessStartToArms(event, logger),
           onMcpTelemetry: (message) =>
             reportMcpTelemetryToArms(message.event, message.runtimeSurface),
           onPluginTelemetry: (message) => {
@@ -2647,10 +3046,12 @@ function createWindowInstance(startupBootstrap: StartupWindowBootstrap = {}) {
           onOffPeakRunResult: forwardOffPeakRunResult,
           onCronSchedulerWakeRequested: wakeCronScheduler,
           onOffPeakSchedulerWakeRequested: wakeOffPeakScheduler,
-          authorizeLocalMediaPreviewPath: localMediaPreviewPathRegistry.authorize,
+          authorizeLocalMediaPreviewPath:
+            localMediaPreviewPathRegistry.authorize,
           registerPluginSandbox: (input) => {
             const host = getPluginSandboxHost();
-            if (!host) throw new Error("Plugin UI sandbox host is not installed.");
+            if (!host)
+              throw new Error("Plugin UI sandbox host is not installed.");
             const { requestId: _requestId, ...registerInput } = input;
             return host.registerFromHost(registerInput);
           },
@@ -2660,7 +3061,10 @@ function createWindowInstance(startupBootstrap: StartupWindowBootstrap = {}) {
           // 数据同步页「模型提供商」分类：最近结果与重试都以 Main 协调器的 lane 为唯一数据源。
           providerProvisioningLanes: {
             getStatus: (sourceServerId, laneOptions) =>
-              remoteSessionManager.getProviderProvisioningLaneStatus(sourceServerId, laneOptions),
+              remoteSessionManager.getProviderProvisioningLaneStatus(
+                sourceServerId,
+                laneOptions,
+              ),
             retry: (sourceServerId) =>
               remoteSessionManager.retryProviderProvisioning(sourceServerId),
           },
@@ -2703,7 +3107,10 @@ function createWindowInstance(startupBootstrap: StartupWindowBootstrap = {}) {
     // 已恢复 workspace 建立后台索引。始终注入 canonical fallback，才能覆盖非 active 历史目录已删除的情况。
     agentSpawnFallbackCwd: getConversationWorkspaceDir(),
     deviceMid,
-    remoteAssets: resolveRemoteAssetDirs({ locale: currentApplicationLocale }, hostProcessLocalEnv),
+    remoteAssets: resolveRemoteAssetDirs(
+      { locale: currentApplicationLocale },
+      hostProcessLocalEnv,
+    ),
     runtimeProcessEnvPatchPromise: runtimeProcessEnvPreparation.patchPromise,
     runtimeProcessEnvFallbackPatch: runtimeProcessEnvPreparation.fallbackPatch,
     initialDesktopZoomLevel: currentDesktopZoomLevel,
@@ -2711,7 +3118,8 @@ function createWindowInstance(startupBootstrap: StartupWindowBootstrap = {}) {
     currentApplicationLocale: () => currentApplicationLocale,
     currentReplyLanguage: () => currentReplyLanguage,
     resolveBrowserViewOwner: (webContentsId) =>
-      browserGuestManager.getTabOwnerByWebContentsId(webContentsId) ?? undefined,
+      browserGuestManager.getTabOwnerByWebContentsId(webContentsId) ??
+      undefined,
     persistWindowSize: async (state) => {
       currentDesktopWindowSize = state;
       await mainSettingService.update({ desktopWindowSize: state });
@@ -2722,13 +3130,18 @@ function createWindowInstance(startupBootstrap: StartupWindowBootstrap = {}) {
   win.webContents.on("render-process-gone", (_event, details) => {
     // Electron 的 forcefullyCrashRenderer 在部分平台报告 killed + 非零退出码；
     // 不能把所有 killed 当作正常退出，否则真实 renderer 崩溃仍没有重启入口。
-    if (details.reason === "clean-exit" || (details.reason === "killed" && details.exitCode === 0))
+    if (
+      details.reason === "clean-exit" ||
+      (details.reason === "killed" && details.exitCode === 0)
+    )
       return;
     void showRendererCrashDialog({
       window: win,
       locale: currentApplicationLocale,
       isQuitting: () =>
-        forceQuitRef.current || hasPreparedAppQuit || appQuitPreparationInFlight !== null,
+        forceQuitRef.current ||
+        hasPreparedAppQuit ||
+        appQuitPreparationInFlight !== null,
       logger,
     });
   });
@@ -2744,7 +3157,10 @@ app.on("open-url", (event, url) => {
     focusForceUpdateGateWindow();
     return;
   }
-  if (workspacePath && getApplicationWindowsExcludingCuaIndicator().length === 0) {
+  if (
+    workspacePath &&
+    getApplicationWindowsExcludingCuaIndicator().length === 0
+  ) {
     // macOS 冷启动 Finder Service 会先触发 open-url，再创建首窗。
     // 把目标目录按 deep link 来源记录，首窗 bootstrap 前仍要走确认 gate。
     startupOpenWorkspaceRequest = { path: workspacePath, source: "deep-link" };
@@ -2755,10 +3171,13 @@ app.on("open-url", (event, url) => {
   }
   handleDeepLink(url, logger, {
     confirmationCopy: resolveExternalWorkspaceConfirmationCopy(),
-    resolveApplicationWindow: () => getApplicationWindowsExcludingCuaIndicator()[0] ?? null,
+    resolveApplicationWindow: () =>
+      getApplicationWindowsExcludingCuaIndicator()[0] ?? null,
   });
 });
-const gotTheLock = app.requestSingleInstanceLock(createDeepLinkSingleInstanceData(process.argv));
+const gotTheLock = app.requestSingleInstanceLock(
+  createDeepLinkSingleInstanceData(process.argv),
+);
 if (!gotTheLock) {
   app.quit();
 }
@@ -2778,7 +3197,8 @@ app.on("second-instance", (_event, argv, _workingDirectory, additionalData) => {
             options?.resolveApplicationWindow ??
             (() => getApplicationWindowsExcludingCuaIndicator()[0] ?? null),
         }),
-      resolveApplicationWindow: () => getApplicationWindowsExcludingCuaIndicator()[0] ?? null,
+      resolveApplicationWindow: () =>
+        getApplicationWindowsExcludingCuaIndicator()[0] ?? null,
       logger,
       workspaceConfirmationCopy: resolveExternalWorkspaceConfirmationCopy(),
     })
@@ -2805,10 +3225,13 @@ app.whenReady().then(async () => {
     if (await officialDataImport.hasPending()) {
       const handled = await runOfficialDataImportWithProgressWindow({
         run: officialDataImport.run,
-        skippedLinks: async () => (await officialDataImport.status()).skippedLinks,
+        skippedLinks: async () =>
+          (await officialDataImport.status()).skippedLinks,
         locale: currentApplicationLocale,
         rendererDir: join(import.meta.dirname, "../renderer"),
-        devServerUrl: !app.isPackaged ? process.env["ELECTRON_RENDERER_URL"] : undefined,
+        devServerUrl: !app.isPackaged
+          ? process.env["ELECTRON_RENDERER_URL"]
+          : undefined,
         log: (message, details) => logger.warn(message, details),
         onRestart: () => {
           app.relaunch();
@@ -2825,7 +3248,10 @@ app.whenReady().then(async () => {
         const { skippedLinks } = await officialDataImport.status();
         dialog.showMessageBoxSync({
           type: "info",
-          message: operation === "import" ? "ZCode data imported." : "Fen Jue backup restored.",
+          message:
+            operation === "import"
+              ? "ZCode data imported."
+              : "Fen Jue backup restored.",
           detail:
             operation === "import" && skippedLinks > 0
               ? `Skipped broken links: ${skippedLinks}`
@@ -2836,7 +3262,9 @@ app.whenReady().then(async () => {
       const diagnostic = error as NodeJS.ErrnoException;
       const code =
         diagnostic.code ??
-        (/^[a-z]+(?:-[a-z]+)+$/.test(diagnostic.message) ? diagnostic.message : "migration-failed");
+        (/^[a-z]+(?:-[a-z]+)+$/.test(diagnostic.message)
+          ? diagnostic.message
+          : "migration-failed");
       logger.warn("[official-data-import] migration failed", {
         code,
       });
@@ -2871,15 +3299,20 @@ app.whenReady().then(async () => {
     logger: console,
     // e2e L05（配额）：只在 e2e run 里允许缩小注册表容量。
     ...(process.env.ZCODE_E2E_RUN_ID?.trim() &&
-    Number.isInteger(Number(process.env.ZCODE_E2E_PLUGIN_SANDBOX_MAX_ENTRIES)) &&
+    Number.isInteger(
+      Number(process.env.ZCODE_E2E_PLUGIN_SANDBOX_MAX_ENTRIES),
+    ) &&
     Number(process.env.ZCODE_E2E_PLUGIN_SANDBOX_MAX_ENTRIES) > 0
       ? {
-          registryMaxEntries: Number(process.env.ZCODE_E2E_PLUGIN_SANDBOX_MAX_ENTRIES),
+          registryMaxEntries: Number(
+            process.env.ZCODE_E2E_PLUGIN_SANDBOX_MAX_ENTRIES,
+          ),
         }
       : {}),
   });
-  installBrowserLocalPreview(session.fromPartition(EMBEDDED_BROWSER_PARTITION), (message) =>
-    logger.warn(message),
+  installBrowserLocalPreview(
+    session.fromPartition(EMBEDDED_BROWSER_PARTITION),
+    (message) => logger.warn(message),
   );
   installBrowserRestoreBootstrapProtocol(
     session.fromPartition(EMBEDDED_BROWSER_PARTITION).protocol,
@@ -2904,7 +3337,8 @@ app.whenReady().then(async () => {
     const closeToTrayBootstrap = resolveCloseToTrayBootstrapValue({
       platform: process.platform,
       stored: bootstrapSettings.closeToTrayOnWindows,
-      linuxMigrationInitialized: bootstrapSettings.closeToTrayLinuxMigrationInitialized,
+      linuxMigrationInitialized:
+        bootstrapSettings.closeToTrayLinuxMigrationInitialized,
     });
     // CR-02：必须 await 持久化完成再继续启动，renderer 设置页才不会读到文件旧值。
     // 写失败时不阻断启动，但内存值回退为文件当前值（resolveCloseToTrayRuntimeValue）：
@@ -2919,17 +3353,23 @@ app.whenReady().then(async () => {
         });
       } catch (error) {
         closeToTrayMigrationPersisted = false;
-        logger.warn("[settings] failed to persist linux close-to-tray default migration", error);
+        logger.warn(
+          "[settings] failed to persist linux close-to-tray default migration",
+          error,
+        );
       }
     }
     closeToTrayOnWindows = resolveCloseToTrayRuntimeValue({
       platform: process.platform,
       stored: bootstrapSettings.closeToTrayOnWindows,
-      linuxMigrationInitialized: bootstrapSettings.closeToTrayLinuxMigrationInitialized,
+      linuxMigrationInitialized:
+        bootstrapSettings.closeToTrayLinuxMigrationInitialized,
       migrationPersisted: closeToTrayMigrationPersisted,
     });
     keepAwakeWhileRunning = bootstrapSettings.keepAwakeWhileRunning ?? false;
-    currentDesktopZoomLevel = clampDesktopZoomLevel(bootstrapSettings.desktopZoomLevel ?? 0);
+    currentDesktopZoomLevel = clampDesktopZoomLevel(
+      bootstrapSettings.desktopZoomLevel ?? 0,
+    );
     currentDesktopWindowSize = bootstrapSettings.desktopWindowSize;
     // 全局 keep-awake：启动时若设置已开，立刻持有 powerSaveBlocker，不必等设置变更事件。
     reconcileKeepAwakeBlocker();
@@ -2944,7 +3384,9 @@ app.whenReady().then(async () => {
   applicationLocaleResolved = true;
 
   // 清单只属于预装进程；异步读取不能成为 Host 或聊天的启动屏障。
-  const preinstalledToolsConfiguration = loadPreinstalledToolsCatalog(logger).then((tools) => ({
+  const preinstalledToolsConfiguration = loadPreinstalledToolsCatalog(
+    logger,
+  ).then((tools) => ({
     dataRoot: getZCodeDataRootDir(),
     release: resolvePreinstalledToolsRelease({
       runtimeEnv: desktopRuntimeEnv,
@@ -2975,7 +3417,10 @@ app.whenReady().then(async () => {
         onOffPeakActiveCountChanged: () => {},
       });
     } catch (error) {
-      logger.error("[cron-scheduler] failed to spawn scheduler process:", error);
+      logger.error(
+        "[cron-scheduler] failed to spawn scheduler process:",
+        error,
+      );
     }
   });
 
@@ -3009,32 +3454,54 @@ app.whenReady().then(async () => {
     logger,
   });
   try {
-    await applyDesktopChromiumNetworkPolicies(session, bootstrapSettings ?? {}, logger);
+    await applyDesktopChromiumNetworkPolicies(
+      session,
+      bootstrapSettings ?? {},
+      logger,
+    );
   } catch (error) {
-    logger.warn("[desktop-network] Chromium network policy bootstrap failed:", error);
+    logger.warn(
+      "[desktop-network] Chromium network policy bootstrap failed:",
+      error,
+    );
   }
 
   // 内置浏览器权限闸门（CNVD 未授权访问修复）：必须在任何 guest attach 前完成注册。
   // 弹窗桥把策略决策点接到主窗口 UI；store 落盘「访问此网站时允许/阻止」的站点同意记录。
-  const embeddedBrowserPermissionUiBridge = createEmbeddedBrowserPermissionUiBridge({ logger });
+  const embeddedBrowserPermissionUiBridge =
+    createEmbeddedBrowserPermissionUiBridge({ logger });
   embeddedBrowserPermissionUiBridge.registerResolveListener();
   setActiveEmbeddedBrowserPermissionUiBridge(embeddedBrowserPermissionUiBridge);
   try {
-    await applyEmbeddedBrowserPermissionPolicy(session.fromPartition(EMBEDDED_BROWSER_PARTITION), {
-      logger,
-      prompt: embeddedBrowserPermissionUiBridge.promptPermission,
-      devicePicker: embeddedBrowserPermissionUiBridge.devicePicker,
-      onDisplayMediaRequest: embeddedBrowserPermissionUiBridge.onDisplayMediaRequest,
-      store: createEmbeddedBrowserSitePermissionStore(
-        join(app.getPath("userData"), "embedded-browser-site-permissions.json"),
-      ),
-    });
+    await applyEmbeddedBrowserPermissionPolicy(
+      session.fromPartition(EMBEDDED_BROWSER_PARTITION),
+      {
+        logger,
+        prompt: embeddedBrowserPermissionUiBridge.promptPermission,
+        devicePicker: embeddedBrowserPermissionUiBridge.devicePicker,
+        onDisplayMediaRequest:
+          embeddedBrowserPermissionUiBridge.onDisplayMediaRequest,
+        store: createEmbeddedBrowserSitePermissionStore(
+          join(
+            app.getPath("userData"),
+            "embedded-browser-site-permissions.json",
+          ),
+        ),
+      },
+    );
   } catch (error) {
-    logger.warn("[embedded-browser-permission] policy bootstrap failed:", error);
+    logger.warn(
+      "[embedded-browser-permission] policy bootstrap failed:",
+      error,
+    );
   }
 
   await hydratePendingPostUpdateReleaseNotes(mainSettingService);
-  if (ZCODE_PRODUCT_FLAVOR === "fenjue" && process.platform === "darwin" && app.isPackaged) {
+  if (
+    ZCODE_PRODUCT_FLAVOR === "fenjue" &&
+    process.platform === "darwin" &&
+    app.isPackaged
+  ) {
     // mac 自研更新的启动期自检：上次更新失败时还原 backup（替换是先备份后覆盖，
     // 还原 = 把 backup 移回原位再重签），避免坏包把应用留死。
     void restoreFailedUpdate().catch((error) => {
@@ -3043,7 +3510,9 @@ app.whenReady().then(async () => {
     void consumeLastInstallResult()
       .then((last) => {
         if (last?.status === "success") {
-          logger.info(`[mac-self-update] previous self-update to ${last.version} verified`);
+          logger.info(
+            `[mac-self-update] previous self-update to ${last.version} verified`,
+          );
         }
       })
       .catch(() => {});
@@ -3065,7 +3534,8 @@ app.whenReady().then(async () => {
     customQuitAndInstall: async (downloadedZipPath, downloadedZipUrl) => {
       const installState = getAutoUpdaterState();
       const newVersion =
-        installState.kind === "update-downloaded" || installState.kind === "update-available"
+        installState.kind === "update-downloaded" ||
+        installState.kind === "update-available"
           ? installState.version
           : "unknown";
       await stageInstallerAndRelaunch({
@@ -3089,7 +3559,8 @@ app.whenReady().then(async () => {
     locale: currentApplicationLocale,
     deviceMid,
     resolveEndpointOrigin: resolveCurrentZCodeEndpointOrigin,
-    resolveZcodeJwtToken: () => autoUpdateCredentialService.load("zcodejwttoken"),
+    resolveZcodeJwtToken: () =>
+      autoUpdateCredentialService.load("zcodejwttoken"),
     updateFeedSource: resolveUpdateFeedSourceFromStartupConfig({
       argv: process.argv,
       env: process.env,
@@ -3136,7 +3607,9 @@ app.whenReady().then(async () => {
     // DBus name 没有意义；能力探测通过后再创建。用户装扩展后经设置页查询也会走到这里补建。
     const capability = await closeToTrayCapabilityMonitor.refresh();
     if (capability.supported) {
-      desktopTrayReady = createDesktopTray({ ...desktopTrayOptions, platform: "linux" }) !== null;
+      desktopTrayReady =
+        createDesktopTray({ ...desktopTrayOptions, platform: "linux" }) !==
+        null;
       // 托盘补建成功时回放当前未读数：创建前已有的未读不能等到下一次计数变化才出现在红点上。
       if (desktopTrayReady) {
         syncApplicationUnreadBadge(windowUnreadCountMap);
@@ -3149,7 +3622,9 @@ app.whenReady().then(async () => {
     });
   }
 
-  registerAppControlNavigationIpc(ipcMain, (contents) => BrowserWindow.fromWebContents(contents));
+  registerAppControlNavigationIpc(ipcMain, (contents) =>
+    BrowserWindow.fromWebContents(contents),
+  );
   // 平台与远控两组 IPC 共用同一确认器，打开可执行类文件时语言跟随当前应用设置。
   const confirmExecutableFileOpen = createExecutableFileOpenConfirmer(
     () => currentApplicationLocale,
@@ -3160,15 +3635,27 @@ app.whenReady().then(async () => {
     confirmExecutableFileOpen,
     // CDP-on-guest pivot：renderer `<webview>` dom-ready 上报 guest webContentsId → attach。
     attachBrowserGuest: (key, webContentsId, options) => {
-      const result = browserGuestManager.attachGuest(key, webContentsId, options);
+      const result = browserGuestManager.attachGuest(
+        key,
+        webContentsId,
+        options,
+      );
       if (result.ok && options?.windowId !== undefined) {
-        embeddedBrowserDialogController.bindGuest(key, webContentsId, options.windowId);
+        embeddedBrowserDialogController.bindGuest(
+          key,
+          webContentsId,
+          options.windowId,
+        );
       }
       return result;
     },
     updateBrowserGuestViewport: (tabId, viewport, windowId) =>
       browserGuestManager.updateViewportFromRenderer(tabId, viewport, windowId),
-    reportBrowserScreenshotSurfaceReady: (windowId, senderWebContentsId, payload) => {
+    reportBrowserScreenshotSurfaceReady: (
+      windowId,
+      senderWebContentsId,
+      payload,
+    ) => {
       logger.debug("[browser-screenshot-surface] renderer ready", {
         windowId,
         senderWebContentsId,
@@ -3186,11 +3673,19 @@ app.whenReady().then(async () => {
     },
     browserViewResidencyHandlers: {
       detachBrowserGuest: (key, webContentsId, windowId) =>
-        browserGuestManager.detachGuestBeforeReplacement(key, webContentsId, windowId),
-      closeBrowserTab: (payload) => browserGuestManager.closeTabFromRenderer(payload),
-      reportBrowserTabResidency: (payload) => browserGuestManager.reportResidency(payload),
-      promoteDraftBrowserTabs: (payload) => browserGuestManager.promoteDraftTabs(payload),
-      acknowledgeBrowserTabSuspend: (payload) => browserGuestManager.acknowledgeSuspend(payload),
+        browserGuestManager.detachGuestBeforeReplacement(
+          key,
+          webContentsId,
+          windowId,
+        ),
+      closeBrowserTab: (payload) =>
+        browserGuestManager.closeTabFromRenderer(payload),
+      reportBrowserTabResidency: (payload) =>
+        browserGuestManager.reportResidency(payload),
+      promoteDraftBrowserTabs: (payload) =>
+        browserGuestManager.promoteDraftTabs(payload),
+      acknowledgeBrowserTabSuspend: (payload) =>
+        browserGuestManager.acknowledgeSuspend(payload),
       ensureBrowserTabResident: (payload) =>
         browserGuestManager.ensureResidentFromRenderer(payload),
       restoreBrowserTabs: (payload) => browserGuestManager.restoreTabs(payload),
@@ -3210,7 +3705,10 @@ app.whenReady().then(async () => {
       rebuildMenu();
       for (const win of getApplicationWindowsExcludingCuaIndicator()) {
         if (!win.isDestroyed()) {
-          win.webContents.send(PlatformChannels.ApplicationLocaleChanged, currentApplicationLocale);
+          win.webContents.send(
+            PlatformChannels.ApplicationLocaleChanged,
+            currentApplicationLocale,
+          );
         }
       }
       installFinderOpenFolderWorkflow({
@@ -3263,8 +3761,14 @@ app.whenReady().then(async () => {
       runningAgentSessionCount: getRunningAgentSessionCount(),
     }),
     syncWebRemoteControlWorkspaces: (windowId, workspaces) => {
+      pairedMobileWorkspaces.set(windowId, workspaces);
+      for (const manager of pairedMobileManagers.values())
+        manager.syncAvailableWorkspaces(windowId, workspaces);
       webRemoteControlManager.syncAvailableWorkspaces(windowId, workspaces);
-      void webRemoteControlManager.restorePreviouslyEnabled(windowId, workspaces);
+      void webRemoteControlManager.restorePreviouslyEnabled(
+        windowId,
+        workspaces,
+      );
     },
     syncAppSettings: syncImmediateAppSettings,
     // 设置页置灰查询：monitor 带 stale 缓存，装完 AppIndicator 扩展重开设置页即可刷新。
@@ -3310,13 +3814,17 @@ app.whenReady().then(async () => {
     },
     finalArmsCustomEventE2EEnabled: shouldEnableE2ETestBridge(process.env),
     webRemoteControlManager,
-    createRemoteWorkspaceSession: remoteSessionManager.createRemoteWorkspaceSession,
+    createRemoteWorkspaceSession:
+      remoteSessionManager.createRemoteWorkspaceSession,
     getRemoteConnectionStats: remoteSessionManager.getRemoteConnectionStats,
-    disposeRemoteWorkspaceSession: remoteSessionManager.disposeRemoteWorkspaceSession,
+    disposeRemoteWorkspaceSession:
+      remoteSessionManager.disposeRemoteWorkspaceSession,
     cancelPendingRemoteWorkspaceSessionsForWindow:
       remoteSessionManager.cancelPendingRemoteWorkspaceSessionsForWindow,
-    bindRemoteWorkspaceSessionContext: remoteSessionManager.bindRemoteWorkspaceSessionContext,
-    confirmRendererAttachmentReady: remoteSessionManager.confirmRendererAttachmentReady,
+    bindRemoteWorkspaceSessionContext:
+      remoteSessionManager.bindRemoteWorkspaceSessionContext,
+    confirmRendererAttachmentReady:
+      remoteSessionManager.confirmRendererAttachmentReady,
     attachSourceSettings: (sender, sourceServerId) => {
       const child = windowHostProcessMap.get(sender.id);
       if (!child) throw new Error("Desktop Window Host is unavailable");
@@ -3384,7 +3892,9 @@ app.whenReady().then(async () => {
       appVersion: ZCODE_VERSION,
       armsEnv: mapZCodeEnvToArmsRumEnv(desktopRuntimeEnv),
       dataRootKind:
-        resolve(getDataBaseDir()) === resolve(defaultDataBaseDir) ? "default" : "custom",
+        resolve(getDataBaseDir()) === resolve(defaultDataBaseDir)
+          ? "default"
+          : "custom",
       deviceMid,
       platform: process.platform,
     },
@@ -3407,7 +3917,8 @@ app.whenReady().then(async () => {
   const forceUpdateGuardResult =
     ZCODE_PRODUCT_FLAVOR === "production" && !skipForceUpdateForLocalDevRuntime
       ? await maybeBlockStartupForForceUpdate({
-          resolveZcodeJwtToken: () => autoUpdateCredentialService.load("zcodejwttoken"),
+          resolveZcodeJwtToken: () =>
+            autoUpdateCredentialService.load("zcodejwttoken"),
           locale: currentApplicationLocale,
           logger,
           endpointOrigin: await resolveCurrentZCodeEndpointOrigin(),
@@ -3430,7 +3941,10 @@ app.whenReady().then(async () => {
 
   const primaryWindow = getApplicationWindowsExcludingCuaIndicator()[0];
   if (primaryWindow) {
-    scheduleReportPerfAppStartAfterMainViewReady(primaryWindow.webContents, logger);
+    scheduleReportPerfAppStartAfterMainViewReady(
+      primaryWindow.webContents,
+      logger,
+    );
   }
 
   // 启动后检测 CPU 架构是否匹配（如 Apple 芯片误装 x64 版本经 Rosetta 转译运行），
@@ -3445,10 +3959,14 @@ app.whenReady().then(async () => {
   });
 
   const protocolUrl = extractDeepLinkUrlFromArgs(process.argv);
-  if (protocolUrl && startupDeepLinkConsumptionGate.shouldHandleReadyProtocolUrl(protocolUrl)) {
+  if (
+    protocolUrl &&
+    startupDeepLinkConsumptionGate.shouldHandleReadyProtocolUrl(protocolUrl)
+  ) {
     handleDeepLink(protocolUrl, logger, {
       confirmationCopy: resolveExternalWorkspaceConfirmationCopy(),
-      resolveApplicationWindow: () => getApplicationWindowsExcludingCuaIndicator()[0] ?? null,
+      resolveApplicationWindow: () =>
+        getApplicationWindowsExcludingCuaIndicator()[0] ?? null,
     });
   }
 });
@@ -3515,11 +4033,16 @@ app.on("before-quit", (event) => {
 
       let exitRequested = false;
       const exitAfterLastWindowClosed = () => {
-        if (exitRequested || getApplicationWindowsExcludingCuaIndicator().length > 0) {
+        if (
+          exitRequested ||
+          getApplicationWindowsExcludingCuaIndicator().length > 0
+        ) {
           return;
         }
         exitRequested = true;
-        logger.info("[app-quit] all windows closed after preparation, exiting app");
+        logger.info(
+          "[app-quit] all windows closed after preparation, exiting app",
+        );
         exitPreparedApp("all-windows-closed-after-preparation");
       };
       for (const win of remainingWindows) {

@@ -16,6 +16,12 @@ enum State {
   Idle,
 }
 
+function createConnectionClosedError(message: string): Error {
+  const error = new Error(message);
+  error.name = "ConnectionClosed";
+  return error;
+}
+
 export class ChannelClient implements IChannelClient, IDisposable {
   private state = State.Uninitialized;
   private isDisposed = false;
@@ -38,7 +44,8 @@ export class ChannelClient implements IChannelClient, IDisposable {
     return {
       call: (command: string, arg?: any, cancellationToken?: CancellationToken) => {
         if (this.isDisposed) {
-          return Promise.reject(new Error("ChannelClient is disposed"));
+          // 已释放后的新调用与释放时的在途调用属于同一种连接取消，不能让UI误判为业务失败。
+          return Promise.reject(createConnectionClosedError("ChannelClient is disposed"));
         }
         return this.requestPromise(channelName, command, arg, cancellationToken);
       },
@@ -270,10 +277,7 @@ export class ChannelClient implements IChannelClient, IDisposable {
     this.protocolListener?.dispose();
     this.protocolListener = null;
 
-    const rejection = reason ?? new Error("ChannelClient disposed");
-    if (!reason) {
-      rejection.name = "ConnectionClosed";
-    }
+    const rejection = reason ?? createConnectionClosedError("ChannelClient disposed");
     // 传输已终结时，所有已发出以及排队等待 Initialize 的 Promise 请求都必须
     // fail-closed。否则上层的 in-flight 去重 Promise 会永久占用 workspace key。
     for (const [id, reject] of this.pendingRejections) {

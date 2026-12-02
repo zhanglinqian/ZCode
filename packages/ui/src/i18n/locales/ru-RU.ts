@@ -8816,6 +8816,7 @@ const ruRU: Record<string, string> = {
   "remoteSync.providers.error.hostExecutionFailed":
     "Синхронизацию не удалось выполнить на этом устройстве",
   "remoteSync.providers.error.unknown": "Неизвестная ошибка",
+  "pairedDevices.code.qr": "Отсканируйте этот код сопряжения на телефоне",
 };
 
 export default ruRU;

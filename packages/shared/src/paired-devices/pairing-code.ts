@@ -1,7 +1,4 @@
-/**
- * 局域网配对码：目标端生成、短时、一次性。码里带着「怎么连到目标端」和一枚一次性令牌，
- * 因此发起方只需要粘贴这一串，不必手输 IP 与端口。异地配对使用 relay 配对码（短码）。
- */
+/** 统一配对码；ZP2 保留短时兼容，ZP3 使用目标端持久保存、手动轮换的长期令牌。 */
 import { z } from "zod";
 import { pairedDeviceIdSchema } from "./contract.js";
 
@@ -17,13 +14,24 @@ export const unifiedPairingCodePayloadSchema = z
     expiresAt: z.number().int().positive(),
   })
   .strict();
-export type UnifiedPairingCodePayload = z.infer<typeof unifiedPairingCodePayloadSchema>;
+export const persistentUnifiedPairingCodePayloadSchema = z.object({
+  v: z.literal(3),
+  deviceId: pairedDeviceIdSchema,
+  hosts: z.array(z.string().min(1).max(64)).min(1).max(8),
+  port: z.number().int().min(1).max(65535),
+  token: z.string().regex(/^[0-9a-f]{32}$/),
+  relayCode: z.string().regex(/^[0-9A-HJKMNP-TV-Z]{5}(-[0-9A-HJKMNP-TV-Z]{5}){4}$/).optional(),
+}).strict();
+export type UnifiedPairingCodePayload =
+  | z.infer<typeof unifiedPairingCodePayloadSchema>
+  | z.infer<typeof persistentUnifiedPairingCodePayloadSchema>;
 
 export function encodeUnifiedPairingCode(payload: UnifiedPairingCodePayload): string {
-  const bytes = new TextEncoder().encode(
-    JSON.stringify(unifiedPairingCodePayloadSchema.parse(payload)),
-  );
-  return `ZP2-${btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""))
+  const parsed = payload.v === 3
+    ? persistentUnifiedPairingCodePayloadSchema.parse(payload)
+    : unifiedPairingCodePayloadSchema.parse(payload);
+  const bytes = new TextEncoder().encode(JSON.stringify(parsed));
+  return `${payload.v === 3 ? "ZP3" : "ZP2"}-${btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""))
     .replace(/\+/g, "-")
     .replace(/\//g, "_")
     .replace(/=+$/g, "")}`;
@@ -31,14 +39,18 @@ export function encodeUnifiedPairingCode(payload: UnifiedPairingCodePayload): st
 
 export function decodeUnifiedPairingCode(input: string): UnifiedPairingCodePayload | null {
   const compact = input.trim().replace(/\s/g, "");
-  if (!compact.startsWith("ZP2-") || compact.length > 16384) return null;
+  const version = compact.startsWith("ZP3-") ? 3 : compact.startsWith("ZP2-") ? 2 : 0;
+  if (!version || compact.length > 16384) return null;
   try {
     // 新格式不插入分组分隔符，避免把 base64url 自身的 '-' 当成分隔符丢掉。
     const body = compact.slice(4).replace(/-/g, "+").replace(/_/g, "/");
     const binary = atob(body + "=".repeat((4 - (body.length % 4)) % 4));
-    const value = unifiedPairingCodePayloadSchema.safeParse(
-      JSON.parse(new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)))),
-    );
+    const decoded: unknown = JSON.parse(new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0))));
+    if (version === 3) {
+      const value = persistentUnifiedPairingCodePayloadSchema.safeParse(decoded);
+      return value.success ? value.data : null;
+    }
+    const value = unifiedPairingCodePayloadSchema.safeParse(decoded);
     if (!value.success || value.data.expiresAt > value.data.lan.expiresAt) return null;
     return value.data;
   } catch {
@@ -60,6 +72,8 @@ export const lanPairingCodePayloadSchema = z
   })
   .strict();
 export type LanPairingCodePayload = z.infer<typeof lanPairingCodePayloadSchema>;
+export const persistentLanPairingCodePayloadSchema = persistentUnifiedPairingCodePayloadSchema.omit({ relayCode: true });
+export type PersistentLanPairingCodePayload = z.infer<typeof persistentLanPairingCodePayloadSchema>;
 
 /** 展示分组长度：6 字符一组，便于口头核对与分行显示。 */
 const GROUP_SIZE = 6;

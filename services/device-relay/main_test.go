@@ -2,8 +2,53 @@ package main
 
 import (
 	"bytes"
+	"path/filepath"
 	"testing"
 )
+
+func TestRevokeNotifiesEveryTargetRoleBeforeStreamClose(t *testing.T) {
+	for _, withMain := range []bool{false, true} {
+		name := "host-only"
+		if withMain {
+			name = "main-and-host"
+		}
+		t.Run(name, func(t *testing.T) {
+			s := fixtureServer()
+			s.statePath = filepath.Join(t.TempDir(), "state.json")
+			sender := fixtureDevice("a", "main")
+			host := fixtureDevice("b", "host")
+			other := fixtureDevice("c", "host")
+			targets := []*device{host}
+			if withMain {
+				targets = append(targets, fixtureDevice("b", "main"))
+			}
+			for _, d := range append([]*device{sender, other}, targets...) {
+				s.online[onlineKey(d.id, d.role)] = d
+			}
+			s.state.Pairs[pairKey("a", "b")] = true
+			s.state.Pairs[pairKey("a", "c")] = true
+			s.streams["fixture"] = fixtureStream(host, sender)
+			s.streams["unrelated"] = &stream{ID: "unrelated", A: other, B: sender}
+			s.handleRevoke(sender, "b")
+			for _, target := range targets {
+				if !bytes.Contains(target.conn.rw.(*bytes.Buffer).Bytes(), []byte(`"type":"revoked"`)) {
+					t.Errorf("role %s missed revocation", target.role)
+				}
+			}
+			output := host.conn.rw.(*bytes.Buffer).Bytes()
+			if bytes.Index(output, []byte(`"type":"revoked"`)) >= bytes.Index(output, []byte(`"type":"stream-close"`)) {
+				t.Error("revocation must precede stream close")
+			}
+			if other.conn.rw.(*bytes.Buffer).Len() != 0 || s.streams["unrelated"] == nil {
+				t.Error("unrelated device/stream changed")
+			}
+			persisted := loadState(s.statePath)
+			if persisted.Pairs[pairKey("a", "b")] || !persisted.Pairs[pairKey("a", "c")] {
+				t.Error("revocation persistence affected wrong pairing")
+			}
+		})
+	}
+}
 
 func fixtureDevice(id, role string) *device {
 	return &device{id: id, role: role, conn: &wsConn{rw: &bytes.Buffer{}}}
@@ -29,6 +74,29 @@ func TestDisconnectUnrelatedRolePreservesStream(t *testing.T) {
 }
 
 func fixtureStream(a, b *device) *stream { return &stream{ID: "fixture", A: a, B: b} }
+
+func TestPairingSigningPayloadVersionAndRoleBinding(t *testing.T) {
+	legacy := requester{DeviceID: "device", DisplayName: "Desktop", Platform: "darwin", AppVersion: "1", PublicKey: "key"}
+	payload, ok := pairingSigningPayload(legacy)
+	if !ok || payload != "zcode-paired-pair/v1\ndevice\nDesktop\ndarwin\n1\nkey" {
+		t.Fatalf("legacy v1 signing bytes changed: %q, ok=%v", payload, ok)
+	}
+	controller := legacy
+	controller.Platform = "android"
+	controller.ClientRole = "controller"
+	payload, ok = pairingSigningPayload(controller)
+	if !ok || payload != "zcode-paired-pair/v2\ndevice\nDesktop\nandroid\n1\nkey\ncontroller" {
+		t.Fatalf("controller v2 signing bytes incorrect: %q, ok=%v", payload, ok)
+	}
+	controller.ClientRole = "host"
+	if _, ok := pairingSigningPayload(controller); ok {
+		t.Fatal("unknown role accepted")
+	}
+	controller.ClientRole = ""
+	if _, ok := pairingSigningPayload(controller); ok {
+		t.Fatal("legacy Android identity accepted without signed role")
+	}
+}
 
 func TestStaleDisconnectPreservesReplacementStream(t *testing.T) {
 	s := fixtureServer()

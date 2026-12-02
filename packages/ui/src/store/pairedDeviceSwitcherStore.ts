@@ -13,7 +13,10 @@ export type SelectedDeviceId = string | null;
 export type PairedDeviceConnectionStatus = "online" | "connecting" | "offline";
 
 /** 连接状态点的样式；切换器下拉与配对设置页共用，避免两处各画一种。 */
-export const PAIRED_DEVICE_STATUS_DOT_CLASS: Record<PairedDeviceConnectionStatus, string> = {
+export const PAIRED_DEVICE_STATUS_DOT_CLASS: Record<
+  PairedDeviceConnectionStatus,
+  string
+> = {
   online: "bg-emerald-500",
   connecting: "bg-amber-500 animate-pulse",
   offline: "bg-muted-foreground/40",
@@ -40,12 +43,24 @@ interface PairedDeviceSwitcherState {
   bumpDirectoryVersion: () => void;
 }
 
-export const usePairedDeviceSwitcherStore = create<PairedDeviceSwitcherState>((set) => ({
-  selectedDeviceId: null,
-  selectDevice: (selectedDeviceId) => set({ selectedDeviceId }),
-  devices: [],
-  connectionStatus: {},
-  setDevices: (devices, connectionStatus) => set({ devices, connectionStatus }),
-  directoryVersion: 0,
-  bumpDirectoryVersion: () => set((state) => ({ directoryVersion: state.directoryVersion + 1 })),
-}));
+export const usePairedDeviceSwitcherStore = create<PairedDeviceSwitcherState>(
+  (set) => ({
+    selectedDeviceId: null,
+    selectDevice: (selectedDeviceId) => set({ selectedDeviceId }),
+    devices: [],
+    connectionStatus: {},
+    setDevices: (devices, connectionStatus) =>
+      set((state) => ({
+        devices,
+        connectionStatus,
+        selectedDeviceId:
+          state.selectedDeviceId &&
+          devices.some((device) => device.deviceId === state.selectedDeviceId)
+            ? state.selectedDeviceId
+            : null,
+      })),
+    directoryVersion: 0,
+    bumpDirectoryVersion: () =>
+      set((state) => ({ directoryVersion: state.directoryVersion + 1 })),
+  }),
+);

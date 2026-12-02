@@ -1,19 +1,27 @@
-import { MessageChannelMain, type MessagePortMain, type UtilityProcess } from "electron";
-import { createServer } from "node:net";
-import { randomBytes, randomUUID } from "node:crypto";
-import { networkInterfaces } from "node:os";
-import { HostMessageTypes, type PairedDeviceId, type PairedDevicePublicKey } from "@zcode/shared";
 import {
-  encodeLanPairingCode,
+  MessageChannelMain,
+  type MessagePortMain,
+  type UtilityProcess,
+} from "electron";
+import { createServer } from "node:net";
+import { randomUUID } from "node:crypto";
+import { networkInterfaces } from "node:os";
+import { HostMessageTypes, type PairedDeviceId } from "@zcode/shared";
+import {
   lanPairClientFrameSchema,
   lanPairServerFrameSchema,
   pairingRequestSigningPayload,
-  type LanPairingCodePayload,
+  mobileDeviceSessionRevokedSchema,
+  mobileDeviceSessionPingSchema,
+  mobileDeviceSessionPongSchema,
+  type PersistentLanPairingCodePayload,
   type PairingRequest,
   type PairedDeviceRecord,
 } from "@zcode/shared/paired-devices";
 import {
   completeDeviceSession,
+  completeMobileDeviceSession,
+  createMobileDeviceSessionHandshake,
   createDeviceSessionHandshake,
   createFrameDecoder,
   encodeFrame,
@@ -21,7 +29,10 @@ import {
   verifyDeviceMessage,
   type ByteStream,
 } from "../../shared/paired-devices/index.js";
-import type { PairedDeviceInboundAcceptor, PairedDeviceInboundPeer } from "./contract.js";
+import type {
+  PairedDeviceInboundAcceptor,
+  PairedDeviceInboundPeer,
+} from "./contract.js";
 import type {
   PairedDeviceIdentity,
   PairedDevicePeerSession,
@@ -39,24 +50,43 @@ type TransportFrame =
       signature: unknown;
     };
 
-const isFlowControl = (value: unknown): value is { state: "saturated" | "drained" } =>
+const isFlowControl = (
+  value: unknown,
+): value is { state: "saturated" | "drained" } =>
   typeof value === "object" &&
   value !== null &&
-  (value as { __zcodeRpcControl?: unknown }).__zcodeRpcControl === "connection-flow-v1" &&
+  (value as { __zcodeRpcControl?: unknown }).__zcodeRpcControl ===
+    "connection-flow-v1" &&
   ((value as { state?: unknown }).state === "saturated" ||
     (value as { state?: unknown }).state === "drained");
 
 interface ActivePeer {
+  closed?: boolean;
   deviceId: PairedDeviceId;
   socket: ByteStream;
   session: PairedDevicePeerSession;
   port: MessagePortMain | undefined;
+  mobile?: { acceptPayload(value: unknown): void; dispose(): Promise<void> };
 }
 
 export interface InboundAcceptorDependencies {
+  /** 仅在目录公钥和手机v2签名验证后调用；未装配时拒绝手机接入。 */
+  onMobileSession?: (params: {
+    deviceId: PairedDeviceId;
+    sessionId: string;
+    send(value: unknown): boolean;
+  }) => Promise<{
+    acceptPayload(value: unknown): void;
+    dispose(): Promise<void>;
+  }>;
+
   identity: () => Promise<PairedDeviceIdentity>;
-  /** 只有已配对（且未被撤销）的设备公钥才能通过握手；返回 undefined 即拒绝。 */
-  resolvePeerPublicKey: (deviceId: PairedDeviceId) => Promise<PairedDevicePublicKey | undefined>;
+  /** 公钥与授权来自同一份Main目录记录；未配对或已撤销返回undefined。 */
+  resolvePeerRecord: (
+    deviceId: PairedDeviceId,
+  ) => Promise<PairedDeviceRecord | undefined>;
+  /** 稳定邀请码的持久事实源由 Main 凭据存储负责。 */
+  isPairingTokenValid: (token: string, deviceId: string) => Promise<boolean>;
   /** 主窗口的 Host 进程；为空表示当前没有可被 attach 的窗口，连接将被关闭。 */
   getPrimaryHostProcess: () => UtilityProcess | undefined;
   /** 监听端口；0 表示由系统分配。 */
@@ -77,8 +107,6 @@ export interface InboundAcceptorDependencies {
 const HANDSHAKE_TIMEOUT_MS = 15_000;
 /** 等待本机用户批准配对的时限；超时关闭连接，发起方会收到 rejected。 */
 const PAIRING_APPROVAL_TIMEOUT_MS = 60_000;
-/** 局域网配对码的有效期；过期后目标端不再接受，发起方需要请对方重新生成。 */
-const PAIRING_CODE_TTL_MS = 5 * 60_000;
 
 /**
  * 目标端入站入口：接收控制端连接 → 设备签名握手 → 请求主窗口 Host 挂 paired-device attachment
@@ -90,8 +118,8 @@ export function startInboundPairedDeviceAcceptor(
   let server: ReturnType<typeof createServer> | undefined;
   let listeningPort = 0;
   let active: ActivePeer | undefined;
-  /** 本机生成、尚未过期且未使用的配对码令牌；只在内存里，重启即失效。 */
-  const issuedPairingCodes = new Map<string, { deviceId: string; expiresAt: number }>();
+  const mobilePeers = new Set<ActivePeer>();
+  const admissionEpochs = new Map<string, number>();
   let nextSessionId = 0;
   const listeners = new Set<(peer: PairedDeviceInboundPeer) => void>();
   const pendingPairings = new Map<
@@ -100,14 +128,49 @@ export function startInboundPairedDeviceAcceptor(
   >();
 
   const closePeer = (peer: ActivePeer | undefined, reason: string) => {
-    if (!peer) return;
+    if (!peer || peer.closed) return;
+    peer.closed = true;
     if (active === peer) active = undefined;
+    mobilePeers.delete(peer);
+    const notifyMobileRevoke =
+      reason === "revoked" && peer.mobile !== undefined;
+    if (notifyMobileRevoke) {
+      try {
+        // 撤销不能伪装普通断线；使用当前已认证密文通道，重放由会话counter拒绝。
+        peer.socket.write(
+          encodeFrame({
+            type: "data",
+            payload: peer.session.seal(
+              Buffer.from(
+                JSON.stringify(
+                  mobileDeviceSessionRevokedSchema.parse({
+                    zcode_type: "paired-device-session-revoked",
+                  }),
+                ),
+                "utf8",
+              ),
+            ),
+          }),
+        );
+      } catch {
+        peer.socket.destroy();
+      }
+    }
+    if (peer.mobile) {
+      void peer.mobile
+        .dispose()
+        .catch(() =>
+          dependencies.logger.warn("[paired-devices] mobile cleanup failed"),
+        );
+      peer.mobile = undefined;
+    }
     try {
       peer.port?.close();
     } catch {
       // 端口可能已随 Host 关闭；无事可做。
     }
-    peer.socket.destroy();
+    if (notifyMobileRevoke && !peer.socket.destroyed) peer.socket.end();
+    else peer.socket.destroy();
     dependencies.logger.info(
       `[paired-devices] peer detached device=${peer.deviceId} reason=${reason}`,
     );
@@ -119,7 +182,9 @@ export function startInboundPairedDeviceAcceptor(
     let peer: ActivePeer | undefined;
     const handshakeTimer = setTimeout(() => {
       if (!peer) {
-        dependencies.logger.warn(`[paired-devices] handshake timeout session=${sessionId}`);
+        dependencies.logger.warn(
+          `[paired-devices] handshake timeout session=${sessionId}`,
+        );
         socket.destroy();
       }
     }, HANDSHAKE_TIMEOUT_MS);
@@ -143,7 +208,8 @@ export function startInboundPairedDeviceAcceptor(
       socket.destroy();
     };
 
-    const decoder = createFrameDecoder(async (raw) => {
+    const handleFrame = async (raw: unknown): Promise<void> => {
+      if (peer?.closed) return;
       const frame = raw as TransportFrame;
       try {
         if (!peer && frame.type === "revoke") {
@@ -156,11 +222,15 @@ export function startInboundPairedDeviceAcceptor(
         if (!peer && frame.type === "pair-request") {
           // 配对批准另有 60 秒时限，不能被会话握手的 15 秒计时提前中断。
           clearTimeout(handshakeTimer);
-          await handlePairRequest({ request: frame.request, code: frame.code }, socket);
+          await handlePairRequest(
+            { request: frame.request, code: frame.code },
+            socket,
+          );
           return;
         }
         if (!peer) {
-          if (frame.type !== "hello") throw new Error("paired-device.handshake.expectedHello");
+          if (frame.type !== "hello")
+            throw new Error("paired-device.handshake.expectedHello");
           peer = await attachPeer(frame.hello, sessionId, socket);
           return;
         }
@@ -172,14 +242,57 @@ export function startInboundPairedDeviceAcceptor(
           });
           return;
         }
-        if (frame.type !== "data") throw new Error("paired-device.session.expectedData");
+        if (frame.type !== "data")
+          throw new Error("paired-device.session.expectedData");
         const plaintext = peer.session.open(frame.payload);
         // Host 侧端口包装只接受 Uint8Array（`e.data instanceof Uint8Array`）；用 Uint8Array.from
         // 复制出一段独立内存，不携带 Buffer 的池视图。
-        peer.port?.postMessage(Uint8Array.from(plaintext));
+        if (peer.mobile) {
+          const payload = JSON.parse(plaintext.toString("utf8"));
+          if (payload?.zcode_type === "paired-device-session-ping") {
+            // 静默丢包不会触发Socket EOF，手机保活必须在连接边界应答，不能轮询Host业务。
+            const ping = mobileDeviceSessionPingSchema.parse(payload);
+            socket.write(
+              encodeFrame({
+                type: "data",
+                payload: peer.session.seal(
+                  Buffer.from(
+                    JSON.stringify(
+                      mobileDeviceSessionPongSchema.parse({
+                        zcode_type: "paired-device-session-pong",
+                        nonce: ping.nonce,
+                      }),
+                    ),
+                    "utf8",
+                  ),
+                ),
+              }),
+            );
+          } else peer.mobile.acceptPayload(payload);
+        } else peer.port?.postMessage(Uint8Array.from(plaintext));
       } catch (error) {
         fail(error);
       }
+    };
+    let incoming = Promise.resolve();
+    let queuedBytes = 0;
+    const decoder = createFrameDecoder((raw) => {
+      const bytes = Buffer.byteLength(JSON.stringify(raw), "utf8");
+      if (queuedBytes + bytes > 32 * 1024 * 1024) {
+        fail(new Error("paired-device.receiveQueueOverflow"));
+        return;
+      }
+      queuedBytes += bytes;
+      // 解码回调不能并发跨越await握手；否则首批业务帧会再次被当成hello。
+      incoming = incoming
+        .then(async () => {
+          try {
+            if (!socket.destroyed) await handleFrame(raw);
+          } finally {
+            queuedBytes -= bytes;
+          }
+        })
+        .catch(fail);
     });
 
     // 定义在 handleConnection 闭包内：需要共用 fail / handshakeTimer / peer。
@@ -190,17 +303,72 @@ export function startInboundPairedDeviceAcceptor(
     ): Promise<ActivePeer> {
       const identity = await dependencies.identity();
       const hello = rawHello as { deviceId?: unknown };
-      if (typeof hello?.deviceId !== "string") throw new Error("paired-device.handshake.malformed");
+      if (typeof hello?.deviceId !== "string")
+        throw new Error("paired-device.handshake.malformed");
       const deviceId = hello.deviceId as PairedDeviceId;
-      const peerPublicKey = await dependencies.resolvePeerPublicKey(deviceId);
-      if (!peerPublicKey) throw new Error("paired-device.handshake.notPaired");
+      const admissionEpoch = admissionEpochs.get(deviceId) ?? 0;
+      const peerRecord = await dependencies.resolvePeerRecord(deviceId);
+      if ((admissionEpochs.get(deviceId) ?? 0) !== admissionEpoch)
+        throw new Error("paired-device.handshake.revoked");
+      if (!peerRecord) throw new Error("paired-device.handshake.notPaired");
+      const protocolVersion = (rawHello as { protocolVersion?: unknown })
+        .protocolVersion;
+      // controller 角色由已批准的签名公钥记录决定，v1 不得先创建桌面 Host attachment。
+      if (peerRecord.clientRole === "controller" && protocolVersion !== 2)
+        throw new Error("paired-device.controller.desktopAttachmentDenied");
+      // v2 是手机受限协议；没有显式批准的 controller 角色也不能以旧手机身份接入。
+      if (protocolVersion === 2 && peerRecord.clientRole !== "controller")
+        throw new Error("paired-device.mobile.roleRequired");
+      if ((rawHello as { protocolVersion?: unknown }).protocolVersion === 2) {
+        if (!dependencies.onMobileSession)
+          throw new Error("paired-device.mobileUnavailable");
+        const own = createMobileDeviceSessionHandshake({
+          identity,
+          peerDeviceId: deviceId,
+        });
+        const session = completeMobileDeviceSession({
+          identity,
+          peer: { deviceId, publicKey: peerRecord.publicKey },
+          own,
+          peerHello: rawHello,
+        });
+        const next: ActivePeer = { deviceId, socket, session, port: undefined };
+        // 手机只进入Web app payload调度，不能继承桌面受信Host中继端口。
+        next.mobile = await dependencies.onMobileSession({
+          deviceId,
+          sessionId,
+          send(value) {
+            if (socket.destroyed || !mobilePeers.has(next)) return false;
+            socket.write(
+              encodeFrame({
+                type: "data",
+                payload: session.seal(
+                  Buffer.from(JSON.stringify(value), "utf8"),
+                ),
+              }),
+            );
+            return true;
+          },
+        });
+        if (
+          socket.destroyed ||
+          (admissionEpochs.get(deviceId) ?? 0) !== admissionEpoch
+        ) {
+          await next.mobile.dispose();
+          throw new Error("paired-device.stream.closed");
+        }
+        mobilePeers.add(next);
+        clearTimeout(handshakeTimer);
+        socket.write(encodeFrame({ type: "hello", hello: own.hello }));
+        return next;
+      }
       const own = createDeviceSessionHandshake({
         identity,
         peerDeviceId: deviceId,
       });
       const session = completeDeviceSession({
         identity,
-        peer: { deviceId, publicKey: peerPublicKey },
+        peer: { deviceId, publicKey: peerRecord.publicKey },
         own,
         peerHello: rawHello,
       });
@@ -277,45 +445,25 @@ export function startInboundPairedDeviceAcceptor(
     });
   };
 
-  /** 生成本机的局域网配对码：带着本机地址、监听端口与一枚短时一次性令牌。 */
-  async function createPairingCode(): Promise<{
-    code: string;
-    expiresAt: number;
-  }> {
-    if (!server || !listeningPort) throw new Error("paired-device.acceptorNotStarted");
+  /** 为持久邀请码提供本机地址和监听端口；稳定令牌由 Main 从系统凭据提供。 */
+  async function createPairingCode(token: string): Promise<PersistentLanPairingCodePayload> {
+    if (!server || !listeningPort)
+      throw new Error("paired-device.acceptorNotStarted");
     const identity = await dependencies.identity();
     const hosts = Object.values(networkInterfaces())
       .flatMap((addresses) => addresses ?? [])
       .filter((address) => address.family === "IPv4" && !address.internal)
       .map((address) => address.address);
-    const expiresAt = Date.now() + PAIRING_CODE_TTL_MS;
-    const payload: LanPairingCodePayload = {
-      v: 1,
+    return {
+      v: 3,
       deviceId: identity.deviceId,
       hosts: hosts.length > 0 ? hosts.slice(0, 8) : ["127.0.0.1"],
       port: listeningPort,
-      token: randomBytes(16).toString("hex"),
-      expiresAt,
+      token,
     };
-    // 一份统一码对应一枚有效令牌；刷新不能留下仍可从另一承载使用的旧码。
-    issuedPairingCodes.clear();
-    issuedPairingCodes.set(payload.token, {
-      deviceId: payload.deviceId,
-      expiresAt,
-    });
-    return { code: encodeLanPairingCode(payload), expiresAt };
   }
 
-  function claimPairingCode(token: string): boolean {
-    const issued = issuedPairingCodes.get(token);
-    issuedPairingCodes.delete(token);
-    return Boolean(issued && issued.expiresAt > Date.now());
-  }
-
-  /**
-   * 收到未配对设备的配对申请：先核对配对码（必须有效且未用过，否则直接拒绝、不打扰用户），
-   * 再验证申请签名，最后交给本机用户裁决，期间保持这条连接。
-   */
+  /** 收到未配对设备申请：验证签名及邀请码后交给本机用户裁决，期间保持这条连接。 */
   async function handlePairRequest(
     rawFrame: { request: unknown; code: unknown },
     socket: ByteStream,
@@ -326,26 +474,42 @@ export function startInboundPairedDeviceAcceptor(
     });
     if (!frame.success) throw new Error("paired-device.pair.malformed");
     const { request, code } = frame.data;
-    // 一次性：无论用户是否批准，这枚令牌都不再可用。
     const valid = verifyDeviceMessage(
       request.requester.publicKey,
       pairingRequestSigningPayload(request.requester),
       request.signature,
     );
     if (!valid) throw new Error("paired-device.pair.badSignature");
-    // 带配对码：码必须有效且未用过（无效直接拒绝，不打扰用户）。
+    if (
+      request.requester.platform === "android" &&
+      !request.requester.clientRole
+    ) {
+      // 旧手机配对没有签名角色；阻止新桌面把它落成可走v1的legacy主机身份。
+      socket.write(
+        encodeFrame(
+          lanPairServerFrameSchema.parse({
+            type: "pair-result",
+            pairRequestId: request.pairRequestId,
+            accepted: false,
+          }),
+        ),
+      );
+      socket.end();
+      return;
+    }
+    // 带配对码：稳定令牌需与本机设备及凭据存储一致；每次申请仍需用户批准。
     // 不带码（局域网发现发起）：进入用户裁决，由本机用户决定是否配对。
-    const codeValid =
-      code === undefined ||
-      (() => {
-        const issued = issuedPairingCodes.get(code.token);
-        const valid =
-          Boolean(issued) && issued!.deviceId === code.deviceId && issued!.expiresAt > Date.now();
-        return valid && code.expiresAt > Date.now() && claimPairingCode(code.token);
-      })();
+    let codeValid = code === undefined;
+    if (code) {
+      const issued = await dependencies.isPairingTokenValid(
+        code.token,
+        code.deviceId,
+      );
+      codeValid = issued && (code.v === 3 || code.expiresAt > Date.now());
+    }
     if (!codeValid) {
       dependencies.logger.warn(
-        `[paired-devices] pair request rejected: invalid or used pairing code device=${request.requester.deviceId}`,
+        `[paired-devices] pair request rejected: invalid pairing code device=${request.requester.deviceId}`,
       );
       socket.write(
         encodeFrame(
@@ -376,13 +540,37 @@ export function startInboundPairedDeviceAcceptor(
       socket.end();
       return;
     }
-    const existingKey = await dependencies.resolvePeerPublicKey(request.requester.deviceId);
+    const existingRecord = await dependencies.resolvePeerRecord(
+      request.requester.deviceId,
+    );
+    if (
+      existingRecord &&
+      existingRecord.clientRole !== request.requester.clientRole
+    ) {
+      dependencies.logger.warn(
+        `[paired-devices] pair request rejected: role change requires revoke and re-pair device=${request.requester.deviceId}`,
+      );
+      socket.write(
+        encodeFrame(
+          lanPairServerFrameSchema.parse({
+            type: "pair-result",
+            pairRequestId: request.pairRequestId,
+            accepted: false,
+          }),
+        ),
+      );
+      socket.end();
+      return;
+    }
     let completeApproval!: (accepted: boolean) => void;
     const committed = new Promise<boolean>((resolve) => {
       completeApproval = resolve;
     });
     const outcome = await new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => resolve(false), PAIRING_APPROVAL_TIMEOUT_MS);
+      const timer = setTimeout(
+        () => resolve(false),
+        PAIRING_APPROVAL_TIMEOUT_MS,
+      );
       timer.unref();
       const finish = (accept: boolean) => {
         clearTimeout(timer);
@@ -410,9 +598,9 @@ export function startInboundPairedDeviceAcceptor(
       ).catch(() => finish(false));
     });
     // 发起方此前已配对且公钥未变时无需用户再次批准，直接回 accepted 让对方恢复目录。
-    const accepted = outcome || Boolean(existingKey);
+    const accepted = outcome || Boolean(existingRecord);
     try {
-      if (accepted && !existingKey) {
+      if (accepted && !existingRecord) {
         // 被申请方不知道对端的入站端口（请求里只带身份），LAN 入口留空，首次由对端发起连接。
         await dependencies.savePeer({
           ...request.requester,
@@ -470,25 +658,34 @@ export function startInboundPairedDeviceAcceptor(
       });
       const address = server.address();
       listeningPort = typeof address === "object" && address ? address.port : 0;
-      dependencies.logger.info(`[paired-devices] inbound acceptor listening port=${listeningPort}`);
+      dependencies.logger.info(
+        `[paired-devices] inbound acceptor listening port=${listeningPort}`,
+      );
       return { port: listeningPort };
     },
     createPairingCode,
-    claimPairingCode,
     /** 经中枢殿中继打开的入站字节流：与局域网 TCP 连接走同一套握手与转发逻辑。 */
     handleRelayStream(stream: ByteStream) {
       handleConnection(stream);
+    },
+    disconnectDevice(deviceId: string) {
+      // 拒绝撤销前已开始、await后才完成的手机attachment，防止迟到连接重新发布。
+      admissionEpochs.set(deviceId, (admissionEpochs.get(deviceId) ?? 0) + 1);
+      if (active?.deviceId === deviceId) closePeer(active, "revoked");
+      for (const mobile of mobilePeers) {
+        if (mobile.deviceId === deviceId) closePeer(mobile, "revoked");
+      }
     },
     async stop() {
       const current = server;
       server = undefined;
       listeningPort = 0;
-      issuedPairingCodes.clear();
       for (const [pairRequestId, pending] of Array.from(pendingPairings)) {
         pendingPairings.delete(pairRequestId);
         pending.socket.destroy();
       }
       closePeer(active, "acceptor-stopped");
+      for (const mobile of mobilePeers) closePeer(mobile, "acceptor-stopped");
       if (!current) return;
       await new Promise<void>((resolve) => current.close(() => resolve()));
     },

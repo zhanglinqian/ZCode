@@ -978,7 +978,8 @@ export interface PlatformChannelMap {
     response: import("./paired-devices/index.js").PairedDeviceSelf;
   };
   [PlatformChannels.CreatePairedDevicePairingCode]: {
-    request: void;
+    /** 缺省复用本进程当前码；refresh=true 只由用户手动刷新时传入。 */
+    request: { refresh?: boolean };
     response:
       | {
           success: true;

@@ -8,12 +8,15 @@ import type {
 } from "@zcode/shared";
 import { logger } from "@/logger.js";
 import { useServices } from "@/hooks/useServices.js";
-import { useZCodeSessionService } from "@/hooks/useZCodeSessionService.js";
 import { invalidateDeferredDraftSessionForSkillChange } from "@/lib/zcodeDraftSkillInvalidation.js";
 import type { SettingsSyncUiState, SettingsSyncUiTask } from "@/settings-sync/types.js";
 
 const IMPORTING_TASK_DELAY_MS = 320;
 const FORCE_SHOW_ONBOARDING_ON_EVERY_REFRESH = false;
+
+function isDisposedConnectionError(error: unknown): boolean {
+  return error instanceof Error && error.name === "ConnectionClosed";
+}
 
 /** 首启自动检测与设置页手动重开对“空 discovery”的处理不同。 */
 type LoadDiscoveryIntent = "firstRun" | "manual";
@@ -201,11 +204,6 @@ function applyTaskResults(
 
 export function useSettingsSync(params: { workspacePath?: string; workspaceIdentity?: string }) {
   const { settingsSyncService } = useServices();
-  const zcodeSessionService = useZCodeSessionService(
-    params.workspacePath,
-    undefined,
-    params.workspaceIdentity,
-  );
   const runningImportRef = useRef(0);
   const discoveryRequestRef = useRef(0);
   const [state, setState] = useState<SettingsSyncUiState>(createInitialState);
@@ -279,6 +277,12 @@ export function useSettingsSync(params: { workspacePath?: string; workspaceIdent
         });
       } catch (error) {
         if (!isCurrent()) return;
+        if (intent === "firstRun" && isDisposedConnectionError(error)) {
+          // 旧RPC随重连释放不是迁移失败，不能把正常恢复变成自动弹窗；不消费Host首启资格。
+          updateState(createInitialState);
+          logger.debug("[settings-sync] first-run discovery canceled with connection");
+          return;
+        }
         const message = normalizeError(error);
         logger.error("[settings-sync] discovery failed", {
           workspacePath: params.workspacePath,
@@ -331,6 +335,14 @@ export function useSettingsSync(params: { workspacePath?: string; workspaceIdent
         await loadDiscovery("firstRun", requestId);
       } catch (error) {
         if (discoveryRequestRef.current !== requestId) return;
+        if (isDisposedConnectionError(error)) {
+          // 只处理自动首启探测的连接取消；手动打开与其他真实错误继续走原有错误界面。
+          setState((current) =>
+            discoveryRequestRef.current === requestId ? createInitialState() : current,
+          );
+          logger.debug("[settings-sync] first-run probe canceled with connection");
+          return;
+        }
         const message = normalizeError(error);
         logger.error("[settings-sync] first run prompt state failed", {
           workspacePath: params.workspacePath,
@@ -595,7 +607,6 @@ export function useSettingsSync(params: { workspacePath?: string; workspaceIdent
       params.workspaceIdentity,
       params.workspacePath,
       settingsSyncService,
-      zcodeSessionService,
       state.discovery,
       state.selectedKeys,
     ],

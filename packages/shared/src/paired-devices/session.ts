@@ -7,7 +7,7 @@ import {
   pairingRequestSchema,
   type PairedDeviceId,
 } from "./contract.js";
-import { lanPairingCodePayloadSchema } from "./pairing-code.js";
+import { lanPairingCodePayloadSchema, persistentLanPairingCodePayloadSchema } from "./pairing-code.js";
 
 /** 设备间直连（LAN）时在会话 hello 之前使用的配对帧；经中继时同样的内容放进 relay 消息。 */
 export const lanPairClientFrameSchema = z
@@ -18,7 +18,7 @@ export const lanPairClientFrameSchema = z
      * 目标端刚生成的局域网配对码内容；无效或已用过时目标端直接拒绝，不打扰用户。
      * 经局域网发现发起时可以不带码：这时一定需要目标端用户批准。
      */
-    code: lanPairingCodePayloadSchema.optional(),
+    code: z.union([lanPairingCodePayloadSchema, persistentLanPairingCodePayloadSchema]).optional(),
   })
   .strict();
 export const lanPairServerFrameSchema = z
@@ -74,6 +74,46 @@ export const deviceSessionHelloSchema = z
   })
   .strict();
 export type DeviceSessionHello = z.infer<typeof deviceSessionHelloSchema>;
+
+/** 手机接入单独版本；签名必须绑定接入类型及replayable语义，不能获得桌面Host信任。 */
+export const mobileDeviceSessionHelloSchema = z.strictObject({
+  protocolVersion: z.literal(2),
+  clientKind: z.literal("mobile"),
+  deviceId: pairedDeviceIdSchema,
+  peerDeviceId: pairedDeviceIdSchema,
+  ephemeralPublicKey: z.string().min(32).max(64),
+  signature: z.string().min(1).max(200),
+});
+export type MobileDeviceSessionHello = z.infer<typeof mobileDeviceSessionHelloSchema>;
+
+/** 仅在手机已认证AEAD数据通道内发送；不属于Host/Web业务payload。 */
+export const mobileDeviceSessionRevokedSchema = z.strictObject({
+  zcode_type: z.literal("paired-device-session-revoked"),
+});
+
+const mobileHeartbeatNonceSchema = z.string().regex(/^[0-9a-f]{32}$/);
+/** 原生连接保活；不进入Host业务RPC，不参与任务ACK。 */
+export const mobileDeviceSessionPingSchema = z.strictObject({
+  zcode_type: z.literal("paired-device-session-ping"),
+  nonce: mobileHeartbeatNonceSchema,
+});
+export const mobileDeviceSessionPongSchema = z.strictObject({
+  zcode_type: z.literal("paired-device-session-pong"),
+  nonce: mobileHeartbeatNonceSchema,
+});
+
+export function mobileDeviceHelloSigningPayload(
+  hello: Pick<MobileDeviceSessionHello, "deviceId" | "peerDeviceId" | "ephemeralPublicKey">,
+): string {
+  return [
+    "zcode-paired-device/hello/v2",
+    "mobile",
+    hello.deviceId,
+    hello.peerDeviceId,
+    hello.ephemeralPublicKey,
+    "web-remote-replayable",
+  ].join("\n");
+}
 
 /** 握手完成后的数据帧；`ciphertext` 由两端共享的会话密钥 AEAD 封装。 */
 export const deviceSessionDataFrameSchema = z

@@ -22,11 +22,17 @@ export interface PairedDeviceStore {
    * 因此 Host 侧每次连接前、列目录前都要走这里（docs/paired-devices §7.3.2）。
    */
   reload(): Promise<PairedDeviceRecord[]>;
-  /** 同一 deviceId 以新记录覆盖（重新配对即轮换公钥）。 */
+  /** 同一 deviceId可更新展示字段，但公钥与角色一经批准不可变；改变授权须先撤销。 */
   upsert(record: PairedDeviceRecord): Promise<void>;
   remove(deviceId: PairedDeviceId): Promise<void>;
   /** 入站握手用的查表：未配对或已撤销返回 undefined。 */
-  resolvePublicKey(deviceId: PairedDeviceId): Promise<PairedDevicePublicKey | undefined>;
+  resolvePublicKey(
+    deviceId: PairedDeviceId,
+  ): Promise<PairedDevicePublicKey | undefined>;
+  /** 配对身份授权必须与公钥在同一次目录读取中取得。 */
+  resolveRecord(
+    deviceId: PairedDeviceId,
+  ): Promise<PairedDeviceRecord | undefined>;
 }
 
 let singletonStore: PairedDeviceStore | undefined;
@@ -72,7 +78,9 @@ export function createIsolatedPairedDeviceStore(): PairedDeviceStore {
     const operation = writeChain.then(async () => {
       const current = await read();
       const next = change(current);
-      await credentials.updateMany({ [RECORDS_CREDENTIAL_KEY]: JSON.stringify(next) });
+      await credentials.updateMany({
+        [RECORDS_CREDENTIAL_KEY]: JSON.stringify(next),
+      });
       cache = Promise.resolve(next);
     });
     writeChain = operation.catch(() => undefined);
@@ -88,11 +96,24 @@ export function createIsolatedPairedDeviceStore(): PairedDeviceStore {
       return read();
     },
     upsert: (record) =>
-      mutate((current) => [record, ...current.filter((item) => item.deviceId !== record.deviceId)]),
-    remove: (deviceId) => mutate((current) => current.filter((item) => item.deviceId !== deviceId)),
+      mutate((current) => {
+        const existing = current.find((item) => item.deviceId === record.deviceId);
+        if (
+          existing &&
+          (existing.publicKey !== record.publicKey || existing.clientRole !== record.clientRole)
+        ) {
+          throw new Error("paired-device.identityChangeRequiresRevoke");
+        }
+        return [record, ...current.filter((item) => item.deviceId !== record.deviceId)];
+      }),
+    remove: (deviceId) =>
+      mutate((current) => current.filter((item) => item.deviceId !== deviceId)),
     async resolvePublicKey(deviceId) {
       const record = (await read()).find((item) => item.deviceId === deviceId);
       return record?.publicKey;
+    },
+    async resolveRecord(deviceId) {
+      return (await read()).find((item) => item.deviceId === deviceId);
     },
   };
 }

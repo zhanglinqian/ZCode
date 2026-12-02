@@ -21,14 +21,25 @@ try {
     0,
   );
   assert.equal(await page.getByTestId("paired-devices-settings").count(), 1);
-  await page.getByTestId("paired-code-generate").click();
   const code = page.getByTestId("paired-code-value");
   await code.waitFor();
-  assert((await code.inputValue()).startsWith("ZP2-"));
+  assert((await code.inputValue()).startsWith("ZP3-"));
   assert.equal(await page.getByTestId("paired-code-value").count(), 1);
   assert.equal(await page.getByTestId("paired-code-copy").count(), 1);
   assert.equal(await page.getByTestId("paired-code-input").count(), 1);
   const first = await code.inputValue();
+
+  await page.getByRole("button", { name: /返回工作区|Back to workspace/i }).click();
+  await page.getByTestId("paired-devices-open").click();
+  await page.getByTestId("paired-devices-manage").click();
+  await page.getByTestId("paired-devices-settings").waitFor({ timeout: 30000 });
+  await code.waitFor();
+  assert.equal(
+    await code.inputValue(),
+    first,
+    "leaving and reopening settings must reuse the Main-owned code",
+  );
+
   await page.getByTestId("paired-code-generate").click();
   await page.waitForFunction(
     (previous) => document.querySelector("[data-testid=paired-code-value]")?.value !== previous,

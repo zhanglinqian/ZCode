@@ -1,8 +1,10 @@
 # Android 远控客户端说明
 
+> 新客户端入口（2026-12-02）：Flutter实现位于[`apps/fenjue-mobile`](../../apps/fenjue-mobile/README.md)，复用本地Web界面与自建配对中继。当前Android模拟器到Mac的LAN/WSS任务、审批、恢复与在线撤销已验证；真机与Windows仍待验收。详见[实施规格](../../docs/mobile/flutter-android-implementation.md)。下文保留旧Kotlin工程说明，本次未修改该工程。
+
 > 范围：`packages/android/` 的入口、URL 白名单策略、前台保活、最近链接存储与 Compose UI；以及它与桌面 Host attachment 的关系。代码基准：main@a4b44451（v4.0.0）；核对日期：2026-11-25。
 
-> ⚠ **本目录不在任何自动化工具链内**。它是唯一的独立 Gradle/Kotlin 工程：无 `package.json`（不进 pnpm workspace）、未登记 `architecture-policy.yaml`、无 CI 配置、不在 `electron-builder.config.js`、不在根 `typecheck`/`lint`/`knip` 覆盖范围。**只能手工用 Android Studio 构建**，不参与发行。
+> ⚠ **旧Kotlin目录不在pnpm自动化工具链内**。它是独立 Gradle/Kotlin 工程：无 `package.json`（不进 pnpm workspace）、未登记 `architecture-policy.yaml`、无 CI 配置、不在 `electron-builder.config.js`、不在根 `typecheck`/`lint`/`knip` 覆盖范围。通过Gradle或Android Studio单独构建，不参与当前Flutter候选包构建。
 
 ## 模块职责
 

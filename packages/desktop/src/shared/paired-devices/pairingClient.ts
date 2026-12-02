@@ -9,6 +9,7 @@ import {
   pairingRequestSigningPayload,
   revokeSigningMessage,
   type LanPairingCodePayload,
+  type PersistentLanPairingCodePayload,
   type PairedDeviceRecord,
   type PairedDeviceId,
   type UnifiedPairingCodePayload,
@@ -65,19 +66,34 @@ export async function requestPairedDevicePairing(params: {
   const parsed = parsePairingCodeInput(params.code);
   if (!parsed) throw new Error("paired-device.pair.invalidCode");
   if (parsed.kind === "unified") {
-    if (parsed.payload.expiresAt <= Date.now()) throw new Error("paired-device.pair.expiredCode");
+    let deviceId: string;
+    let token: string;
+    let relayCode: string | undefined;
+    let lanCode: LanPairingCodePayload | PersistentLanPairingCodePayload;
+    if (parsed.payload.v === 3) {
+      deviceId = parsed.payload.deviceId;
+      token = parsed.payload.token;
+      relayCode = parsed.payload.relayCode;
+      lanCode = { v: 3, deviceId, hosts: parsed.payload.hosts, port: parsed.payload.port, token };
+    } else {
+      if (parsed.payload.expiresAt <= Date.now()) throw new Error("paired-device.pair.expiredCode");
+      deviceId = parsed.payload.lan.deviceId;
+      token = parsed.payload.lan.token;
+      relayCode = parsed.payload.relayCode;
+      lanCode = parsed.payload.lan;
+    }
     try {
-      return await requestPairedDeviceOverLan({ lanCode: parsed.payload.lan });
+      return await requestPairedDeviceOverLan({ lanCode });
     } catch (error) {
       // 仅在尚未发出申请的连接失败时换承载；拒绝或等待超时后换路由会造成重复审批。
       if (
         !(error instanceof PairingTransportUnavailable) ||
-        !parsed.payload.relayCode ||
+        !relayCode ||
         !params.viaRelay
       )
         throw error;
-      const device = await params.viaRelay(parsed.payload.relayCode, parsed.payload.lan.token);
-      if (device.deviceId !== parsed.payload.lan.deviceId)
+      const device = await params.viaRelay(relayCode, token);
+      if (device.deviceId !== deviceId)
         throw new Error("paired-device.pair.identityMismatch");
       await createPairedDeviceStore().upsert(device);
       return device;
@@ -100,8 +116,8 @@ export async function requestPairedDevicePairing(params: {
 async function requestPairedDeviceOverLan(params: {
   host?: string;
   port?: number;
-  code?: LanPairingCodePayload;
-  lanCode?: LanPairingCodePayload;
+  code?: LanPairingCodePayload | PersistentLanPairingCodePayload;
+  lanCode?: LanPairingCodePayload | PersistentLanPairingCodePayload;
 }): Promise<PairedDeviceRecord> {
   const identity = await getOrCreateDeviceIdentity();
   const requester = {
@@ -169,7 +185,7 @@ async function pairOverLan(params: {
   host: string;
   port: number;
   request: unknown;
-  code?: LanPairingCodePayload;
+  code?: LanPairingCodePayload | PersistentLanPairingCodePayload;
 }): Promise<PairedDeviceRecord> {
   const socket = await connectPairingSocket(params.host, params.port);
   socket.setNoDelay(true);
@@ -248,9 +264,15 @@ export async function handleIncomingRevoke(rawFrame: unknown): Promise<boolean> 
  * 撤销一台设备的配对：先尽力通知对端删除本机记录（直连可达时），无论通知是否成功
  * 都删除本机记录——撤销的本机语义不能依赖对端在线。
  */
-export async function revokePairedDevice(deviceId: string): Promise<void> {
+export async function revokePairedDevice(
+  deviceId: string,
+  onLocalRevoke?: () => void,
+): Promise<void> {
   const store = createPairedDeviceStore();
   const record = (await store.list()).find((item) => item.deviceId === deviceId);
+  // 目录是admission唯一事实源：先持久化失效，再关闭现有连接/通知，避免重连窗口。
+  await store.remove(deviceId as PairedDeviceId);
+  onLocalRevoke?.();
   if (record?.lanEndpoint) {
     try {
       const identity = await getOrCreateDeviceIdentity();
@@ -291,5 +313,4 @@ export async function revokePairedDevice(deviceId: string): Promise<void> {
       // 对端不可达时只撤销本机记录。
     }
   }
-  await store.remove(deviceId as PairedDeviceId);
 }
