@@ -250,3 +250,7 @@ pnpm bundle:desktop -- win x64
 - fenjue 全部提交合入 origin/main 后（接手人在 Windows 侧追加了 DeepSeek 余额直查、快捷键预设、官方数据导入、项目文档），macOS 端从 `6e88367c` 重建并重装 `/Volumes/data/Applications/Fen Jue.app`：签名校验通过、asar 与构建产物逐字节一致，asar 内容命中 `official-data-import` 与 `DeepseekBalance` 字符串（新功能已入包），主进程由自身 bundle 启动。
 - CLI 会话库 `phase: ready`，数据根 `~/.fen-jue-home`；官方实例（PID 662）不受影响。启动经 `env -u` 清除全部外部身份变量后 `open`，不依赖任何环境变量。
 - 已知环境限制（非回归）：本机 CommandLineTools 为 arm64-only，Swift 无法产出 x86_64 切片，`zcode-window-bounds` universal 合并失败按设计 fail-open——包内无该资源，CUA 权限浮窗降级为可用但不吸附；旧包同样没有该资源，且 Fen Jue 的 CUA 本就不可用。
+
+## 2026-12-03 发布 4.0.14
+
+本轮将 Codex 内置运行时、附件跨引擎迁移与恢复修复发布为桌面 4.0.14；Android 使用 0.1.4+7，内嵌同一提交的 Web 资产。Mac arm64、Windows x64 与 Android 签名产物先上传各自不可变版本目录，完成摘要及签名校验后才原子切换 current 清单；保留历史产物和 blockmap。Windows 在 ROG-9 独立构建目录构建并直接上传中枢殿，不覆盖其有本地改动的主目录。
