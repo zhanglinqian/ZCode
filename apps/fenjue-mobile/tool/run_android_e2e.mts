@@ -180,7 +180,7 @@ try {
   if(self.inboundPort!==47319)throw Error('E2E requires isolated desktop');
   window.__androidE2EDispose?.();
   const code=await window.zcode.createPairedDevicePairingCode();
-  const expectedToken=JSON.parse(atob(code.code.slice(4).replace(/-/g,'+').replace(/_/g,'/'))).lan.token;
+  const expectedToken=(()=>{const p=JSON.parse(atob(code.code.slice(4).replace(/-/g,'+').replace(/_/g,'/')));return p.v===3?p.token:p.lan.token})();
   window.__androidE2EDispose=window.zcode.onPairedDevicePairingRequested(r=>{
     if(r.requester.displayName==='Android E2E' && r.pairingToken===expectedToken) {
       window.__androidE2EDevice=r.requester.deviceId;

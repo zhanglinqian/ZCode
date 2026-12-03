@@ -746,6 +746,8 @@ export interface ZCodeApp {
     runId: string;
   }): Promise<WorkflowEvent[]>;
   resume(options?: ResumeOptions): Promise<ResumeSessionResult>;
+  /** 原子追加已结算引擎历史并冷重建 runtime；调用方仍须持有 session admission。 */
+  importEngineContext?(context: import("../engine-context/contract.js").EngineContext): Promise<{ sha256: string }>;
   resumeExpertWorkflow(options?: {
     abortSignal?: AbortSignal;
     definitionId?: string;

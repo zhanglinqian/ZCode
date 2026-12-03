@@ -83,6 +83,9 @@ export type McpServerStatusFacts = ToolSearchMcpState & {
 
 export interface AgentRuntimeInternal
   extends AgentRuntimeCoreMethods, AgentRuntimeTurnMethods, AgentRuntimeHookMethods {
+  restoreExecutionEngine(): Promise<void>;
+  getExecutionEngineModel(): import("@zcode/contracts").Model | undefined;
+  getExecutionEngine(): import("@zcode/shared/model-selection").ExecutionEngineSelection;
   sessionId: SessionId;
   turnNumber: number;
   config: AgentRuntimeConfig;

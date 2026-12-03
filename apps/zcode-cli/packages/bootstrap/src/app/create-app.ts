@@ -1,4 +1,6 @@
 import { createWorkspaceMcpTrust } from "../workspace-mcp-trust/index.js";
+import { importEngineContext } from "../engine-context/index.js";
+import { createCodexEngineModel } from "../codex-engine/index.js";
 import { createAppMcpConfigurationSource } from "./dynamic-mcp-config.js";
 import { createAppSkillPort } from "./dynamic-skill-catalog.js";
 import { subagentProfilesFromSnapshot } from "../runtime-subagents/index.js";
@@ -769,7 +771,10 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
       resumePrepared = true;
     };
 
+    let contextImportNeedsRecovery = false;
     const prepareUserExecutionBoundary: PrepareUserExecutionBoundary = async (boundaryOptions) => {
+      // 导入已落库但 runtime 重建失败时不能以旧上下文继续生成；重试导入或重开会话后恢复。
+      if (contextImportNeedsRecovery) throw new Error("Context import requires runtime recovery");
       // Bash shell 属于“首次真实用户执行”边界，而不是 chat
       // input 独有状态。普通 prompt、expert workflow、script workflow 都可能
       // 作为新 session 的第一个模型/子 agent 入口，必须统一在 resume/context
@@ -1007,6 +1012,25 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
       currentSelection: () => getRuntime().getSessionModelSelection(),
     });
     runtime = new AgentRuntime(sessionId, runtimeConfig, {
+      executionEngineModelFactory: (selection, mode) =>
+        createCodexEngineModel({
+          workspacePath: workingDirectory,
+          modelId: selection.modelId,
+          sessionId,
+          traceContext,
+          mode,
+          broker: options.permissionBroker,
+          publishPermissionRequested: async (payload, trace) => getRuntime().appendEvent(
+            createSessionEvent(SessionEventType.PermissionRequested, sessionId, payload, {
+              traceId: trace.traceId, turnId: trace.turnId,
+            }), trace,
+          ),
+          publishPermissionResolved: async (payload, trace) => getRuntime().appendEvent(
+            createSessionEvent(SessionEventType.PermissionResolved, sessionId, payload, {
+              traceId: trace.traceId, turnId: trace.turnId,
+            }), trace,
+          ),
+        }),
       mcpConfigurationSource,
       ...(options.readSubagentRuntimeConfig
         ? {
@@ -1674,6 +1698,26 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
         return await getRuntime().getSkillCatalog(traceContext);
       },
       resume: resumeFromStore,
+      importEngineContext: async (context) => {
+        const runtime = getRuntime();
+        const leaseId = `context-import:${crypto.randomUUID()}`;
+        const lease = runtime.acquireForegroundPromotionLease({
+          leaseId, mode: "idle-only", promotedInputId: leaseId,
+        });
+        if (lease.kind !== "acquired") throw new Error("Context import requires an idle session");
+        try {
+          if (runtime.hasRunningBackgroundTasks()) throw new Error("Context import requires stopped background tasks");
+          const result = await importEngineContext({
+            sessionId, workspacePath: workingDirectory, context, store: sessionStore,
+          });
+          contextImportNeedsRecovery = true;
+          await runtime.resumeFromStore({ traceContext });
+          contextImportNeedsRecovery = false;
+          return { sha256: result.sha256 };
+        } finally {
+          runtime.releaseForegroundPromotionLease(leaseId);
+        }
+      },
       ...inputFacade,
     };
     standaloneSessionControl?.attachRoot(app, standaloneRootProvenance);

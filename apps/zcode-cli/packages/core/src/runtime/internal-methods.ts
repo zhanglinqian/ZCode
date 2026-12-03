@@ -237,6 +237,7 @@ export interface AgentRuntimeCoreMethods {
   completeExternalQueueDrain(): void;
   setFollowupMode(options: { mode: "queue" | "guide"; traceContext: TraceContext }): Promise<void>;
   emitModelSelected(options: {
+    executionEngine?: import("@zcode/shared/model-selection").ExecutionEngineSelection;
     modelSelection: ModelSelection;
     model?: Model;
     effectiveReasoningLevel?: string;

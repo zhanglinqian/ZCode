@@ -7978,3 +7978,14 @@ Activity 头像回归（2026-11-18）：停止／异常 Workflow 的本轮完成
 ACT11：真实 Subagent 完成后发送新轮次，全进程重启后编辑最新轮次；完成总数保留，再次重启后一致。沿用正式 `subagents/conversation-session-activity-subagent-retention.test.ts`，macOS 真实链路通过（`packages/desktop/.e2e-artifacts/desktop-e2e-20261118-160401-662`，ACT11 随 Subagent 用例完成，另有 4 个 Workflow 恢复 case 通过）。无投影行旧 child、新 child 同时撤销、多来源与连续回退由 CLI 查询／投影回归覆盖，不把普通桌面路径记作无行历史场景的执行证据。
 
 ACT11 完成屏障补强：编辑请求使用独立 marker 与受控流，先证明旧响应已存在但新响应未结算，再放行并等待本轮独立响应和非 streaming 状态，之后核对在线／重启计数。补强已通过独立夹具回放 `desktop-e2e-20261118-161830-867` 与默认回放 `desktop-e2e-20261118-162043-380`（均 1/1）；上轮普通完成等待不能证明此屏障。
+
+## Codex 会话内切换 CX（2026-12-03）
+
+CX01：桌面候选 models/manual-review/pending/conversation-session-codex-engine-switch.test.ts，macOS 候选回放通过（尚未人工转正）。证据：packages/desktop/.e2e-artifacts/desktop-e2e-20261202174701491-p63442-ddb3d79b476df375，1 passing。覆盖同会话切换、renderer 重开与历史保持；运行中/离线控件和真实审批未覆盖。真实 CLI 模型四段往返及工具结果、进程恢复已通过；不能替代桌面、Windows 或 replayable 验收。
+
+CX02：macOS 真 Codex 批准/拒绝通过，artifact desktop-e2e-20261203013545217-p18977-0b9e940315c13994；Windows 同一候选真实审批通过，artifact E:/fenjue-codex-validation/source/packages/desktop/.e2e-artifacts/desktop-e2e-20261203014417519-p133724-45e10d528f1e0b59。均保留 manual-review/pending，不自动转正。
+CX03：OnePlus 真机物理 Wi-Fi 断开/恢复、同 session/Codex 选择、输入不重复、真实续聊读取工具结果通过；证据 /tmp/fenjue-codex-research/phone-recovery.log 与 phone-recovery-result.json。实际运行从前台且无弹窗开始，后台输入尝试不计为已接纳。
+
+CX04 最终 Windows 候选回放通过：真实批准/拒绝后完整退出 Electron/Host/CLI，保留 profile 冷重启，恢复同一 session 与 Codex 选择，真实模型正确回答此前批准命令的写入内容。1 passing（84.2 秒），artifact E:/fenjue-codex-validation/source/packages/desktop/.e2e-artifacts/desktop-e2e-20261203015902506-p105384-822b21bfce986493，进程退出码 0。
+
+最终规范化版本：执行路径变量为 ZCODE_CODEX_BIN。Mac 真实审批/拒绝及完整冷重启续聊通过，artifact packages/desktop/.e2e-artifacts/desktop-e2e-20261203021119267-p37636-bf7a1c713d3bf5ed；Windows 同一候选通过，artifact E:/fenjue-codex-validation/source/packages/desktop/.e2e-artifacts/desktop-e2e-20261203021126448-p55316-4eeeace59d5d0b45（1 passing，88.3 秒）。CLI 受影响包类型检查通过，协议 stdio 退出/信号回归 16 项通过。CLI 全量 typecheck 在未改动的 protocol-lifecycle.ts 有 3 项现有重载类型错误；未纳入本轮功能改动或冒充通过。CLI 全量 lint 入口因现有忽略配置输出 No files found 而 JSON 解析失败，未宣称通过；本次全部 CLI 改动文件以相同规则定向扫描 28 文件，10 warnings、0 errors。该入口配置未改动。

@@ -14,7 +14,7 @@ import {
 import { attachmentRefSchema } from "./attachment-ref.js";
 import { turnHeaderRowSchema } from "./rows.js";
 import { v4ConversationFileRewindPreviewResultSchema } from "./transport.js";
-import { modelSelectionSchema } from "../model-selection.js";
+import { modelSelectionSchema, executionEngineSelectionSchema } from "../model-selection.js";
 import { modelExecutionSchema } from "../model-execution.js";
 import { submissionModeSchema } from "./submission.js";
 import { botGroupInputSourceSchema, zcodeAutomationBotDeliveryTargetSchema } from "../bots.js";
@@ -347,6 +347,7 @@ export const commandPayloadSchemas = {
     model: z.string(),
     thought: z.string(),
   }),
+  switchExecutionEngine: z.object({ selection: executionEngineSelectionSchema }),
   // additive（冻结面按黄金测试背书演进）：agent 协作模式切换。
   // 值域 = core CollaborationMode 的可切换子集（auto 非用户可切，不进 UI 命令面）。
   switchCollaborationMode: z.object({
@@ -416,6 +417,7 @@ export const COMMANDS_REQUIRING_BASE_REVISION: ReadonlySet<CommandType> = new Se
   "deleteQueueItem",
   "setAutoDrain",
   "switchModelConfig",
+  "switchExecutionEngine",
   "switchCollaborationMode",
   "setFollowupMode",
   "pauseGoal",

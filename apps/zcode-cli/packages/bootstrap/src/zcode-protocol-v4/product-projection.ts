@@ -252,6 +252,7 @@ function hookExecutionDisplayName(
  * 触碰」的字段——日志重放值永远优先（"最终值以日志为准"）。
  */
 export interface SessionConfigSeed {
+  executionEngine?: import("@zcode/shared/model-selection").ExecutionEngineSelection;
   permissionGrant?: { interactionId: string };
   planEnabled?: boolean;
   modelSelection?: ModelSelectedPayload["modelSelection"];
@@ -897,6 +898,9 @@ export class ProductProjection {
   seedConfig(seed: SessionConfigSeed): void {
     const config = { ...this.snapshot.config };
     let changed = false;
+    if (seed.executionEngine && JSON.stringify(seed.executionEngine) !== JSON.stringify(config.executionEngine)) {
+      config.executionEngine = seed.executionEngine; changed = true;
+    }
     if (!config.permissionGrant && seed.permissionGrant) {
       config.permissionGrant = seed.permissionGrant;
       changed = true;
@@ -5757,6 +5761,7 @@ export class ProductProjection {
     // marker——切换动作是意向，marker 归 onTurnStarted 按「与上一轮实际选型不同」
     // 裁决（见彼处注释与 Bug 背景）。
     const configChanged = !(
+      (!payload.executionEngine || JSON.stringify(payload.executionEngine) === JSON.stringify(prev.executionEngine)) &&
       prev.provider === provider &&
       prev.model === model &&
       sameSparseModelSelection(prev.modelSelection, modelSelection) &&
@@ -5787,7 +5792,7 @@ export class ProductProjection {
         op: "state.updated",
         patch: {
           ...(configChanged
-            ? { config: { ...prev, modelSelection, provider, model, thought, thoughtLevels } }
+            ? { config: { ...prev, modelSelection, provider, model, thought, thoughtLevels, ...(payload.executionEngine ? { executionEngine: payload.executionEngine } : {}) } }
             : {}),
           // Bug 原因：仅投影 config 会丢失“由 registry fallback 触发”的来源，
           // renderer 无法安全地区分自动恢复和显式/历史切换。保留事件 ID 与起止身份，

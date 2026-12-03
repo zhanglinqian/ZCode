@@ -330,6 +330,7 @@ async function runModelBackedTurnStepImpl(
     // 命中声明就已消费本轮恢复决策；无处可退必须保留原错误并直接失败。
     if (
       !selectionFallbackMatch &&
+      model.providerId !== "codex-engine" &&
       (await streamingToolCoordinator.recoverFromModelFailure(
         error,
         assistantCreatedAt,
@@ -548,6 +549,7 @@ async function runModelBackedTurnStepImpl(
       model,
     );
     if (
+      model.providerId !== "codex-engine" &&
       isModelContextExceededError(finalError) &&
       (await recoverModelStepAfterContextExceeded.call(
         this,

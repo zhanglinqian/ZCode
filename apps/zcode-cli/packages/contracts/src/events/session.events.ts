@@ -785,6 +785,7 @@ export interface ModelRequestPayload {
 export type ModelSelectionOrigin = "registryFallback";
 
 export interface ModelSelectedPayload {
+  executionEngine?: import("@zcode/shared/model-selection").ExecutionEngineSelection;
   modelSelection: ModelSelection;
   /** Active Model 已解析出的 reasoning，仅供执行事实/展示投影，不属于稀疏 Selection。 */
   effectiveReasoningLevel?: string;

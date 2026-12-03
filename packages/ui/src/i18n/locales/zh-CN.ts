@@ -1,6 +1,12 @@
 import { requestSecurityMessagesZhCN } from "@/request-security-edition/messages.js";
 /** 中文翻译 */
 const zhCN: Record<string, string> = {
+  "chat.engine.nativeModelLocked": "正在使用 Codex；切回焚诀后可更改 API 模型。",
+  "chat.engine.label": "执行引擎",
+  "chat.engine.native": "焚诀 Agent",
+  "chat.engine.codexModel": "Codex 模型 ID",
+  "chat.engine.switchFailed": "切换执行引擎失败。请先停止当前任务，并确认目标电脑已安装和登录 Codex CLI。",
+
   "preinstalledTools.purpose.python":
     "用于运行文档插件的脚本，并提供表格、Word、PDF 处理库",
   "preinstalledTools.purpose.qpdf": "用于 PDF 拆分、合并、加密和修复",

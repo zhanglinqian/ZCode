@@ -167,6 +167,41 @@ const MCP_CHILD_SERVER_WAIT_MS = 30_000;
 
 // oxlint-disable typescript-eslint/no-unsafe-declaration-merging
 export class AgentRuntime {
+  private executionEngine: { kind: "zcode" } | { kind: "codex"; modelId: string } = { kind: "zcode" };
+  private executionEngineModelFactory?: AgentRuntimeDeps["executionEngineModelFactory"];
+  getExecutionEngine() { return { ...this.executionEngine }; }
+  getExecutionEngineModel(): Model | undefined {
+    return this.executionEngine.kind === "codex"
+      ? this.executionEngineModelFactory?.(this.executionEngine, this.config.mode ?? "build")
+      : undefined;
+  }
+  async restoreExecutionEngine(): Promise<void> {
+    const entries = await this.sessionStore?.sessionEntries?.({ sessionID: this.sessionId, type: "runtime/execution_engine" });
+    const value = entries?.at(-1)?.data as { kind?: unknown; modelId?: unknown } | undefined;
+    if (value?.kind === "codex") {
+      if (typeof value.modelId !== "string" || !value.modelId.trim() || !this.executionEngineModelFactory)
+        throw new Error("Stored Codex execution engine is unavailable");
+      this.executionEngine = { kind: "codex", modelId: value.modelId };
+    } else this.executionEngine = { kind: "zcode" };
+  }
+  async setExecutionEngine(selection: { kind: "zcode" } | { kind: "codex"; modelId: string }): Promise<void> {
+    if (this.hasActiveOrQueuedTurnWork() || this.hasRunningBackgroundTasks())
+      throw new Error("Execution engine switch requires a stopped, idle session");
+    if (selection.kind === "codex" && (!selection.modelId.trim() || !this.executionEngineModelFactory))
+      throw new Error("Codex execution engine is unavailable");
+    if (!this.sessionStore?.saveSessionEntry || !this.isSessionPersisted()) throw new Error("Execution engine switch requires a persisted session");
+    const leaseId = `engine-switch:${crypto.randomUUID()}`;
+    const lease = this.acquireForegroundPromotionLease({ leaseId, mode: "idle-only", promotedInputId: leaseId });
+    if (lease.kind !== "acquired") throw new Error("Execution engine switch conflicts with another operation");
+    try {
+    const now = Date.now();
+    await this.sessionStore.saveSessionEntry({
+      id: `${this.sessionId}:execution-engine`, sessionID: this.sessionId, type: "runtime/execution_engine",
+      time: { created: now, updated: now }, data: selection,
+    });
+    this.executionEngine = { ...selection };
+    } finally { this.releaseForegroundPromotionLease(leaseId); }
+  }
   controlOffPeakExecution(
     input: import("@zcode/shared").OffPeakControlParams,
   ): Promise<import("@zcode/shared").OffPeakControlResult> {
@@ -348,6 +383,7 @@ export class AgentRuntime {
     this.eventReducer = new EventReducer();
     this.eventStore = deps.eventStore;
     this.sessionStore = deps.sessionStore;
+    this.executionEngineModelFactory = deps.executionEngineModelFactory;
     this.rootTraceContext = deps.traceContext ?? createRootTraceContext({ sessionId });
     this.appVersion = deps.appVersion ?? "0.0.0";
     this.logger = deps.logger?.child({
@@ -766,6 +802,7 @@ export interface AgentRuntime {
   setFollowupMode(options: { mode: "queue" | "guide"; traceContext?: TraceContext }): Promise<void>;
   /** v4 switchModelConfig：模型选型变化后补发 ModelSelected（config/marker 投影）。 */
   emitModelSelected(options: {
+    executionEngine?: import("@zcode/shared/model-selection").ExecutionEngineSelection;
     modelSelection: ModelSelection;
     model?: Model;
     effectiveReasoningLevel?: string;

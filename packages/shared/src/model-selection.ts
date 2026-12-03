@@ -1,5 +1,12 @@
 import { z } from "zod";
 
+/** 执行引擎独立于 API 模型选择；切回焚诀继续使用原 ModelSelection。 */
+export const executionEngineSelectionSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("zcode") }).strict(),
+  z.object({ kind: z.literal("codex"), modelId: z.string().trim().min(1) }).strict(),
+]);
+export type ExecutionEngineSelection = z.infer<typeof executionEngineSelectionSchema>;
+
 /** 用户对后续模型执行的完整选择；不表达已经创建的 Active Model。 */
 export const modelSelectionSchema = z
   .object({

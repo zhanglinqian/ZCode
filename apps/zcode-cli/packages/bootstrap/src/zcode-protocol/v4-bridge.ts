@@ -1849,6 +1849,7 @@ export function createConversationV4Gateway(
       const selection =
         record.app.runtime.getSessionModelSelection() ?? record.restoredModelSelection;
       return {
+        executionEngine: record.app.runtime.getExecutionEngine(),
         modelSelection: cloneModelSelection(selection),
         provider: selection?.providerId ?? "",
         model: selection?.modelId ?? "",

@@ -267,6 +267,12 @@ export interface ForkCommitBundle {
 export interface MessageCommitBundle {
   sessionID: SessionId;
   messages: MessageWithParts[];
+  /** 结构化引擎历史追加；必须在 session admission 独占边界调用。 */
+  contextImport?: {
+    batchId: string;
+    sha256: string;
+    expectedLastMessageId: string | null;
+  };
 }
 
 export interface UpdateSessionInput {

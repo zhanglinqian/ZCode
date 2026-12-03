@@ -117,6 +117,7 @@ export async function resumeFromStore(
     (await this.sessionStore.messages({
       sessionID: this.sessionId,
     }));
+  await this.restoreExecutionEngine();
   this.transcriptAgentOutputFiles = transcriptAgentOutputFiles(messages);
   const rewindTargetMessageId = session.revert?.targetMessageID;
   const rewindCreatedMessageId = session.revert?.createdMessageID;

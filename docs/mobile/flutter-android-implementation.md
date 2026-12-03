@@ -550,3 +550,9 @@ LAN→WSS诊断已确认：初始首页与第一次WSS恢复首页无迁移弹�
 RPC关闭错误修复回归：新内嵌Web与重启后的隔离Mac桌面共同验证，LAN持续阻断→WSS恢复→前后台恢复→发送与审批73秒通过，三阶段均无迁移向导，4条模型请求200。新代码输入未知ACK回归51秒通过，实际DROP72包，一条用户输入/一次主模型执行/一条回复，3条上游请求均200。候选build3将包含此修复，仍仅调试预览；controller角色设计待确认，不作为已修复。
 
 Build3普通入口已验收：实际桌面允许、配对目录持久化、强停后旧进程消失、冷启动新握手打开首页、在线撤销移除目录全部通过。版本0.1.0+3，SHA256 `15bb81c1c462c87e5b5419aa6626ff638d3ab1c62d0fefd87fd793d6a18d84d3`，调试签名延续build2；旧包保留。最新Windows RPC源已上传独立验证快照并曾启动，暂停恢复后SSH句柄以网络超时结束，需先核实远端运行状态，不能据此重启或声称已复验。controller角色规则、真机与真实切网仍未完成。
+
+## Codex 切换补充验收（2026-12-03）
+
+OnePlus 真机通过独立 codexvalidation 包与临时桌面目标验证；不卸载正式包、不清除个人配对。已接纳的 Codex 回合运行期间关闭 Wi-Fi（移动数据原本关闭），手机显示断线；恢复 Wi-Fi 后同 session、引擎选择和已完成回合恢复，输入行仅一次。随后真实 Codex 续聊正确回答断线前事实和实际 printf 工具输出。前台原始证据位于 /tmp/fenjue-codex-research/phone-recovery.log 与 phone-recovery-result.json。入口 scripts/codex-context/verify-phone-recovery.mjs，须显式指定真机和隔离包并开启网络故障 opt-in。
+
+验收前确认应用在前台、关闭详情弹窗并核对输入正文；后台页面的旧草稿不能当作已接纳输入。结束后恢复 Wi-Fi、移动数据、输入法及屏幕常亮设置。配对验收脚本使用当前 ZP3 顶层 token，同时兼容旧 ZP2 的 lan.token，不能沿用仅支持旧格式的字段读取。

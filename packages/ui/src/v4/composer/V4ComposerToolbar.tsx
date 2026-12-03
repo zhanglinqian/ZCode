@@ -418,6 +418,7 @@ export interface V4ComposerToolbarProps {
   onConnectionPendingChange?: (pending: boolean) => void;
   /** Highspeed 卡生效时固定本轮模型，禁止通过选择器或快捷键切换。 */
   modelLocked?: boolean;
+  modelLockReason?: string;
   /** 扩散尾段开始后（恢复入场则立即）展示 Highspeed 模型与倒计时。 */
   highspeedPresented?: boolean;
   /** 本次入场是否为 draw 新命中的激活动效；恢复入场的模型标识不做翻页。 */
@@ -473,6 +474,7 @@ function V4ComposerModelControlsImpl({
   modelSelectionPending = false,
   onConnectionPendingChange,
   modelLocked = false,
+  modelLockReason,
   highspeedPresented = false,
   highspeedEntranceAnimated = false,
   highspeedSweepActive = false,
@@ -1436,11 +1438,14 @@ function V4ComposerModelControlsImpl({
           showManageModelsAction={showManageModelsAction}
           manageModelsLabel={manageModelsLabel}
           onManageModels={handleOpenModelProviderSettings}
-          lockReasonMessage={intl.formatMessage({
-            id: modelLocked
-              ? "chat.highspeed.modelLocked"
-              : "chat.toolbar.modelSwitch.lockedByRunningTask",
-          })}
+          lockReasonMessage={
+            modelLockReason ??
+            intl.formatMessage({
+              id: modelLocked
+                ? "chat.highspeed.modelLocked"
+                : "chat.toolbar.modelSwitch.lockedByRunningTask",
+            })
+          }
           isItemLocked={isModelOptionLocked}
           onValueChange={handleModelValueChange}
           pending={modelSelectionPending || connectionSwitch.pending}

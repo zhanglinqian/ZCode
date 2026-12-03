@@ -1307,6 +1307,7 @@ export async function setFollowupMode(
 export async function emitModelSelected(
   this: AgentRuntimeInternal,
   options: {
+    executionEngine?: import("@zcode/shared/model-selection").ExecutionEngineSelection;
     modelSelection: ModelSelection;
     model?: import("../deps.js").Model;
     effectiveReasoningLevel?: string;
@@ -1323,6 +1324,7 @@ export async function emitModelSelected(
     {
       // 模型切换事件必须从本次创建的 Active Model 读取窗口，不能再复制 Runtime Config。
       contextWindow: model.properties.contextWindow,
+      ...(options.executionEngine ? { executionEngine: options.executionEngine } : {}),
       modelSelection: cloneModelSelection(options.modelSelection),
       ...(options.effectiveReasoningLevel
         ? { effectiveReasoningLevel: options.effectiveReasoningLevel }

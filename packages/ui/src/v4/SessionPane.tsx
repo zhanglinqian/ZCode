@@ -5003,6 +5003,37 @@ export function SessionPane({
     },
     [dispatchCommand, sessionId],
   );
+  const engineFlightsRef = useRef(new Set<string>());
+  const [, refreshEngineFlights] = useState(0);
+  const [codexModelId, setCodexModelId] = useState("gpt-6.1-sol");
+  const currentEngine = snapshot?.config.executionEngine;
+  const currentCodexModel = currentEngine?.kind === "codex" ? currentEngine.modelId : "gpt-6.1-sol";
+  useEffect(() => {
+    setCodexModelId(currentCodexModel);
+  }, [sessionId, currentCodexModel]);
+  const switchExecutionEngine = useCallback(
+    async (kind: "zcode" | "codex") => {
+      if (!sessionId || engineFlightsRef.current.has(sessionId)) return;
+      const targetSessionId = sessionId;
+      engineFlightsRef.current.add(targetSessionId);
+      refreshEngineFlights((value) => value + 1);
+      try {
+        const selection = kind === "codex" ? { kind, modelId: codexModelId.trim() } : { kind };
+        const ack = await configCommandBarrier.enqueue(() =>
+          dispatchConfigCas("switchExecutionEngine", { selection }, { targetSessionId }),
+        );
+        if (!ack || !["accepted", "noop", "duplicate"].includes(ack.status))
+          throw new Error("Execution engine switch failed");
+      } catch {
+        toast(intl.formatMessage({ id: "chat.engine.switchFailed" }), { variant: "warning" });
+      } finally {
+        engineFlightsRef.current.delete(targetSessionId);
+        refreshEngineFlights((value) => value + 1);
+      }
+    },
+    [sessionId, codexModelId, configCommandBarrier, dispatchConfigCas, intl],
+  );
+
   const ensureDraftPrewarmConfigBeforeSend = useCallback(
     async (targetSessionId: string) => {
       // followupMode 仍是 Session 行为设置；模型与模式属于本次 Submission，随 sendText
@@ -6727,6 +6758,55 @@ export function SessionPane({
           compactForRemoteControl && "min-w-0",
         )}
       >
+        {sessionId && !readOnly && !selectionSideChat ? (
+          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-1.5 text-ui-sm">
+            <label htmlFor={`execution-engine-${paneId}`} className="text-foreground-subtle">
+              {intl.formatMessage({ id: "chat.engine.label" })}
+            </label>
+            <select
+              id={`execution-engine-${paneId}`}
+              data-testid="execution-engine-select"
+              className="rounded-md border border-input-border bg-input px-2 py-1 text-ui-sm"
+              value={currentEngine?.kind ?? "zcode"}
+              disabled={
+                !runtimeReady ||
+                !remoteAvailable ||
+                isRunning ||
+                engineFlightsRef.current.has(sessionId)
+              }
+              onChange={(event) =>
+                void switchExecutionEngine(event.target.value as "zcode" | "codex")
+              }
+            >
+              <option value="zcode">{intl.formatMessage({ id: "chat.engine.native" })}</option>
+              <option value="codex">Codex CLI</option>
+            </select>
+            <input
+              data-testid="execution-engine-model"
+              aria-label={intl.formatMessage({ id: "chat.engine.codexModel" })}
+              className="min-w-0 max-w-48 rounded-md border border-input-border bg-input px-2 py-1 text-ui-sm"
+              value={codexModelId}
+              disabled={
+                !runtimeReady ||
+                !remoteAvailable ||
+                isRunning ||
+                engineFlightsRef.current.has(sessionId)
+              }
+              onChange={(event) => setCodexModelId(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && currentEngine?.kind === "codex")
+                  void switchExecutionEngine("codex");
+              }}
+              onBlur={() => {
+                if (
+                  currentEngine?.kind === "codex" &&
+                  codexModelId.trim() !== currentEngine.modelId
+                )
+                  void switchExecutionEngine("codex");
+              }}
+            />
+          </div>
+        ) : null}
         {effectiveDropTargetController?.active ? (
           <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-accent/55 backdrop-blur-sm">
             <div className="flex items-center gap-2 rounded-full border border-border bg-accent px-4 py-2 text-ui-base text-foreground shadow-sm">

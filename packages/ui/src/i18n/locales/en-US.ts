@@ -1,6 +1,12 @@
 import { requestSecurityMessagesEnUS } from "@/request-security-edition/messages.js";
 /** English translations */
 const enUS: Record<string, string> = {
+  "chat.engine.nativeModelLocked": "Codex is active. Switch to Fen Jue to change the API model.",
+  "chat.engine.label": "Execution engine",
+  "chat.engine.native": "Fen Jue Agent",
+  "chat.engine.codexModel": "Codex model ID",
+  "chat.engine.switchFailed": "Could not switch engines. Stop active work and ensure Codex CLI is installed and signed in on the target computer.",
+
   "preinstalledTools.purpose.python":
     "Runs document plugin scripts and provides spreadsheet, Word, and PDF libraries",
   "preinstalledTools.purpose.qpdf":

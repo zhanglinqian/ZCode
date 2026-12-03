@@ -3018,3 +3018,9 @@ Activity 冷恢复补充：合成结算显式标识来源，不预占真实 jour
 Activity 实时物化补充：live、严格回放与批量回放统一按 delta 的实际输入判断是否重建子代理投影。文本、推理和非子代理工具行不触发完整 child outcome 对账；子代理行变化、删除、相关权限或后台执行状态变化仍触发；合法 child 启动/停止即使没有可见 delta，也需更新身份校验与停止控制。未变化的 child 状态及结束时间不重复写入事务索引。用真实 publisher 的 continuous/replayable 路径验证万级历史下普通流无全表迭代和 outcome 写入。
 
 审批物化成本约束（2026-11-19）：pendingInteractions 变化仅在 child 等待身份集合改变时触发 child 物化，与 Bash 受阻集合使用相同依赖口径。主代理审批申请／解除不访问完整 child outcome 索引；同一 child 多个审批只在第一次进入等待、最后一次解除时更新其摘要，两种 delivery profile 均回归。
+
+## Codex 外部执行副本（2026-12-03）
+
+见 [Codex 执行引擎](../codex-engine.md)。链路：同一 CommandInbox admission → Codex Model adapter → providerExecuted 工具事件 → 既有消息/parts 与 V4 投影。历史调用/结果按角色导入，不执行；本轮工具只由 Codex 执行，不交 native executor 重跑。审批 broker 登记和 runtime PermissionRequested/Resolved 是同一生命周期：先登记后发布、当前 trace/turn、原 tool ID、跨轮唯一 request ID；缺少发布端口拒绝升级。未知交互拒绝，取消等进程退出，失败不作通用工具重试。native schema、tools 段字节和 hooks 不变。
+
+验收：CLI 导入/协议回归，真实 macOS/Windows 批准与拒绝（批准前无文件、批准后内容正确、拒绝无副作用），手机物理断线后输入不重复及工具上下文续聊。运行证据与尚未支持范围见产品说明。

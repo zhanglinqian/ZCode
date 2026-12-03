@@ -588,6 +588,42 @@ export class SqliteSessionStore
     }
     this.db.exec("begin immediate");
     try {
+      if (bundle.contextImport) {
+        const batch = bundle.contextImport;
+        if (bundle.messages.length === 0) throw new Error("Context import cannot be empty");
+        const messageIds = bundle.messages.map((message) => String(message.info.id));
+        const partIds = bundle.messages.flatMap((message) => message.parts.map((part) => String(part.id)));
+        if (new Set(messageIds).size !== messageIds.length || new Set(partIds).size !== partIds.length)
+          throw new Error("Context import contains duplicate record identities");
+        const markerId = `${sessionID}:context-import:${batch.batchId}`;
+        const existing = sessionEntryRepository
+          .sessionEntries(this.db, { sessionID: bundle.sessionID, type: "runtime/context_import" })
+          .find((entry) => entry.id === markerId);
+        if (existing) {
+          if ((existing.data as { sha256?: string }).sha256 !== batch.sha256)
+            throw new Error("Context import batch hash conflict");
+          this.db.exec("commit");
+          return;
+        }
+        const session = sessionRepository.getSession(this.db, bundle.sessionID);
+        if (!session || session.time.deleted !== undefined)
+          throw new Error("Context import session is unavailable");
+        const tail = messageRepository.messages(this.db, { sessionID: bundle.sessionID }).at(-1);
+        if ((tail?.info.id ?? null) !== batch.expectedLastMessageId)
+          throw new Error("Context import history revision conflict");
+        // 导入不能借 upsert 改绑其它会话的消息；命名空间由唯一写入口复核。
+        const prefix = `${sessionID}:context:${batch.batchId}:`;
+        if (!/^[a-zA-Z0-9_-]{1,128}$/u.test(batch.batchId) ||
+            !/^[a-f0-9]{64}$/u.test(batch.sha256) ||
+            bundle.messages.some((message) => !String(message.info.id).startsWith(`msg_${prefix}`) ||
+              message.parts.some((part) => !String(part.id).startsWith(`part_${prefix}`))))
+          throw new Error("Context import identity is invalid");
+        const now = Date.now();
+        sessionEntryRepository.saveSessionEntry(this.db, {
+          id: markerId, sessionID: bundle.sessionID, type: "runtime/context_import",
+          time: { created: now, updated: now }, data: { sha256: batch.sha256 },
+        });
+      }
       for (const message of bundle.messages) {
         messageRepository.saveMessage(this.db, message.info);
         for (const part of message.parts) {

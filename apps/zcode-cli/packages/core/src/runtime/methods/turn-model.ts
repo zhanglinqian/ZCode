@@ -6,6 +6,7 @@ import {
   type TraceContext,
   type TurnInputIntentMetadata,
 } from "@zcode/contracts";
+import { isHighspeedProviderId } from "@zcode/shared";
 import { getCurrentModelInvocationContext } from "../deps.js";
 import type { AgentRuntimeInternal } from "../internal.js";
 import { cloneModelSelection } from "../model-selection.js";
@@ -113,6 +114,11 @@ export function createTurnModel(
     retryBudget?: ModelRetryBudget;
   } = {},
 ): Model {
+  const engineModel = runtime.getExecutionEngineModel();
+  if (engineModel) {
+    if (options.selection && isHighspeedProviderId(options.selection.providerId)) throw new Error("Highspeed execution is unavailable for the Codex engine");
+    return engineModel;
+  }
   const selection = options.selection ?? runtime.getSessionModelSelection();
   const model = createRuntimeModel(runtime, {
     selection,

@@ -1,0 +1,29 @@
+import type {
+  Model,
+  PermissionBrokerPort,
+  SessionId,
+  TraceContext,
+  CollaborationMode,
+  PermissionRequestedPayload,
+  PermissionResolvedPayload,
+} from "@zcode/contracts";
+export interface CodexEngineOptions {
+  workspacePath: string;
+  modelId: string;
+  sessionId: SessionId;
+  traceContext: TraceContext;
+  mode: CollaborationMode;
+  broker?: PermissionBrokerPort;
+  publishPermissionRequested?: (
+    payload: PermissionRequestedPayload,
+    trace: TraceContext,
+  ) => Promise<void>;
+  publishPermissionResolved?: (
+    payload: PermissionResolvedPayload,
+    trace: TraceContext,
+  ) => Promise<void>;
+}
+/** 全新 thread 投影已有上下文；Codex 执行工具，调用方只消费 providerExecuted 事件。 */
+export interface CodexEngineContract {
+  createModel(options: CodexEngineOptions): Model;
+}

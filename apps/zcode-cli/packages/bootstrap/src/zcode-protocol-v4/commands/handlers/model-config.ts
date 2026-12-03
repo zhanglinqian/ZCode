@@ -262,4 +262,17 @@ export async function applyRequestedSessionConfig(
   }
 }
 
-export const modelConfigHandlers = { switchModelConfig, switchCollaborationMode };
+async function switchExecutionEngine(host: V4CommandCoreHost, envelope: CommandEnvelope): Promise<CommandResult | undefined> {
+  const record = requireRecord(host, envelope.sessionId);
+  const { selection } = envelope.payload as CommandPayloadMap["switchExecutionEngine"];
+  const nativeSelection = record.app.runtime.getSessionModelSelection();
+  if (!nativeSelection) throw new Error("Configure a native model before switching execution engines");
+  await record.app.runtime.setExecutionEngine(selection);
+  await record.app.runtime.emitModelSelected({
+    modelSelection: nativeSelection, executionEngine: selection,
+    model: record.app.runtime.getExecutionEngineModel(),
+    traceContext: record.traceContext,
+  });
+  return undefined;
+}
+export const modelConfigHandlers = { switchModelConfig, switchCollaborationMode, switchExecutionEngine };

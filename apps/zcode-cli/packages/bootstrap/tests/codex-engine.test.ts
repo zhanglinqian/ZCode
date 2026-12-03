@@ -1,0 +1,183 @@
+import { mkdtemp, writeFile, chmod, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { createSessionId, createRootTraceContext, type ModelRequest } from "@zcode/contracts";
+import { createCodexEngineModel } from "../src/codex-engine/index.js";
+import type { CodexEngineOptions } from "../src/codex-engine/contract.js";
+
+let directory: string | undefined;
+const previousBin = process.env.ZCODE_CODEX_BIN;
+afterEach(async () => {
+  if (previousBin === undefined) delete process.env.ZCODE_CODEX_BIN;
+  else process.env.ZCODE_CODEX_BIN = previousBin;
+  if (directory) await rm(directory, { recursive: true, force: true });
+});
+async function fixture(
+  stall = false,
+  needsApproval = false,
+  overrides: Partial<CodexEngineOptions> = {},
+) {
+  directory = await mkdtemp(join(tmpdir(), "fenjue-codex-test-"));
+  const script = join(directory, "codex.cjs");
+  const executable = process.platform === "win32" ? join(directory, "codex.cmd") : script;
+  // 独立进程复现协议边界，不触碰真实登录、历史和工作区。
+  await writeFile(
+    script,
+    `#!${process.execPath}\n
+const readline = require('node:readline');
+const send = x => process.stdout.write(JSON.stringify(x)+'\\n');
+let completeApproval;
+readline.createInterface({input:process.stdin}).on('line', line => {
+ const m=JSON.parse(line);
+ if(m.id===900 && m.result) {completeApproval();return;}
+ if (${stall}) return;
+ if (m.method==='initialize') send({id:m.id,result:{}});
+ if (m.method==='thread/start') send({id:m.id,result:{thread:{id:'thread'}}});
+ if (m.method==='thread/inject_items') {
+   const call=m.params.items.find(x=>x.type==='function_call');
+   const result=m.params.items.find(x=>x.type==='function_call_output');
+   if (!call || call.call_id.length>64 || call.call_id!==result.call_id) process.exit(21);
+   send({id:m.id,result:{}});
+ }
+ if(m.method==='turn/start') {
+   send({id:m.id,result:{turn:{id:'turn'}}});
+   const finish=()=>{
+   const item={id:'command-1',type:'commandExecution',command:'printf synthetic',status:'completed',aggregatedOutput:'synthetic-output'};
+   send({method:'item/started',params:{item:{...item,status:'inProgress'}}});
+   send({method:'item/completed',params:{item}});
+   send({method:'item/agentMessage/delta',params:{delta:'synthetic-answer'}});
+   send({method:'thread/tokenUsage/updated',params:{tokenUsage:{last:{inputTokens:5,outputTokens:2,totalTokens:7}}}});
+   send({method:'turn/completed',params:{turn:{status:'completed'}}});
+   };
+   if(${needsApproval}) {
+     completeApproval=finish;
+     send({id:900,method:'item/commandExecution/requestApproval',params:{itemId:'command-1',reason:'synthetic approval',command:['printf','synthetic']}});
+   } else finish();
+ }
+});`,
+  );
+  if (process.platform === "win32")
+    await writeFile(executable, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+  await chmod(executable, 0o755);
+  process.env.ZCODE_CODEX_BIN = executable;
+  return createCodexEngineModel({
+    workspacePath: directory,
+    modelId: "synthetic",
+    sessionId: createSessionId("synthetic"),
+    traceContext: createRootTraceContext({ sessionId: createSessionId("synthetic") }),
+    mode: "guarded",
+    ...overrides,
+  });
+}
+const request: ModelRequest = {
+  messages: [
+    { role: "user", content: "earlier" },
+    {
+      role: "assistant",
+      content: "",
+      toolCalls: [{ id: "x".repeat(100), name: "read", input: {} }],
+    },
+    { role: "tool", toolCallId: "x".repeat(100), content: "historical-result" },
+    { role: "user", content: "continue" },
+  ],
+};
+describe("Codex execution protocol", () => {
+  it("registers before publishing approval and settles the original tool with fresh request IDs", async () => {
+    const order: string[] = [];
+    const requestIds = new Set<string>();
+    let resolve: (value: any) => void = () => {};
+    const model = await fixture(false, true, {
+      broker: {
+        requestPermission(request) {
+          expect(request.toolCallId).toBe("command-1");
+          expect(requestIds.has(request.requestId)).toBe(false);
+          requestIds.add(request.requestId);
+          return Object.assign(
+            new Promise<any>((done) => {
+              resolve = done;
+            }),
+            {
+              registered: Promise.resolve().then(() => {
+                order.push("registered");
+              }),
+            },
+          );
+        },
+      },
+      publishPermissionRequested: async (payload) => {
+        expect(order.at(-1)).toBe("registered");
+        expect(payload.toolCallId).toBe("command-1");
+        order.push("requested");
+        resolve({ decision: "allow", resolvedAt: new Date() });
+      },
+      publishPermissionResolved: async (payload) => {
+        expect(payload.decision).toBe("allow");
+        expect(payload.toolCallId).toBe("command-1");
+        order.push("resolved");
+      },
+    });
+    for (let turn = 0; turn < 2; turn++)
+      for await (const _event of model.streamText(request)) {
+        /* consume */
+      }
+    expect(order).toEqual([
+      "registered",
+      "requested",
+      "resolved",
+      "registered",
+      "requested",
+      "resolved",
+    ]);
+    expect(requestIds.size).toBe(2);
+  });
+  it("pairs long history IDs and preserves externally executed tools", async () => {
+    const model = await fixture();
+    const events = [];
+    for await (const event of model.streamText(request)) events.push(event);
+    expect(events).toContainEqual({
+      type: "text_delta",
+      id: "codex-text",
+      text: "synthetic-answer",
+    });
+    expect(events.filter((e) => e.type === "tool_call")).toHaveLength(1);
+    expect(events.find((e) => e.type === "tool_call")).toMatchObject({
+      toolCall: { providerExecuted: true },
+    });
+    expect(events.find((e) => e.type === "provider_tool_result")).toMatchObject({
+      toolCallId: "command-1",
+      output: "synthetic-output",
+    });
+    expect(events.at(-1)).toMatchObject({ type: "finish", usage: { totalTokens: 7 } });
+    await expect(model.generateText(request)).rejects.toThrow("requires streaming");
+  });
+  it("cancels stalled initialization and closes its process", async () => {
+    const model = await fixture(true);
+    const controller = new AbortController();
+    const pending = (async () => {
+      for await (const _event of model.streamText({ ...request, abortSignal: controller.signal })) {
+        /* consume */
+      }
+    })();
+    const timer = setTimeout(() => controller.abort(), 100);
+    try {
+      await expect(pending).rejects.toThrow("exited");
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+  it("rejects unpaired results before launching Codex", async () => {
+    const model = await fixture();
+    const pending = (async () => {
+      for await (const _event of model.streamText({
+        messages: [
+          { role: "tool", toolCallId: "missing", content: "x" },
+          { role: "user", content: "continue" },
+        ],
+      })) {
+        /* consume */
+      }
+    })();
+    await expect(pending).rejects.toThrow("Unpaired tool history");
+  });
+});

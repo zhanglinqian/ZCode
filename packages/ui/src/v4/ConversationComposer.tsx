@@ -2677,6 +2677,7 @@ function ConversationComposerImpl({
       }),
     [onSelectModel],
   );
+  const codexEngineActive = snapshot?.config.executionEngine?.kind === "codex";
   const submitControlNode = useMemo(
     () => (
       <div className="flex min-w-0 items-center gap-1">
@@ -2715,7 +2716,12 @@ function ConversationComposerImpl({
               disabled={disabled || runtimeBlocked}
               modelSelectionPending={modelSelectionPending}
               onConnectionPendingChange={handleConnectionPendingChange}
-              modelLocked={highspeedCard !== null}
+              modelLocked={highspeedCard !== null || codexEngineActive}
+              modelLockReason={
+                codexEngineActive
+                  ? intl.formatMessage({ id: "chat.engine.nativeModelLocked" })
+                  : undefined
+              }
               highspeedPresented={highspeedPresented}
               highspeedEntranceAnimated={highspeedEntranceAnimated}
               highspeedSweepActive={highspeedSweepActive}
@@ -2782,6 +2788,9 @@ function ConversationComposerImpl({
     ),
     [
       canSend,
+      codexEngineActive,
+      intl,
+      isMobileTextInputViewport,
       activeConfigPicker,
       composerPhase,
       voiceInput.available,
@@ -2806,7 +2815,6 @@ function ConversationComposerImpl({
       highspeedPresented,
       highspeedSweepActive,
       isWebRemoteControl,
-      mode,
       handleSelectModelTrace,
       modelSelectionReload,
       modelSelectionRefresh,
@@ -2824,8 +2832,6 @@ function ConversationComposerImpl({
       resolvedSendTooltipTitle,
       sendTooltipOpen,
       remoteAvailable,
-      sendShortcut,
-      sendTooltipTitle,
       sessionId,
       pluginUiSessionId,
       showStopControl,

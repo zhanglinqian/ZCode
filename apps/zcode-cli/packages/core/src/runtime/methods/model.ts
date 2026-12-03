@@ -73,6 +73,11 @@ export async function runModelTextRequest(
     options.messages,
     this.artifactStore,
   );
+  if (model.providerId === "codex-engine" && mediaPathMessages.some((message) =>
+    typeof message.content !== "string" && message.content.some((block) => block.type !== "text" && block.type !== "reasoning"))) {
+    // 跨引擎不允许先按能力投影丢弃附件后再声称已携带完整历史。
+    throw new Error("Codex engine does not yet support this conversation's media context");
+  }
   const capabilityProjection = projectMessagesForInputFormat(
     mediaPathMessages,
     model.properties.inputFormat,
@@ -172,7 +177,7 @@ export async function runModelTextRequest(
     breakdown: contextUsageSnapshot.composition,
   });
 
-  if (!this.shouldStreamModelText()) {
+  if (!this.shouldStreamModelText() && model.providerId !== "codex-engine") {
     const result = await runWithModelInvocationContext(modelInvocationContext, () =>
       model.generateText(modelRequest),
     );
