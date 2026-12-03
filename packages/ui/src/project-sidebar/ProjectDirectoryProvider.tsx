@@ -12,6 +12,7 @@ import { useZCodeStoreWithDefault } from "@/store/StoreProvider.js";
 import { useTaskGroups } from "@/project-sidebar/useTaskGroups.js";
 import { selectSortedProjects } from "@/project-sidebar/view.js";
 import { useProjectDisplayOrderSync } from "@/project-sidebar/useProjectDisplayOrderSync.js";
+import { ProjectDeviceTaskCountsProvider } from "@/project-sidebar/device-task-counts.js";
 
 // 角标基线锚定 renderer 进程生命周期而不是组件生命周期：owner 可能因 services 切换
 // 重挂（Root/RootWorkspaceContent/WorkspaceShellLayout 三处挂载点靠 context 去重，同一
@@ -148,7 +149,12 @@ function DirectoryOwner({ children, isDesktop }: { children: ReactNode; isDeskto
     <Context.Provider value={directory}>
       <ActionsContext.Provider value={actions}>
         <ProjectSelectionContext.Provider value={projectSelection}>
-          {children}
+          <ProjectDeviceTaskCountsProvider
+            tree={directory.allDisplayedTree}
+            onlineHostIds={directory.onlineHostIds}
+          >
+            {children}
+          </ProjectDeviceTaskCountsProvider>
         </ProjectSelectionContext.Provider>
       </ActionsContext.Provider>
     </Context.Provider>

@@ -57,6 +57,25 @@
 
 配对设备 host 的判定用 `isPairedDeviceServerTarget(host.target)`；hostId 由 `pairedDeviceHostId(device)` 推导（与 Host 侧同一规则）。
 
+### 设备任务状态数量（2026-12-01，随 4.0.11 发布）
+
+设备菜单每行及顶部当前设备名旁显示「执行中、待确认、已完成」的图标与数量；零项隐藏，名称可截断而计数保持完整，图标配本地化可访问名称与悬停说明。连接状态点仍独立显示。仅在线且本轮目录读取成功的设备显示计数，离线/连接中/读取失败不展示缓存任务数；本机沿用相同口径。
+
+统计以任务为单位，按 `hostId + (workspaceIdentity?.trim() || workspacePath) + taskId` 去重。同一任务只进入一类：先判待确认（权限审批或用户输入，包括现有 pendingInteraction 投影），再判执行中（实时 prewarming/running 或后台工作），最后判已完成未查看（unreadAt，排除已知失败/中止）。归档、删除任务不计数；打开已完成任务清除未读后数量减少。不得按 tasks-index 残留 running 状态推断实时执行。
+
+统计唯一输入为 ProjectDirectoryProvider 已有的「叠加实时 activity 后、按当前设备过滤之前」的全量目录。计数是只读派生 Context，不写入 Zustand、数据库，不新增远端轮询或会话连接。切换设备只影响顶部所显示的设备，不影响菜单中其他在线设备统计，也不改变任务栏只统计当前设备的既有规则。
+
+```mermaid
+flowchart LR
+  H[既有 Host 任务树与实时 activity] --> O[ProjectDirectoryProvider 全量目录]
+  O --> C[按 host 与任务身份派生计数]
+  C --> M[设备菜单与顶部当前设备]
+  O --> F[当前设备过滤]
+  F --> S[侧栏与原任务栏角标]
+```
+
+验收使用隔离浏览器夹具：两台在线设备独立计数、相同路径和 taskId 的不同设备不混算、重复行去重、待确认优先、后台工作、历史 running 不误计、归档/失败排除、未读清除、离线与重连、切换设备、深浅主题、中英文、390px 布局与长名称。沿用 desktop-continuous / web-remote-replayable 的现有目录恢复链路，不变更协议和 owner/lease。
+
 ## 4. 连接时序
 
 ```text

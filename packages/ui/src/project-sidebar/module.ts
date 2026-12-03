@@ -26,6 +26,7 @@ export const projectSidebarModule = {
   publicEntrypoints: [
     "index.tsx",
     "contract.ts",
+    "device-task-counts.tsx",
     "remote-project-connection.ts",
     "useSavedWorkflowProjectOptions.ts",
     "RemoteProjectMenu.tsx",

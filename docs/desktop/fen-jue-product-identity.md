@@ -117,6 +117,8 @@ manifest 走 HTTP 无 TLS，sha512 只保证传输完整；mac 自更新会执�
 
 ### 发布流程
 
+发布前先核对 SSH 别名的实际主机身份与既有 `fenjue-releases` 目录；ROG-9 的 `aliyun-hz` 可能仍指向另一台旧服务器。发现不一致时，只在本次发布命令中显式指定正确目标与既有身份文件，不向错误主机写入，也不擅自改变该别名的其他用途。Windows 产物仍由 ROG-9 直接上传中枢殿。
+
 Windows 侧构建（与常规 fenjue 构建唯一差异是多一个环境变量）：
 
 ```powershell

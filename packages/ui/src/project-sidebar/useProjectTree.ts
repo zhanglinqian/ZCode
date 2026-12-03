@@ -442,6 +442,7 @@ export function useProjectTree(isDesktop = false) {
     () => ({
       tree: deviceTree,
       displayedTree: deviceTree,
+      allDisplayedTree: displayedTree,
       factTree: tree,
       directory,
       availability,
@@ -457,6 +458,7 @@ export function useProjectTree(isDesktop = false) {
     }),
     [
       deviceTree,
+      displayedTree,
       tree,
       directory,
       availability,

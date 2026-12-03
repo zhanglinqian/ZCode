@@ -1,5 +1,7 @@
 # 项目侧栏
 
+设备切换器通过公开 `device-task-counts.tsx` 只读 Context 获取按 Host 派生的任务数量。Provider 使用全量活动树（设备过滤之前）与成功读取的 Host 集合，按 Host + workspace identity/path + taskId 去重；待确认优先于执行中，已完成仅指成功完成未读。无网络或持久化副作用，不建立第二个目录 owner。规格见 `docs/paired-devices/README.md` §3.6。
+
 Host projectService 的 readTree 决定行集合、项目归属和 CLI 事实镜像；UI 只保存折叠、视图与表单草稿。实时 sessions-index 只附加 activity，不补行、不写回归属。读取以请求序号拒绝迟到结果；workspace/remote endpoint 变化立即取消旧结果资格。
 
 设置页复用公开的 `useOptionalProjectDirectory` 读取同一目录 owner；最近项目通过 `resolveRecentRemoteProjectPreference` 按 Source + 目录固定唯一入口 ID，继续既有项目恢复链路。缺失或歧义不生成创建意图，连接完成仍复验原入口。

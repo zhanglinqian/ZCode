@@ -1,7 +1,14 @@
 import { useTabStore } from "@/store/TabStoreProvider.js";
 import { setPendingSettingsSectionIntent } from "@/lib/settingsNavigation.js";
 import { useCallback, useEffect } from "react";
-import { ChevronsUpDownIcon, MonitorSmartphone, Settings2 } from "lucide-react";
+import {
+  ChevronsUpDownIcon,
+  MonitorSmartphone,
+  Settings2,
+  LoaderCircleIcon,
+  CircleHelpIcon,
+  CircleCheckIcon,
+} from "lucide-react";
 import {
   TID_PAIRED_DEVICES_OPEN,
   TID_PAIRED_DEVICE_SWITCHER_ITEM,
@@ -33,6 +40,46 @@ import {
 } from "@/paired-devices/index.js";
 import { logger } from "@/logger.js";
 import { parsePairedDeviceServerTarget } from "@zcode/shared/paired-devices";
+import {
+  useProjectDeviceTaskCounts,
+  type DeviceTaskCounts,
+} from "@/project-sidebar/device-task-counts.js";
+
+function DeviceTaskBadges({ counts }: { counts?: DeviceTaskCounts }) {
+  const { intl } = useZCodeIntl();
+  if (!counts) return null;
+  return (
+    <span
+      className="inline-flex shrink-0 items-center gap-1.5 text-ui-xs tabular-nums"
+      data-device-task-counts="true"
+    >
+      {(
+        [
+          ["running", LoaderCircleIcon, "text-success"],
+          ["attention", CircleHelpIcon, "text-warning-surface-foreground"],
+          ["completed", CircleCheckIcon, "text-sky-500 dark:text-sky-400"],
+        ] as const
+      ).map(([kind, Icon, color]) => {
+        const count = counts[kind];
+        if (!count) return null;
+        const label = intl.formatMessage({ id: `pairedDevices.switcher.tasks.${kind}` }, { count });
+        return (
+          <span
+            key={kind}
+            role="img"
+            aria-label={label}
+            title={label}
+            data-device-task-status={kind}
+            className={`inline-flex items-center gap-0.5 ${color}`}
+          >
+            <Icon aria-hidden="true" className="size-3" />
+            {count}
+          </span>
+        );
+      })}
+    </span>
+  );
+}
 
 /** 「本机」在 radio group 里的值；设备项用 deviceId，不会与它冲突。 */
 export const LOCAL_DEVICE_VALUE = "__local__";
@@ -78,6 +125,7 @@ export function PairedDeviceSwitcher() {
     (state) => state.connectionStatus,
   );
   const openSettingsTab = useTabStore((state) => state.openSettingsTab);
+  const taskCountsByHost = useProjectDeviceTaskCounts();
 
   const reload = useCallback(
     async (isCurrent: () => boolean, onConnectionSettled: () => void) => {
@@ -260,6 +308,15 @@ export function PairedDeviceSwitcher() {
       <span className="min-w-0 flex-1 truncate text-left font-medium">
         {selectedLabel}
       </span>
+      <DeviceTaskBadges
+        counts={
+          !selectedDeviceId || statusByDevice[selectedDeviceId] === "online"
+            ? taskCountsByHost.get(
+                selectedDeviceId ? pairedDeviceHostId({ deviceId: selectedDeviceId }) : "local",
+              )
+            : undefined
+        }
+      />
       {devices.length > 0 ? (
         <ChevronsUpDownIcon className="size-4 shrink-0 text-foreground-subtle" />
       ) : null}
@@ -278,7 +335,10 @@ export function PairedDeviceSwitcher() {
             >
               <DropdownMenuRadioItem value={LOCAL_DEVICE_VALUE}>
                 <MonitorSmartphone className="size-4" />
-                {intl.formatMessage({ id: "pairedDevices.switcher.local" })}
+                <span className="min-w-0 flex-1 truncate">
+                  {intl.formatMessage({ id: "pairedDevices.switcher.local" })}
+                </span>
+                <DeviceTaskBadges counts={taskCountsByHost.get("local")} />
               </DropdownMenuRadioItem>
               {devices.map((device) => {
                 const status: PairedDeviceConnectionStatus =
@@ -297,6 +357,13 @@ export function PairedDeviceSwitcher() {
                     <span className="min-w-0 flex-1 truncate">
                       {device.displayName}
                     </span>
+                    <DeviceTaskBadges
+                      counts={
+                        status === "online"
+                          ? taskCountsByHost.get(pairedDeviceHostId(device))
+                          : undefined
+                      }
+                    />
                     <span
                       aria-hidden="true"
                       className={`size-2 shrink-0 rounded-full ${PAIRED_DEVICE_STATUS_DOT_CLASS[status]}`}
