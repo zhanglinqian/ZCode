@@ -256,3 +256,9 @@ pnpm bundle:desktop -- win x64
 本轮将 Codex 内置运行时、附件跨引擎迁移与恢复修复发布为桌面 4.0.14；Android 使用 0.1.4+7，内嵌同一提交的 Web 资产。Mac arm64、Windows x64 与 Android 签名产物先上传各自不可变版本目录，完成摘要及签名校验后才原子切换 current 清单；保留历史产物和 blockmap。Windows 在 ROG-9 独立构建目录构建并直接上传中枢殿，不覆盖其有本地改动的主目录。
 
 发布构建回归：Windows afterPack/afterSign 读取 Codex 资源清单必须显式导入异步文件 IO。构建配置的工程检查需覆盖未定义标识符，避免仅在 Windows 分支执行时才发现缺失导入；修复后重新验证 Windows 真实打包，不放宽资源或签名门禁。
+
+### Android 应用内增量更新（0.1.5 起）
+
+Android 采用同签名APK内容分块复用，不使用桌面blockmap或代码热更新；Android旧版需先完整覆盖安装一次带更新器版本。构建与签名沿用`apps/fenjue-mobile/README.md`，使用`mobile_update_release.mjs`从已签名APK生成gear32-v1清单和Ed25519签名。完整契约及真机验收见`docs/mobile/android-incremental-update.md`。
+
+先上传独立不可变版本目录（Android独立升级可用`<version>-<versionCode>/android-arm64/`），核对服务器APK SHA256与清单并验证清单签名，再追加`current/android-arm64/signatures/<清单SHA256>.sig`，最后用同目录临时文件rename原子替换`current/android-arm64/latest.json`。客户端按清单摘要读取签名，禁止只改APK或删历史签名。清单url必须是不可变APK的绝对URL。桌面与Android的current独立切换，不因移动端升级改写桌面清单。

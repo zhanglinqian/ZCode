@@ -1,0 +1,10 @@
+# fenjue-mobile-app
+
+Android原生控制端，配对与远程会话仍由既有Host/runtime负责；新增应用更新不得改变该边界。
+
+- `update/controller.dart`是本进程检查、下载与安装请求的唯一状态所有者；页面只投影状态，不把缓存文件当成已安装事实。
+- `update/platform.dart`通过专属MethodChannel读取PackageManager事实；Kotlin以后台IO校验私有缓存路径、目标包名、递增版本和当前签名证书，再在主线程调起系统授权或安装器。
+- `update/manifest.dart`对原始清单验Ed25519签名后才解析；签名按原始清单SHA256寻址，发布中途不会混配。下载地址限同源，禁止重定向。
+- `update/downloader.dart`仅从已安装APK复用摘要相同的gear32-v1块，所有网络内容受长度、块摘要及最终整包摘要约束；失败最多完整回退一次，完整下载流式落盘，不更改配对目录。
+- 用户确认的系统安装才改变安装版本；Flutter控制器不持有跨重启安装成功状态，不静默安装。
+- 示例：发现新versionCode → 用户下载 → 重建完整签名APK → 用户继续安装 → PackageManager核验 → 系统确认覆盖升级。完整规则及验收见`docs/mobile/android-incremental-update.md`。

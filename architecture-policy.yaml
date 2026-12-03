@@ -2082,12 +2082,26 @@ modules:
     owner: remote
 
   # fenjue-mobile-tools：由 architecture:adopt 登记
+  - id: fenjue-mobile-app
+    roots:
+      - apps/fenjue-mobile/lib
+      - apps/fenjue-mobile/android/app/src/main/kotlin
+    managed: true
+    requires: []
+    publicEntrypoints:
+      - apps/fenjue-mobile/lib/main.dart
+      - apps/fenjue-mobile/lib/update/protocol.dart
+    layers:
+      adapters: .
+    owner: remote
+
   - id: fenjue-mobile-tools
     roots:
       - apps/fenjue-mobile/tool
     managed: true
     requires:
       - desktop
+      - fenjue-mobile-app
     publicEntrypoints:
       - apps/fenjue-mobile/tool/contract.ts
     layers:

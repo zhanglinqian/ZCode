@@ -9,6 +9,8 @@ import 'paired/lan_pairing.dart';
 import 'paired/relay_transport.dart';
 import 'remote/session_page.dart';
 import 'remote/scan_page.dart';
+import 'update/controller.dart';
+import 'update/page.dart';
 
 void main() => runApp(const FenJueApp());
 
@@ -35,6 +37,7 @@ class PairingPage extends StatefulWidget {
 
 class _PairingPageState extends State<PairingPage> {
   static const _storage = FlutterSecureStorage();
+  final _updates = UpdateController();
   final _identities = DeviceIdentityStore(_storage);
   final _devices = PairedDeviceStore(_storage);
   final _endpoint = TextEditingController(
@@ -52,6 +55,7 @@ class _PairingPageState extends State<PairingPage> {
   void initState() {
     super.initState();
     _initialize();
+    _updates.check();
   }
 
   Future<void> _initialize() async {
@@ -197,6 +201,7 @@ class _PairingPageState extends State<PairingPage> {
 
   @override
   void dispose() {
+    _updates.dispose();
     _relay?.close();
     _endpoint.dispose();
     _name.dispose();
@@ -206,7 +211,33 @@ class _PairingPageState extends State<PairingPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('远程设备')),
+    appBar: AppBar(
+      title: const Text('远程设备'),
+      actions: [
+        ListenableBuilder(
+          listenable: _updates,
+          builder: (context, _) => IconButton(
+            tooltip: '应用更新',
+            icon: Badge(
+              isLabelVisible: _updates.phase == UpdatePhase.available,
+              child: const Icon(Icons.system_update_outlined),
+            ),
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => UpdatePage(controller: _updates),
+                ),
+              );
+              if (_updates.phase == UpdatePhase.idle ||
+                  _updates.phase == UpdatePhase.error) {
+                _updates.check();
+              }
+            },
+          ),
+        ),
+      ],
+    ),
     body: ListView(
       padding: const EdgeInsets.all(20),
       children: [

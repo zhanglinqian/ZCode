@@ -55,3 +55,9 @@ Windows目标可使用SSH本地转发的CDP地址运行同一验收脚本，例�
 Android控制端权限收口实施中：配对身份显式签名`clientRole=controller`，桌面只为该身份建立v2受限会话，并拒绝其v1 Host attachment与反向Host连接。见`docs/mobile/controller-role-proposal.md`；需通过v1拒绝/v2可用探针及真机重配验收后才能作为发行版本。
 
 `FENJUE_E2E_STABILITY_ONLY=1`保持WSS首页十分钟后执行恢复、任务与审批；paused状态不等待Flutter绘制帧，resumed后才pump。`FENJUE_E2E_RECONCILE_ONLY=1`为LAN单向丢包后的输入接收结果对账，先启动新版合成夹具并确保本次userdebug模拟器的adbd已root；不要在真实设备或生产配置运行。
+
+## 应用内增量更新
+
+0.1.5 起，设备目录右上角“应用更新”会检查自建发布服务，按内容分块复用已安装APK，仅下载变化块；完整摘要校验后调用系统安装器。同包名、同签名覆盖安装保留配对数据，旧版需先完整覆盖安装一次获得更新器。Android要求用户授权本应用安装来源并确认更新。
+
+规格与发布顺序见[Android增量更新](../../docs/mobile/android-incremental-update.md)。协议探针：`dart run tool/verify_updates.dart`；发布工程回归从仓库根运行`node --test scripts/test/mobile-update-release.test.mjs`。正式包签名环境变量沿用本文签名配置；`node tool/mobile_update_release.mjs <APK> <不可变平台URL/> <输出目录>`生成APK分块清单、完整摘要及Ed25519签名（私钥由本机构建环境提供）。先上传不可变版本目录，追加current/android-arm64/signatures内摘要签名，最后原子替换latest.json；历史APK和签名不得清理。

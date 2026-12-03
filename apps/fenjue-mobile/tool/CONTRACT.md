@@ -33,3 +33,9 @@
 `FENJUE_E2E_RECONCILE_ONLY=1`仅使用LAN47319隔离流，不能与relay-only合用。驱动支持带本轮token的drop-inbound/status/restore；只挂本轮INPUT链，不拦出站，返回实际DROP包计数。mobile_provider_fixture新增/send-status只返回专用合成fixture的请求数，不返回输入或凭据。页面内临时扣住精确sendText帧再放行一次，结束恢复stringify钩子与内核规则，失败不算未知ACK已验证。
 
 `FENJUE_E2E_FAILOVER_ONLY=1`与relay-only互斥：ZP2保留LAN入口，表单及目标配置自建WSS。network/drop在此模式持续保留47319双向阻断，Dart场景不提前restore；必须在确认LAN仍不可达时恢复首页并执行任务/审批，Root驱动finally清除规则。
+
+## Android 增量发布
+
+`mobile_update_release.mjs <已签名APK> <不可变平台URL/> <输出目录>`先用Android build-tools验证APK签名并提取包名/版本，再生成gear32-v1分块清单与Ed25519签名；私钥仅从本机私有文件读取，不写入产物。输出签名包含`signatures/<清单摘要>.sig`，发布时先追加该文件，最后原子切换latest.json，禁止清理历史签名/APK。
+
+`dart run tool/verify_updates.dart`只生成临时随机源包及临时密钥，在本机HTTP服务验证真实Range、偏移复用、签名篡改拒绝、坏块/忽略Range/源包缺失的单次整包回退和坏整包拒绝，finally清理夹具。它不替代正式签名APK与系统安装器的真机升级验收。
