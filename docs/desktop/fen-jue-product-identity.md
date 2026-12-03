@@ -259,6 +259,14 @@ pnpm bundle:desktop -- win x64
 
 发布构建回归：Windows afterPack/afterSign 读取 Codex 资源清单必须显式导入异步文件 IO。构建配置的工程检查需覆盖未定义标识符，避免仅在 Windows 分支执行时才发现缺失导入；修复后重新验证 Windows 真实打包，不放宽资源或签名门禁。
 
+## 2026-12-03 发布 4.0.15
+
+两端均在主源码目录构建（见 AGENTS.md 的三端构建约定），产物目录单独指定：Windows 输出到 `packages/desktop/dist-fenjue`，macOS 输出到外置盘 `/Volumes/data/.fenjue-release-<版本>/macos`。范围与校验结果见根目录 `documents/变更记录.md` 同日条目。
+
+两端共用的验收入口：核对 `latest*.yml` 的版本、逐文件 sha512 与大小，确认 asar 内 `package.json` 版本、主进程含注入的更新地址、内置 `codex --version` 与 `build-meta.json` 的构建提交，再用隔离的 `ZCODE_DESKTOP_USER_DATA_DIR` / `ZCODE_DATA_BASE_DIR` 启动打包产物，经 CDP 确认窗口标题、页面已渲染、入站端口为指定值且生产包未暴露 E2E 桥。签名在 Mac 上执行并用 `macSelfUpdate.ts` 的公钥验签，私钥不离开 Mac。
+
+Windows 上传用专用密钥直连公网（`-F /dev/null`，Git Bash 下 `-F NUL` 会报找不到配置文件）；macOS 上传用 Mac 上的 `zhongshudian-pub` 别名。切换 current 前先确认其当前版本符合预期并留底，切换后从公网复读并与本地清单比对哈希。
+
 ### Android 应用内增量更新（0.1.5 起）
 
 Android 采用同签名APK内容分块复用，不使用桌面blockmap或代码热更新；Android旧版需先完整覆盖安装一次带更新器版本。构建与签名沿用`apps/fenjue-mobile/README.md`，使用`mobile_update_release.mjs`从已签名APK生成gear32-v1清单和Ed25519签名。完整契约及真机验收见`docs/mobile/android-incremental-update.md`。
