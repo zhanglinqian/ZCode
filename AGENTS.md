@@ -85,6 +85,9 @@ App 业务单测已退役，不新增或恢复 App 业务单测 test/spec 或 `c
 
 ## Fen Jue 发布（增量更新）
 
+- **三端统一在现有主源码目录构建**：macOS 使用 `/Volumes/data/GitHub/ZCode`，Windows 使用 ROG-9 的 `E:\GitHub\ZCode`；Android 使用主目录内的 `apps/fenjue-mobile`，不得复制到其他目录构建。
+- 构建必须保留现有已提交、未提交及未跟踪的改动；不得为构建执行清理、重置或覆盖现有改动。遇到影响构建的冲突先报告，不自行丢弃改动。
+- 不得为构建复制整份源码、另行 clone、创建 worktree 或使用独立源码副本。构建缓存、临时文件及安装包允许输出到独立目录（Mac 优先使用外置盘），但构建输入始终来自主源码目录。
 - 发布流程以 `docs/desktop/fen-jue-product-identity.md` 的「发布流程」为准：先传版本目录 `fenjue-releases/<ver>/<platform-arch>/`，**最后**才切 `current/<platform-arch>/` 的清单；历史版本目录与 blockmap 不得删除。
 - **Windows 包由 ROG-9 直接上传中枢殿**（`scp` 到 `aliyun-hz`），不要先取回 mac 再从 mac 上传。mac 只负责签 Windows 包：需要签名时把 `.exe` 取回、签完把 `.sig` 传到 ROG-9，随包一起从 ROG-9 上传。
 - mac 包由 mac 构建机直接上传中枢殿。
