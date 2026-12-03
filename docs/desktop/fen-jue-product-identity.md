@@ -254,3 +254,5 @@ pnpm bundle:desktop -- win x64
 ## 2026-12-03 发布 4.0.14
 
 本轮将 Codex 内置运行时、附件跨引擎迁移与恢复修复发布为桌面 4.0.14；Android 使用 0.1.4+7，内嵌同一提交的 Web 资产。Mac arm64、Windows x64 与 Android 签名产物先上传各自不可变版本目录，完成摘要及签名校验后才原子切换 current 清单；保留历史产物和 blockmap。Windows 在 ROG-9 独立构建目录构建并直接上传中枢殿，不覆盖其有本地改动的主目录。
+
+发布构建回归：Windows afterPack/afterSign 读取 Codex 资源清单必须显式导入异步文件 IO。构建配置的工程检查需覆盖未定义标识符，避免仅在 Windows 分支执行时才发现缺失导入；修复后重新验证 Windows 真实打包，不放宽资源或签名门禁。

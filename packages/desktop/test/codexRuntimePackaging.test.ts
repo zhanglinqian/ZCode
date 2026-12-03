@@ -20,3 +20,32 @@ it("ships the full Codex tree and leaves native Codex resources inside Mac signi
   }
   expect(ignored("/tmp/Fen Jue.app/Contents/Resources/tools/rg/rg")).toBe(true);
 });
+
+it("has no unbound identifiers in platform-specific packaging hooks", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { resolve, join } = await import("node:path");
+  const root = resolve(import.meta.dirname, "../../..");
+  const dir = await mkdtemp(join(tmpdir(), "fenjue-builder-lint-"));
+  try {
+    const configPath = join(dir, "config.json");
+    await writeFile(
+      configPath,
+      JSON.stringify({ env: { node: true }, categories: {}, rules: { "no-undef": "error" } }),
+    );
+    execFileSync(
+      process.execPath,
+      [
+        resolve(root, "node_modules/oxlint/bin/oxlint"),
+        "--no-ignore",
+        "-c",
+        configPath,
+        resolve(root, "packages/desktop/electron-builder.config.js"),
+      ],
+      { cwd: root, encoding: "utf8" },
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
