@@ -2,11 +2,13 @@ import type {
   ModelInputMessage,
   ModelMessageContentBlock,
   ToolArtifactStorePort,
+  ModelInputFormat,
 } from "../deps.js";
 
-type PathProjectableMediaBlock =
-  | Extract<ModelMessageContentBlock, { type: "image" | "video" }>
-  | (Extract<ModelMessageContentBlock, { type: "file" }> & { mediaType: "application/pdf" });
+type PathProjectableMediaBlock = Extract<
+  ModelMessageContentBlock,
+  { type: "image" | "video" | "file" }
+>;
 
 export async function projectMessagesWithMediaAttachmentPaths(
   messages: ModelInputMessage[],
@@ -15,7 +17,7 @@ export async function projectMessagesWithMediaAttachmentPaths(
   let changed = false;
   const projected = await Promise.all(
     messages.map(async (message) => {
-      if (message.role !== "user" || !Array.isArray(message.content)) return message;
+      if (!Array.isArray(message.content)) return message;
 
       const mediaBlocks = message.content.filter(isPathProjectableUserMedia);
       if (mediaBlocks.length === 0) return message;
@@ -62,7 +64,7 @@ function isPathProjectableUserMedia(
   // inline 只表示 provider-ready 媒体，不保证存在可重建的 durable artifact。
   // path 是可选增强；只有 artifact URI 或已有本地 path 才参与物化，避免阻断既有媒体发送。
   return (
-    (block.type === "image" || block.type === "video" || isPdfBlock(block)) &&
+    (block.type === "image" || block.type === "video" || block.type === "file") &&
     ((block.source?.kind === "inline" &&
       block.source.uri?.startsWith("zcode-artifact://") === true) ||
       (block.source?.kind === "local_file" && Boolean(block.source.path)))
@@ -74,7 +76,7 @@ async function resolveMediaAttachmentPath(
   artifactStore: ToolArtifactStorePort | undefined,
 ): Promise<string | undefined> {
   const source = block.source!;
-  const mediaType = isPdfBlock(block) ? "pdf" : block.type;
+  const mediaType = block.type;
   if (source.kind === "local_file" && source.path) return source.path;
 
   const uri = source.uri;
@@ -97,7 +99,7 @@ async function resolveMediaAttachmentPath(
 }
 
 function mediaAttachmentMaterializationError(
-  type: "image" | "video" | "pdf",
+  type: "image" | "video" | "file",
   label: string,
   cause?: unknown,
 ): Error {
@@ -107,20 +109,8 @@ function mediaAttachmentMaterializationError(
 }
 
 function mediaSourceText(type: PathProjectableMediaBlock["type"], path: string): string {
-  const label = type === "image" ? "Image" : type === "video" ? "Video" : "PDF";
+  const label = type === "image" ? "Image" : type === "video" ? "Video" : "File";
   return `[${label}: source: ${path}]`;
-}
-
-function isPdfBlock(block: ModelMessageContentBlock): block is Extract<
-  ModelMessageContentBlock,
-  { type: "file" }
-> & {
-  mediaType: "application/pdf";
-} {
-  return (
-    block.type === "file" &&
-    block.mediaType.split(";", 1)[0]?.trim().toLowerCase() === "application/pdf"
-  );
 }
 
 function cloneContentBlock(block: ModelMessageContentBlock): ModelMessageContentBlock {
@@ -128,4 +118,54 @@ function cloneContentBlock(block: ModelMessageContentBlock): ModelMessageContent
     return { ...block, source: block.source ? { ...block.source } : undefined };
   }
   return { ...block };
+}
+
+/** 引用型适配器保留原件，不把不支持的二进制误当作模型已理解的原生媒体。 */
+export function projectUnsupportedMediaAsReferences(
+  messages: ModelInputMessage[],
+  input: ModelInputFormat,
+): ModelInputMessage[] {
+  return messages.map((message) => {
+    if (!Array.isArray(message.content)) return message;
+    return {
+      ...message,
+      content: message.content.map((block) => {
+        const reference =
+          (block.type === "video" && !input.supportsVideo) ||
+          (block.type === "image" && !input.supportsImage) ||
+          (block.type === "file" &&
+            (block.mediaType.startsWith("audio/") ||
+              !input.supportsPdf ||
+              block.mediaType !== "application/pdf"));
+        if (
+          !reference ||
+          (block.type !== "image" && block.type !== "video" && block.type !== "file")
+        )
+          return block;
+        const path = block.source?.path;
+        const sourceUri = block.source?.uri ?? (block.type === "file" ? block.uri : undefined);
+        const uri =
+          sourceUri && /^(?:zcode-artifact|https?):/iu.test(sourceUri) ? sourceUri : undefined;
+        const text = block.type === "file" ? block.text : undefined;
+        if (!path && uri?.startsWith("zcode-artifact://"))
+          throw new Error("Attachment original is unavailable for file-reference input");
+        if (!path && !uri?.startsWith("https:") && !uri?.startsWith("http:") && !text) {
+          throw new Error("Attachment original is unavailable for file-reference input");
+        }
+        return {
+          type: "file" as const,
+          mediaType: block.mediaType,
+          ...(block.type === "file" && block.name ? { name: block.name } : {}),
+          source: block.source,
+          ...(uri ? { uri } : {}),
+          text: [
+            text,
+            `[Unparsed attachment original: ${JSON.stringify({ mediaType: block.mediaType, path, uri })}]`,
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        };
+      }),
+    };
+  });
 }

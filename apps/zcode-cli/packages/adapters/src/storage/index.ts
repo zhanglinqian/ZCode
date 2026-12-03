@@ -230,8 +230,6 @@ export class NodeToolArtifactStore implements ToolArtifactStorePort {
         request.mediaType,
       );
       if (!requestedPath) return { status: "unsupported" };
-      if (await isRegularFile(requestedPath)) return { status: "ready", path: requestedPath };
-
       const artifact = await this.readToolResultArtifact({ uri: request.uri });
       const decoded = decodeMediaDataUrlArtifact(
         artifact.content,
@@ -279,7 +277,8 @@ export class NodeToolArtifactStore implements ToolArtifactStorePort {
     // 既有媒体处理链可接收派生缓存无法命名的格式。
     // 派生 path 是增强信息，不支持该 MIME 时应跳过，不能阻断原 media/base64 请求。
     if (!path) return { status: "unsupported" };
-    if (await isRegularFile(path)) return { status: "ready", path };
+    // 派生缓存可被工具修改；必须与本会话 durable 原件逐字节一致，不能以存在即有效。
+    if (await isRegularFile(path) && (await readFile(path)).equals(bytes)) return { status: "ready", path };
 
     const sessionDir = dirname(path);
     const temporaryPath = `${path}.tmp-${randomUUID()}`;
@@ -384,7 +383,7 @@ function isPdfBytes(bytes: Uint8Array): boolean {
   );
 }
 
-type DerivedMediaKind = "image" | "video" | "pdf";
+type DerivedMediaKind = "image" | "video" | "pdf" | "file";
 
 function derivedMediaAttachmentPath(
   imageCacheRootDir: string,
@@ -398,7 +397,7 @@ function derivedMediaAttachmentPath(
   const extension = extensionForDerivedMediaContentType(mediaType);
   if (!kind || !extension) return undefined;
   const cacheRootDir =
-    kind === "image" ? imageCacheRootDir : kind === "video" ? videoCacheRootDir : pdfCacheRootDir;
+    kind === "image" ? imageCacheRootDir : kind === "video" ? videoCacheRootDir : kind === "pdf" ? pdfCacheRootDir : join(dirname(pdfCacheRootDir), "attachment-cache");
   const uriHash = createHash("sha256").update(uri).digest("hex").slice(0, 32);
   return join(cacheRootDir, sanitizePathSegment(sessionId), `${kind}-${uriHash}${extension}`);
 }
@@ -408,6 +407,7 @@ function mediaKindForContentType(mediaType: string): DerivedMediaKind | undefine
   if (normalized.startsWith("image/")) return "image";
   if (normalized.startsWith("video/")) return "video";
   if (normalized === "application/pdf") return "pdf";
+  if (/^(?:audio|application|text)\/[a-z0-9.+-]+$/u.test(normalized)) return "file";
   return undefined;
 }
 
@@ -437,8 +437,19 @@ function extensionForDerivedMediaContentType(mediaType: string): string | undefi
       return ".avi";
     case "application/pdf":
       return ".pdf";
+    case "audio/wav":
+    case "audio/x-wav":
+      return ".wav";
+    case "audio/mpeg":
+      return ".mp3";
+    case "audio/mp4":
+      return ".m4a";
+    case "audio/ogg":
+      return ".ogg";
+    case "audio/flac":
+      return ".flac";
     default:
-      return undefined;
+      return mediaKindForContentType(mediaType) === "file" ? ".bin" : undefined;
   }
 }
 

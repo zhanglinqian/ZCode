@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "version": "0.171.0-alpha.13.2",
+  "license": "Apache-2.0",
+  "artifacts": {
+    "darwin-arm64": {
+      "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-alpha.13.2-darwin-arm64.tgz",
+      "integrity": "sha512-T0YLsPn58PN4FNpYVrOEt3tJuy6I7AeIqqDU521970eR0M/psCSr+JZGDGX05dQ8wGPNO+CmIi3M8Q0ptKzjIQ=="
+    },
+    "darwin-x64": {
+      "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-alpha.13.2-darwin-x64.tgz",
+      "integrity": "sha512-km9VwIP3Ibu8A3Opcv+9HCrJ89m9p9W55TAv5IA/8fW43C7Mogm9brPuJPOno0x145M/eRy0XhDLgcoKk3pgdw=="
+    },
+    "win32-x64": {
+      "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-alpha.13.2-win32-x64.tgz",
+      "integrity": "sha512-1100Indn51+5GCzWKNeSxAST7ImEXaKesmJG0LfE7T/bk97pVgL0cjXW2g42w+qst8vWxEZWPlN9gK4YiXltMQ=="
+    },
+    "win32-arm64": {
+      "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-alpha.13.2-win32-arm64.tgz",
+      "integrity": "sha512-tvznuxN5VGj+YljbWaIg8ZSdDkKm1NY0gFD4VQfVqshjKGRHZrred0PB51C03ETkuLSeVI/iqhJXN18INPOBfg=="
+    },
+    "linux-x64": {
+      "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-alpha.13.2-linux-x64.tgz",
+      "integrity": "sha512-5xC8iv+0ttz0EiQOfPBRnxWvtxqae0aYZ3l+Q7fsXTNLZbQ2+C0DXBCe8rp5wWrPIF/9qpKHuLwssiR+/hXO6g=="
+    },
+    "linux-arm64": {
+      "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-alpha.13.2-linux-arm64.tgz",
+      "integrity": "sha512-YpRHaLn2k7Oi4t9jmKDkjsUPSGdvaxxfWkUQfEi4Ok8owTEzy80w1KltIrBKUiJp24jCtgv09LbTFzSjnJdcVA=="
+    }
+  },
+  "licenseSource": {
+    "url": "https://raw.githubusercontent.com/openai/codex/rust-v0.171.0-alpha.13.2/LICENSE",
+    "sha256": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc"
+  }
+}

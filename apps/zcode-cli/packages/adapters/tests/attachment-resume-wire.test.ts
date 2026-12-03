@@ -183,7 +183,7 @@ describe("attachment history across durable cold resume", () => {
   });
 
   it.each([undefined, 42, { text: "invalid" }])(
-    "keeps the legacy placeholder when saved path text is %j",
+    "keeps legacy local-ref placeholders when saved path text is %j",
     async (pathReferenceText) => {
       const f = await fixture();
       try {
@@ -191,8 +191,12 @@ describe("attachment history across durable cold resume", () => {
           ...f.runtime,
           traceContext: { traceId: "fixture" },
         });
+        // 模拟旧版本仅保存路径的记录；新提交现在有 artifact，不能拿它冒充旧记录。
+        resolved[0]!.url = "bundle.zip";
         resolved[0]!.metadata = {
           ...resolved[0]!.metadata,
+          artifactUri: undefined,
+          storageKind: "local_ref",
           pathReferenceText,
         } as AttachmentStorageMetadata;
         await f.runtime.persistUserPrompt(createMessageId("legacy"), "Prompt", resolved, {

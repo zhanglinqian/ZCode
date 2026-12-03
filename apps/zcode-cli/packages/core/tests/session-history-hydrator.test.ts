@@ -595,7 +595,7 @@ describe("session history hydrator", () => {
     });
   });
 
-  it("rebuilds supported tool media and keeps unsupported binary attachments textual", async () => {
+  it("rebuilds tool media and preserves audio originals as explicit file references", async () => {
     const sessionID = createSessionId("hydrate-tool-video-attachment");
     const userID = createMessageId("user-tool-video-attachment");
     const assistantID = createMessageId("assistant-tool-video-attachment");
@@ -724,7 +724,7 @@ describe("session history hydrator", () => {
             uri: pdfArtifactUri,
           }),
         },
-        { type: "text", text: "[Attached audio/mpeg: voice.mp3]" },
+        { type: "file", mediaType: "audio/mpeg", name: "voice.mp3", dataUrl: audioDataUrl, source: expect.objectContaining({ kind: "inline", uri: audioArtifactUri }), text: expect.stringContaining("Attached original file") },
       ],
       isError: false,
       toolCallId: "tool_read_video",

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createSessionId, type TurnInputIntentMetadata } from "@zcode/contracts";
 import { createTestAgentRuntime } from "./test-agent-runtime.js";
 import { createTestSessionEventStore } from "./test-event-store.js";
@@ -21,6 +21,17 @@ function intent(sequence: number, model: string): TurnInputIntentMetadata {
 }
 
 describe("Session selection admission", () => {
+  it("Codex 不把输入中的闲置原生选择写回会话", async () => {
+    const initial = createTestModelSelection("native/original");
+    const runtime = createTestAgentRuntime(
+      createSessionId("codex-selection"),
+      { modelSelection: initial },
+      { eventStore: createTestSessionEventStore() },
+    );
+    vi.spyOn(runtime, "getExecutionEngine").mockReturnValue({ kind: "codex", modelId: "codex" });
+    await acceptSubmissionModelSelection(runtime, intent(1, "inactive"), runtime.rootTraceContext);
+    expect(runtime.getSessionModelSelection()).toEqual(initial);
+  });
   it("加速卡接纳保存本次普通选择，既不保存加速端点也不保留临时闲时选择", async () => {
     const runtime = createTestAgentRuntime(
       createSessionId("highspeed-takeover"),

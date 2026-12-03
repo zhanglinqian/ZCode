@@ -3024,3 +3024,7 @@ Activity 实时物化补充：live、严格回放与批量回放统一按 delta 
 见 [Codex 执行引擎](../codex-engine.md)。链路：同一 CommandInbox admission → Codex Model adapter → providerExecuted 工具事件 → 既有消息/parts 与 V4 投影。历史调用/结果按角色导入，不执行；本轮工具只由 Codex 执行，不交 native executor 重跑。审批 broker 登记和 runtime PermissionRequested/Resolved 是同一生命周期：先登记后发布、当前 trace/turn、原 tool ID、跨轮唯一 request ID；缺少发布端口拒绝升级。未知交互拒绝，取消等进程退出，失败不作通用工具重试。native schema、tools 段字节和 hooks 不变。
 
 验收：CLI 导入/协议回归，真实 macOS/Windows 批准与拒绝（批准前无文件、批准后内容正确、拒绝无副作用），手机物理断线后输入不重复及工具上下文续聊。运行证据与尚未支持范围见产品说明。
+
+Codex 内置资源：见 ../codex-engine.md「桌面内置运行时」。只有 Desktop Main 注入目标端 bundle 根目录；准备流程固定官方平台归档、校验摘要并保留完整 vendor/许可，运行时禁止在声明内置但资源缺失时回落到系统 PATH。Codex 自有辅助工具 PATH 仅作用于其子进程；不改变焚诀 native 工具 schema、权限和历史。
+
+附件迁移扩展：参考 codex-engine.md「附件跨引擎迁移」。SessionStore/artifact 继续持有原件；Codex 接受图片及显式文件引用，不重复执行历史工具。tool result 图片通过 function_call_output 图片内容保留角色，附件显示名/正文不能升级成 developer 指令。PDF/音视频引用只是工具可读原件，不声明目标模型原生理解能力。缺原件在模型启动前终止，恢复通过原 URI 重新物化。

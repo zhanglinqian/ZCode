@@ -7141,7 +7141,8 @@ export function createZCodeAgentService(
           throw error;
         }
       };
-      const client = await measure("host.runtime", () => getClient(params));
+      // V4 会话由 CLI 按活动引擎准入；全局原生目录会误拦截仅使用 Codex 的会话。
+      const client = await measure("host.runtime", () => getReadOnlyClient(params));
       // 新 Host 可能连接旧 CLI；先检查执行端，避免 z.object 静默丢弃状态后仍执行用户输入。
       const genUiContext = (params.envelope.payload as { genUiContext?: unknown } | null)
         ?.genUiContext;
@@ -7300,7 +7301,7 @@ export function createZCodeAgentService(
     async attachmentBeginV4(params: ZCodeAgentAttachmentBeginParams) {
       const trusted = readTrustedZCodeAgentV4Connection(params);
       if (!trusted) throw new Error("fault.attachment.connectionUntrusted");
-      const client = await getClient(params);
+      const client = await getReadOnlyClient(params);
       const wireParams = {
         ...coldResumeWorkspace(params),
         connectionId: trusted.connectionId,
@@ -7319,7 +7320,7 @@ export function createZCodeAgentService(
     async attachmentChunkV4(params: ZCodeAgentAttachmentChunkParams) {
       const trusted = readTrustedZCodeAgentV4Connection(params);
       if (!trusted) throw new Error("fault.attachment.connectionUntrusted");
-      const client = await getClient(params);
+      const client = await getReadOnlyClient(params);
       const wireParams = {
         connectionId: trusted.connectionId,
         uploadId: params.uploadId,
@@ -7334,7 +7335,7 @@ export function createZCodeAgentService(
     async attachmentCommitV4(params: ZCodeAgentAttachmentTerminalParams) {
       const trusted = readTrustedZCodeAgentV4Connection(params);
       if (!trusted) throw new Error("fault.attachment.connectionUntrusted");
-      const client = await getClient(params);
+      const client = await getReadOnlyClient(params);
       const wireParams = {
         connectionId: trusted.connectionId,
         uploadId: params.uploadId,
@@ -7351,7 +7352,7 @@ export function createZCodeAgentService(
     async attachmentAbortV4(params: ZCodeAgentAttachmentTerminalParams) {
       const trusted = readTrustedZCodeAgentV4Connection(params);
       if (!trusted) throw new Error("fault.attachment.connectionUntrusted");
-      const client = await getClient(params);
+      const client = await getReadOnlyClient(params);
       const wireParams = {
         connectionId: trusted.connectionId,
         uploadId: params.uploadId,

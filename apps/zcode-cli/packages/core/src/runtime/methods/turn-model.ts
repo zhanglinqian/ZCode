@@ -57,6 +57,8 @@ export function acceptSubmissionModelSelection(
     highspeedFallbackSelection?: ModelSelection;
   },
 ): Promise<void> {
+  // Codex 请求里的原生选择仅为恢复快照，不得倒写闲置模型或发布伪切模事件。
+  if (runtime.getExecutionEngine().kind === "codex") return Promise.resolve();
   const selection =
     modelExecution?.selectionScope === "execution"
       ? (modelExecution.selectionFallback?.target ?? modelExecution.highspeedFallbackSelection)
@@ -116,7 +118,8 @@ export function createTurnModel(
 ): Model {
   const engineModel = runtime.getExecutionEngineModel();
   if (engineModel) {
-    if (options.selection && isHighspeedProviderId(options.selection.providerId)) throw new Error("Highspeed execution is unavailable for the Codex engine");
+    if (options.selection && isHighspeedProviderId(options.selection.providerId))
+      throw new Error("Highspeed execution is unavailable for the Codex engine");
     return engineModel;
   }
   const selection = options.selection ?? runtime.getSessionModelSelection();
@@ -145,7 +148,8 @@ export async function applySubmissionExecutionState(
   modelExecution?: import("../types.js").ModelExecutionContext,
   preparedModel?: Model,
 ): Promise<Model | undefined> {
-  const selection = intent?.modelSelection;
+  const selection =
+    runtime.getExecutionEngine().kind === "codex" ? undefined : intent?.modelSelection;
   let model = preparedModel;
 
   if (selection) {

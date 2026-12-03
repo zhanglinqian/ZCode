@@ -86,6 +86,8 @@ export function isTextLikePath(path: string): boolean {
 export function inferAttachmentMimeFromPath(path: string): string {
   const extension = path.split(".").pop()?.toLocaleLowerCase() ?? "";
   if (extension === "pdf") return "application/pdf";
+  const audioTypes: Record<string, string> = { wav: "audio/wav", mp3: "audio/mpeg", m4a: "audio/mp4", ogg: "audio/ogg", flac: "audio/flac", aac: "audio/aac" };
+  if (audioTypes[extension]) return audioTypes[extension];
   if (extension === "json") return "application/json";
   if (extension === "csv") return "text/csv";
   if (extension === "md") return "text/markdown";

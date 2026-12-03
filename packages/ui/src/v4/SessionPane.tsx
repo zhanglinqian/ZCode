@@ -609,8 +609,13 @@ export function useSessionPaneLease(sessionId: string | null, layer: object) {
 function createSubmissionConfigReader(
   draftConfigRef: ReturnType<typeof useDraftConfigControl>["draftConfigRef"],
   modelSelectionView: Parameters<typeof createComposerSubmissionConfig>[1],
+  snapshotRef: { current: ConversationSnapshot | null },
 ) {
-  return () => createComposerSubmissionConfig(draftConfigRef.current, modelSelectionView);
+  return () =>
+    createComposerSubmissionConfig(draftConfigRef.current, modelSelectionView, {
+      kind: snapshotRef.current?.config.executionEngine?.kind,
+      nativeSelection: snapshotRef.current?.config.modelSelection,
+    });
 }
 
 function createDraftConfigReader(
@@ -2047,13 +2052,20 @@ export function SessionPane({
     useZCodeSessionStore.getState().invalidateDraftRuntime(workspacePath, workspaceIdentity);
   }, [draftConfigRef, modelSelectionView?.revision, sessionId, workspaceIdentity, workspacePath]);
   const recommendStartPlan = useStartPlanRecommendation(modelSelectionView);
+  // Codex 的执行配置由 Host 拥有；闲置的原生模型目录不能阻塞当前引擎。
+  const executionEngineKind = snapshot?.config.executionEngine?.kind;
+  const inactiveNativeSelection = snapshot?.config.modelSelection;
   const createSubmissionFromComposer = useMemo(
-    () => createSubmissionConfigReader(draftConfigRef, modelSelectionView),
+    () => createSubmissionConfigReader(draftConfigRef, modelSelectionView, snapshotRef),
     [draftConfigRef, modelSelectionView],
   );
   const composerSubmissionReady = useMemo(
-    () => createComposerSubmissionConfig(draftConfig, modelSelectionView) !== null,
-    [draftConfig, modelSelectionView],
+    () =>
+      createComposerSubmissionConfig(draftConfig, modelSelectionView, {
+        kind: executionEngineKind,
+        nativeSelection: inactiveNativeSelection,
+      }) !== null,
+    [draftConfig, modelSelectionView, executionEngineKind, inactiveNativeSelection],
   );
   // 会话常驻模型已不在 Registry（套餐到期 / 切账号）时，View 只给出 selectionIssue、draftConfig 没有模型，
   // 提交门禁会静默禁用发送；这里把同一个 selectionIssue 派生成一条可关闭的横幅，告诉用户去重选模型。
@@ -2062,14 +2074,16 @@ export function SessionPane({
   );
   const sessionModelUnavailable = useMemo(
     () =>
-      resolveSessionModelUnavailable({
-        sessionId,
-        // composerDraft.modelSelection 是会话原选择，也是 modelSelectionRead 的解析输入；
-        // draftConfig.modelSelection 是解析结果，失效时已经为空，不能用来标识是哪一个选择失效。
-        modelSelection: composerDraft.modelSelection,
-        modelSelectionState: modelSelectionRead.state,
-      }),
-    [composerDraft.modelSelection, modelSelectionRead.state, sessionId],
+      executionEngineKind === "codex"
+        ? null
+        : resolveSessionModelUnavailable({
+            sessionId,
+            // composerDraft.modelSelection 是会话原选择，也是 modelSelectionRead 的解析输入；
+            // draftConfig.modelSelection 是解析结果，失效时已经为空，不能用来标识是哪一个选择失效。
+            modelSelection: composerDraft.modelSelection,
+            modelSelectionState: modelSelectionRead.state,
+          }),
+    [composerDraft.modelSelection, modelSelectionRead.state, sessionId, executionEngineKind],
   );
   const codingPlanUpgradeDialog = useOptionalCodingPlanUpgradeDialog();
   const openSettingsTab = useOptionalTabStore((state) => state.openSettingsTab);
@@ -4061,7 +4075,10 @@ export function SessionPane({
         return "confirmationRequired" as const;
       }
       // slash 命令优先：已有 session 直接消费；draft 首发 /goal 复用同一个预热会话。
-      if (slashCommand === null || slashCommand.kind === "sendGoalCommand") {
+      if (
+        snapshotRef.current?.config.executionEngine?.kind !== "codex" &&
+        (slashCommand === null || slashCommand.kind === "sendGoalCommand")
+      ) {
         const original = submission.modelSelection;
         const chosen = await recommendStartPlan(original);
         if (!chosen) return "blocked" as const;
@@ -4196,11 +4213,14 @@ export function SessionPane({
       // admission 写出后的失败或 transport error 不能证明 CLI 没有执行；保留原 binding
       // 的 pending 生命周期，交给 Composer 保留输入，禁止自动换会话/command 重发。
       // 附件 ref 已在 composer 预传状态机中收口。
-      const highspeed = await prepareHighspeedSendContext(
-        targetSessionId,
-        prepareHighspeedTurn,
-        submission.modelSelection,
-      );
+      const highspeed: Awaited<ReturnType<typeof prepareHighspeedSendContext>> =
+        snapshotRef.current?.config.executionEngine?.kind === "codex"
+          ? { override: {} }
+          : await prepareHighspeedSendContext(
+              targetSessionId,
+              prepareHighspeedTurn,
+              submission.modelSelection,
+            );
       const ack = await dispatchSubmissionCommand(
         "sendText",
         {
@@ -4505,10 +4525,13 @@ export function SessionPane({
         logger.warn("[v4-pane] edit 跳过：编辑内容为空且无附件");
         return false;
       }
-      const highspeed = await prepareHighspeedSendContext(
-        sessionId,
-        prepareHighspeedTurnFrom(captureHighspeedPaneOrigin()),
-      );
+      const highspeed: HighspeedSendContext =
+        current.config.executionEngine?.kind === "codex"
+          ? { override: {} }
+          : await prepareHighspeedSendContext(
+              sessionId,
+              prepareHighspeedTurnFrom(captureHighspeedPaneOrigin()),
+            );
       const latest = snapshotRef.current;
       if (!latest || latest.sessionId !== sessionId) {
         logger.warn("[v4-pane] edit 跳过：Highspeed prepare 后 session 已切换");

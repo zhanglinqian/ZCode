@@ -18,6 +18,7 @@ import { readInlineAttachmentContent } from "./attachment-artifacts.js";
 import { parseDataUrlHeader } from "./attachment-data-url.js";
 import {
   resolveInlineMediaAttachment,
+  resolveOriginalFileAttachment,
   resolveLocalMediaAttachment,
 } from "./attachment-media-resolver.js";
 import { resolvedPlaceholderAttachment } from "./attachment-placeholder.js";
@@ -190,6 +191,9 @@ async function resolveTurnAttachment(
         fileSystemPort,
       });
     }
+    if (!isTextLikePath(attachment.path)) {
+      return resolveOriginalFileAttachment(attachment, index, { ...options, fileSystemPort });
+    }
     return await resolveLocalFileAttachment(attachment, {
       ...options,
       fileSystemPort,
@@ -218,6 +222,8 @@ async function resolvedInlineAttachment(
     : undefined;
   const media = await resolveInlineMediaAttachment(attachment, index, parsed?.mediaType, options);
   if (media) return media;
+
+  if (attachment.type === "file" && parsed) return resolveOriginalFileAttachment(attachment, index, options);
 
   const content = attachment.content ?? "";
   return {

@@ -40,7 +40,7 @@ sequenceDiagram
 
 ## 结构化上下文追加接口
 
-bootstrap 的 `importEngineContext` 接收严格 DTO：version=1、source=codex/zcode、batchId、expectedLastMessageId，以及 user/assistant 文本和 assistant 已结算工具调用/结果。user 不能携带工具，附件等未知字段拒绝。保留来源，不伪造模型身份，不携带凭据。
+bootstrap 的 `importEngineContext` 接收严格 DTO：version=1/2、source=codex/zcode、batchId、expectedLastMessageId，以及 user/assistant 文本和 assistant 已结算工具调用/结果。user 不能携带工具；v1 拒绝附件，v2 接收经 schema 校验的附件原件并保留 user/工具归属。保留来源，不伪造模型身份，不携带凭据。
 
 SQLite `commitMessageBundle.contextImport` 在同一事务内校验历史尾部、消息所属 session、命名空间和批次哈希，再写消息/parts/批次标记。相同批次同哈希幂等成功；异哈希或尾部冲突拒绝。导入历史不执行工具。
 
@@ -62,20 +62,20 @@ CX01 候选维护在 conversation-session/models/manual-review/pending；验收�
 
 ## 已执行验收
 
-| 检查 | 结果 | 证据 |
-| --- | --- | --- |
-| Codex 注入历史后真实模型续聊 | 通过 | live-result.json：代号、颜色、工具构建号 |
-| Codex App Server 重启恢复 | 通过 | verify-live.py 新进程 thread/resume 后真实回复 |
-| 正式结构化接口 → SQLite → 新焚诀进程真实续聊 | 通过 | native-reverse-live.log，三个事实准确 |
-| 同一 session 焚诀→Codex→焚诀→Codex | 通过 | roundtrip-tools-output.log，四个事实和 Codex 临时生成的桥接事实准确 |
-| Codex 实际只读命令结果供焚诀续聊 | 通过 | 统一 Store 持久化工具；焚诀正确回答 BRIDGE-TOOL-4826 |
-| 焚诀进程重启后恢复活动 Codex 引擎 | 通过 | integrated-restart.log，桥接事实与其他事实准确 |
-| 桌面 CX01 选择/renderer 恢复/切回/历史保持 | 通过 | packages/desktop/.e2e-artifacts/desktop-e2e-20261202174701491-p63442-ddb3d79b476df375，1 passing |
-| CLI 导入和协议工程回归 | 通过 | 6 项：幂等/冲突/严格内容、长 ID 配对、工具结果、初始化取消 |
+| 检查                                         | 结果 | 证据                                                                                             |
+| -------------------------------------------- | ---- | ------------------------------------------------------------------------------------------------ |
+| Codex 注入历史后真实模型续聊                 | 通过 | live-result.json：代号、颜色、工具构建号                                                         |
+| Codex App Server 重启恢复                    | 通过 | verify-live.py 新进程 thread/resume 后真实回复                                                   |
+| 正式结构化接口 → SQLite → 新焚诀进程真实续聊 | 通过 | native-reverse-live.log，三个事实准确                                                            |
+| 同一 session 焚诀→Codex→焚诀→Codex           | 通过 | roundtrip-tools-output.log，四个事实和 Codex 临时生成的桥接事实准确                              |
+| Codex 实际只读命令结果供焚诀续聊             | 通过 | 统一 Store 持久化工具；焚诀正确回答 BRIDGE-TOOL-4826                                             |
+| 焚诀进程重启后恢复活动 Codex 引擎            | 通过 | integrated-restart.log，桥接事实与其他事实准确                                                   |
+| 桌面 CX01 选择/renderer 恢复/切回/历史保持   | 通过 | packages/desktop/.e2e-artifacts/desktop-e2e-20261202174701491-p63442-ddb3d79b476df375，1 passing |
+| CLI 导入和协议工程回归                       | 通过 | 6 项：幂等/冲突/严格内容、长 ID 配对、工具结果、初始化取消                                       |
 
 真实模型仅使用 `/tmp/fenjue-codex-research` 合成会话，证据在该目录。持久可复跑入口在 `scripts/codex-context/README.md`。不将临时日志视为跨平台发布证明。
 
-首版边界：Windows 当前验证使用 ZCODE_CODEX_BIN 指向已安装并登录的 Codex exe，自动安装/发现未实现；附件扩展与长上下文覆盖范围显示尚未实现。未实现项不能记为可用。
+当前实现：桌面构建按锁定版本内置官方 Codex CLI 与完整平台资源，不依赖系统安装；登录仍需用户授权。图片按原角色原生传入；PDF、音视频和其他文件保留 durable 原件并提供目标主机路径供工具读取，不宣称模型原生理解所有媒体。长上下文覆盖范围显示尚未实现。
 
 ## 依据
 
@@ -103,3 +103,24 @@ Windows 进程约束：原生 .exe 必须直接 spawn，不经 cmd.exe 解释含
 CX04 最终 Windows 候选回放通过：真实批准/拒绝后完整退出 Electron/Host/CLI，保留 profile 冷重启，恢复同一 session 与 Codex 选择，真实模型正确回答此前批准命令的写入内容。1 passing（84.2 秒），artifact E:/fenjue-codex-validation/source/packages/desktop/.e2e-artifacts/desktop-e2e-20261203015902506-p105384-822b21bfce986493，进程退出码 0。
 
 最终规范化版本：执行路径变量为 ZCODE_CODEX_BIN。Mac 真实审批/拒绝及完整冷重启续聊通过，artifact packages/desktop/.e2e-artifacts/desktop-e2e-20261203021119267-p37636-bf7a1c713d3bf5ed；Windows 同一候选通过，artifact E:/fenjue-codex-validation/source/packages/desktop/.e2e-artifacts/desktop-e2e-20261203021126448-p55316-4eeeace59d5d0b45（1 passing，88.3 秒）。CLI 受影响包类型检查通过，协议 stdio 退出/信号回归 16 项通过。CLI 全量 typecheck 在未改动的 protocol-lifecycle.ts 有 3 项现有重载类型错误；未纳入本轮功能改动或冒充通过。CLI 全量 lint 入口因现有忽略配置输出 No files found 而 JSON 解析失败，未宣称通过；本次全部 CLI 改动文件以相同规则定向扫描 28 文件，10 warnings、0 errors。该入口配置未改动。
+
+## 内置 Codex CLI 增量（2026-12-03）
+
+默认随桌面包分发固定官方 Codex CLI 及完整平台辅助程序、许可；不依赖系统安装。构建验 SHA-512，Main 按 resources/tools/codex 或开发 staging 根目录注入 ZCODE_CODEX_BUNDLE_ROOT，适配器在有该注入时严格使用内置程序。ZCODE_CODEX_BIN 仅作显式覆盖，独立 CLI 无注入时保留 PATH 兼容。资源损坏/缺失明确失败，不偷偷切换其他版本。详见 apps/zcode-cli/docs/design/v2/codex-engine.md。
+
+## 附件与恢复增补（2026-12-03）
+
+结构化导入 v2 持久化 user 与 completed tool 附件，原件由当前会话 ArtifactStore 拥有；引擎只转换请求，不重写历史。派生缓存被删或改写会从原件重建，原件缺失明确失败。图片保持原角色，工具图像不提升为用户消息；不支持的原生媒体保留原始文件引用。
+
+Codex 的发送门禁按活动引擎判断：原生模型下架不阻塞 Codex；切回原生恢复目录检查。仅跳过闲置原生模型不可用告警，损坏历史继续阻止续写。
+
+### 附件增量验收结果
+
+- macOS：内置程序真实读取当前图片、历史工具图片与 PDF/MP4/WAV/ZIP 原件，校验四份原件 SHA-256；真实原生 → Codex → 原生往返续聊通过。当前原生模型未开启视觉能力，因此其验收只声明原件引用和 Codex 图像事实回传。
+- macOS 定向 CX06：删除闲置原生 Provider 后完整冷启动，真实 Codex 读取原图片续聊通过。artifact `desktop-e2e-20261203084026588-p28238-02a7b7d983795113`。
+- Windows 原件探针：当前图片、历史工具图片及 PDF/MP4/WAV/ZIP 的真实读取与 SHA-256 校验通过；仅对固定合成文件 Get-FileHash 命令作一次审批，不授权持久策略。
+- Windows 定向 CX06：ROG-9 独立源码与内置 win32-x64 Codex，同一场景通过（exit 0）。artifact `desktop-e2e-20261203084431905-p50820-641a6f3de64215b9`；原工作区未改。
+- Android OnePlus 真机：隔离包上传图片、物理 Wi-Fi 断线、恢复同 session 且输入只有一条、强制停止 App 后从原生设备目录进入，真实 Codex 再次识图通过。临时包与配对已移除，输入法、常亮与网络恢复。
+- CLI 定向回归 142 项、旧协议回归 125 项、工程测试 28 项、运行时资源与精确审批工程测试 6 项通过。根 typecheck、lint、架构检查与本次文件格式检查通过；lint 仍有仓库已有告警，相关 Hooks 依赖已复核。全仓 fmt:check 未通过（大量未改动文件），未自动格式化无关文件。
+
+完整桌面长链本轮有审批等待或最后续聊超时的失败记录，不记为完整重放通过；诊断回放走通真实批准、拒绝、首轮冷恢复及历史图片读取，新的模型下架边界由上述独立场景验收。未生成或发布新正式安装包。

@@ -18,6 +18,7 @@ import {
 import { cleanupPackagedSourcemaps } from "./scripts/packaged-sourcemap-cleanup.mjs";
 import { pruneIncompatiblePlatformPackages } from "./scripts/packaged-platform-dependency-prune.mjs";
 import { getTargetPlatform } from "./scripts/target-platform.mjs";
+import { verifyCodexBundle } from "../../scripts/prepare-codex-runtime.mjs";
 import {
   resolveDesktopArtifactSuffix,
   resolveDesktopProductIdentity,
@@ -88,7 +89,9 @@ if (requestedBundleCompression && !BUNDLE_COMPRESSION_CHOICES.has(requestedBundl
   );
 }
 // Computer Use Helper（macOS .app、Windows runtime）只随真实 producer 打包；开源占位包下跳过随包资源与校验。
-const shouldPackageComputerUseHelper = isRealComputerUseProducerInstalled({ desktopPackageRoot });
+const shouldPackageComputerUseHelper = isRealComputerUseProducerInstalled({
+  desktopPackageRoot,
+});
 const HELPER_FILENAME = "zcode-browser-import-helper.exe";
 // 预装工具的 Windows 入口 shim 会被复制到用户的预装 bin 目录，由 Agent 直接运行，必须与 App 同一签名。
 const PREINSTALLED_ENTRY_SHIM = "preinstalled-entry-shim/zcode-preinstalled-entry-shim.exe";
@@ -650,7 +653,9 @@ async function writeInstallerProcessHelperDefine(context, archName) {
   if (!existsSync(helperPath)) {
     throw new Error(`Installer process helper missing after pack: ${helperPath}`);
   }
-  mkdirSync(join(desktopPackageRoot, "build", "generated"), { recursive: true });
+  mkdirSync(join(desktopPackageRoot, "build", "generated"), {
+    recursive: true,
+  });
   await writeFile(
     join(desktopPackageRoot, "build", "generated", `zcode-process-helper-${archName}.nsh`),
     installerProcessHelperDefineLine(context.appOutDir),
@@ -717,6 +722,14 @@ export default {
     `node_modules/node-pty/prebuilds/${targetPlatform.key}/**`,
   ],
   beforePack: async (context) => {
+    const codexLock = requireFromConfig("../../scripts/codex-runtime-lock.json");
+    await verifyCodexBundle(
+      resolve(desktopPackageRoot, "bundled-tools", targetPlatform.key, "codex"),
+      {
+        version: codexLock.version,
+        target: targetPlatform.key,
+      },
+    );
     runTimedSync("beforePack:restoreTargetNodePtyPrebuild", () =>
       restoreTargetNodePtyPrebuild({ desktopPackageRoot, targetPlatform }),
     );
@@ -815,6 +828,17 @@ export default {
         context,
         actualWindowsTarget?.arch ?? targetPlatform.arch,
       );
+      // Codex 的沙箱、代码执行等辅助程序同样随包签名，不能只签主入口。
+      const codexManifest = JSON.parse(
+        await readFile(
+          resolve(context.appOutDir, "resources/tools/codex/codex-runtime.json"),
+          "utf8",
+        ),
+      );
+      for (const file of codexManifest.files) {
+        if (/\.(exe|dll)$/iu.test(file.path))
+          signWindowsHelper(context, `tools/codex/${file.path}`);
+      }
       signWindowsHelper(context, "tools/runtime-host/zcode-runtime-host.exe");
       signWindowsHelper(context, "tools/runtime-host/zcode-installer-process-helper.exe");
     }
@@ -836,6 +860,16 @@ export default {
   },
   afterSign: async (context) => {
     if (context.electronPlatformName === "win32") {
+      const codexManifest = JSON.parse(
+        await readFile(
+          resolve(context.appOutDir, "resources/tools/codex/codex-runtime.json"),
+          "utf8",
+        ),
+      );
+      for (const file of codexManifest.files) {
+        if (/\.(exe|dll)$/iu.test(file.path))
+          assertSignedWindowsHelper(context, `tools/codex/${file.path}`);
+      }
       assertSignedWindowsHelper(context, "tools/runtime-host/zcode-runtime-host.exe");
       assertSignedWindowsHelper(context, "tools/runtime-host/zcode-installer-process-helper.exe");
       runTimedSync("afterSign:assertSignedPreinstalledEntryShim", () =>
@@ -857,6 +891,11 @@ export default {
     }
   },
   extraResources: [
+    {
+      from: `bundled-tools/${targetPlatform.key}/codex`,
+      to: "tools/codex",
+      filter: ["**/*"],
+    },
     ...(targetPlatform.os === "win32"
       ? [
           {
@@ -1033,7 +1072,7 @@ export default {
     signIgnore: [
       "[/\\\\]Contents[/\\\\]Resources[/\\\\]cua-helper([/\\\\]|$)",
       "[/\\\\]Contents[/\\\\]Resources[/\\\\]glm([/\\\\]|$)",
-      "[/\\\\]Contents[/\\\\]Resources[/\\\\]tools([/\\\\]|$)",
+      "[/\\\\]Contents[/\\\\]Resources[/\\\\]tools[/\\\\](?!codex([/\\\\]|$))",
     ],
   },
   win: {

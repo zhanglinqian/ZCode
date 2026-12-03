@@ -87,6 +87,8 @@ export function resolveTurnModelAdmissionMessage(
   record: ModelCatalogRecord,
   input: TurnModelAdmissionInput,
 ): string | undefined {
+  // 当前引擎独立校验自身配置，原生 Registry 不能拒绝 Codex 的输入。
+  if (record.app.runtime?.getExecutionEngine?.().kind === "codex") return undefined;
   const { selection, modelExecution, requireQueue } = input;
   const selectionFallback = modelExecution?.selectionFallback;
   const defersSelectionValidationToCore =
@@ -175,14 +177,17 @@ export async function preflightPromptTurn(
   // 排队输入的 execution 只在提升边界应用，准入阶段一律按普通 Selection 预检，供卡失效后提升。
   const usesExecutionSelection =
     params.modelExecution?.selectionScope === "execution" && !params.requireQueue;
-  if (!usesExecutionSelection && record.restoreWarning) {
+  const inactiveNativeWarning =
+    record.app.runtime?.getExecutionEngine?.().kind === "codex" &&
+    record.restoreWarning?.type === RUNTIME_MODEL_UNAVAILABLE_ERROR_CODE;
+  if (!usesExecutionSelection && !inactiveNativeWarning && record.restoreWarning) {
     // app 重启后冷恢复可能跑在 provider registry 推送
     // 之前，record 创建时判「模型不可解析」挂上告警；registry 随后到达时 runtime
     // 早已可服务，但这个一次性标志没人回来清——发送被永久拒（用户只能手动切模型
     // 解锁）。闸前经宿主能力重评：已有可用目标则清除过期告警，随后仍由下方同一份
     // 模型准入校验当前选择；不能在这里兜底换模型或清空持久选择。
     // 仍无可用模型/宿主不支持 → 维持拒绝。
-    if (host.hasUsableRuntimeModelTarget?.(record) === true) {
+    if (record.restoreWarning.type === RUNTIME_MODEL_UNAVAILABLE_ERROR_CODE && host.hasUsableRuntimeModelTarget?.(record) === true) {
       host.logger?.info?.("v4 restoreWarning cleared by model catalog recovery", {
         sessionId: record.app.sessionId,
         warningType: record.restoreWarning.type,
@@ -190,7 +195,7 @@ export async function preflightPromptTurn(
       record.restoreWarning = undefined;
     }
   }
-  if (!usesExecutionSelection && record.restoreWarning) {
+  if (!usesExecutionSelection && !inactiveNativeWarning && record.restoreWarning) {
     throw new V4PromptRejectedError("restoreWarning", record.restoreWarning.message);
   }
   // 普通 Selection 必须在 ACK 前拒绝，避免后台创建 Model 失败后静默丢输入。

@@ -147,6 +147,16 @@ describe("desktop E2E environment-gated formal spec admission", () => {
     ).toBe(180_000);
   });
 
+  it("keeps the declared Codex attachment/restart budget without broadening normal specs", async () => {
+    const { readBudget, applyWorkerBudget } = await loadMochaTimeoutConfig();
+    const spec = "./test/e2e/conversation-session/models/manual-review/pending/conversation-session-codex-engine-switch.test.ts";
+    expect(readBudget([spec])).toBe(480000);
+    expect(readBudget(["smoke.test.ts"])).toBe(120000);
+    const config = { mochaOpts: { timeout: 120000 } };
+    applyWorkerBudget(config, [spec]);
+    expect(config.mochaOpts.timeout).toBe(480000);
+  });
+
   it("preserves the local runtime scenario budget for explicit files and glob workers", async () => {
     const { readBudget, applyWorkerBudget } = await loadMochaTimeoutConfig();
     const relative =

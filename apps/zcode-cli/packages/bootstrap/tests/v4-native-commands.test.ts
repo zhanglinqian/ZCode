@@ -1473,6 +1473,31 @@ describe("v4 原生 sendText", () => {
     ).rejects.toThrow(V4PromptRejectedError);
   });
 
+  it("Codex 跳过闲置原生模型门禁但保留损坏历史门禁", async () => {
+    const app = makeApp({
+      runtime: { getExecutionEngine: () => ({ kind: "codex" }) },
+      listModels: () => [],
+    });
+    const record = makeRecord({
+      app,
+      restoreWarning: { message: "unavailable", type: "ZCODE_RUNTIME_MODEL_UNAVAILABLE" },
+    });
+    const executor = new V4CommandExecutor(makeHost(record, { hasUsableRuntimeModelTarget: () => true }));
+    await executor.execute(
+      envelope("sendText", {
+        text: "codex",
+        modelSelection: { providerId: "gone", modelId: "gone" },
+      }),
+    );
+    await settle();
+    expect(app.sendInput).toHaveBeenCalled();
+    expect(record.restoreWarning).toBeDefined();
+    record.restoreWarning = { message: "corrupt", type: "corrupt" };
+    await expect(executor.execute(envelope("sendText", { text: "corrupt" }))).rejects.toThrow(
+      V4PromptRejectedError,
+    );
+  });
+
   it("restoreWarning 时序自愈：进程 Registry 已有可用模型 → 清告警放行", async () => {
     // 场景：app 重启后冷恢复跑在 provider registry 推送之前，record 挂上「模型
     // 不可解析」告警；registry 随后到达（宿主探针判可用），发送不得再被这个

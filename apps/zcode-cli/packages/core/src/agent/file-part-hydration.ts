@@ -46,6 +46,12 @@ export async function filePartToContentBlock(
     };
   }
 
+  if (dataUrl && !isImageMime(part.mime) && !part.mime.startsWith("video/") && !isPdfMime(part.mime)) {
+    // 非原生媒体仍保留 durable 原件，以明确的文件引用进入各引擎；text 阻止普通 provider 误发二进制。
+    return { type: "file", mediaType: part.mime, name: part.filename, dataUrl, source,
+      text: typeof pathReferenceText === "string" ? pathReferenceText : `[Attached original file: ${JSON.stringify({ name: part.filename, mediaType: part.mime })}]` };
+  }
+
   const previewText = part.metadata?.preview?.text;
   if (part.mime.startsWith("text/") && typeof previewText === "string") {
     return { type: "text", text: previewText };
@@ -117,21 +123,20 @@ async function filePartDataUrl(
 ): Promise<string | undefined> {
   if (isUsableDataUrl(part.url)) return part.url;
   const artifactUri = durableArtifactUriFromFilePart(part);
-  if (!artifactStore || !artifactUri) return undefined;
-  try {
-    const artifact = await artifactStore.readToolResultArtifact({ uri: artifactUri });
-    return isUsableDataUrl(artifact.content) ? artifact.content : undefined;
-  } catch {
-    return undefined;
+  if (!artifactUri) return undefined;
+  if (!artifactStore) throw new Error("Attachment original cannot be restored without its artifact store");
+  // 原件丢失不能退化成一段标签后继续声称历史完整；让恢复失败沿现有边界展示。
+  const artifact = await artifactStore.readToolResultArtifact({ uri: artifactUri });
+  if (isUsableDataUrl(artifact.content)) return artifact.content;
+  if (artifactStore.readToolResultBinaryArtifact) {
+    const original = await artifactStore.readToolResultBinaryArtifact({ uri: artifactUri });
+    return `data:${part.mime};base64,${Buffer.from(original.bytes).toString("base64")}`;
   }
+  throw new Error("Attachment original is not recoverable media data");
 }
 
 function attachmentRefFromFilePart(part: FilePart): AttachmentRef {
-  const artifactUri =
-    (part.source?.type === "file" || part.source?.type === "symbol") &&
-    (isImageMime(part.mime) || part.mime.startsWith("video/") || isPdfMime(part.mime))
-      ? durableArtifactUriFromFilePart(part)
-      : undefined;
+  const artifactUri = durableArtifactUriFromFilePart(part);
   return {
     id: part.id,
     // 冷恢复的正文来自 durable artifact，若仍把持久化的原始 path 当作

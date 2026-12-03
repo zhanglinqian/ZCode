@@ -1,5 +1,12 @@
 import { createHash } from "node:crypto";
-import { createMessageId, createPartId, type MessageWithParts } from "@zcode/contracts";
+import {
+  createMessageId,
+  createPartId,
+  type MessageWithParts,
+  type FilePart,
+  type ToolPart,
+} from "@zcode/contracts";
+import { persistContextAttachments } from "./attachments.js";
 import {
   engineContextSchema,
   type EngineContextImportInput,
@@ -24,70 +31,129 @@ export async function importEngineContext(
     (latest, message) => Math.max(latest, message.info.time.created + 1),
     Date.now(),
   );
-  const messages: MessageWithParts[] = context.messages.map((message, index) => {
-    const id = createMessageId(`${prefix}${index}`);
-    const time = timestamp++;
-    const metadata = { contextSource: context.source, contextBatchId: context.batchId };
-    const info: MessageWithParts["info"] =
-      message.role === "user"
-        ? {
-            id,
+  const previousBatch = existing.find((message) => message.info.id.startsWith(prefix));
+  if (context.version === 2 && previousBatch) {
+    const marker = previousBatch.parts.find((part) => part.type === "text")?.metadata
+      ?.contextBatchSha256;
+    if (marker !== sha256) throw new Error("Context import batch hash conflict");
+  }
+  const messages: MessageWithParts[] = await Promise.all(
+    context.messages.map(async (message, index) => {
+      const id = createMessageId(`${prefix}${index}`);
+      const time = timestamp++;
+      const metadata = {
+        contextSource: context.source,
+        contextBatchId: context.batchId,
+        ...(context.version === 2 ? { contextBatchSha256: sha256 } : {}),
+      };
+      const info: MessageWithParts["info"] =
+        message.role === "user"
+          ? {
+              id,
+              sessionID: input.sessionId,
+              role: "user",
+              agent: context.source,
+              time: { created: time },
+              metadata,
+            }
+          : {
+              id,
+              sessionID: input.sessionId,
+              role: "assistant",
+              parentID: parentID ?? id,
+              time: { created: time, completed: time },
+              agent: context.source,
+              mode: "build",
+              path: { cwd: input.workspacePath, root: input.workspacePath },
+              cost: 0,
+              tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            };
+      if (message.role === "user") parentID = id;
+      const previous = existing.find((item) => item.info.id === id);
+      const fileParts = await persistContextAttachments({
+        attachments: message.attachments ?? [],
+        artifactStore: input.artifactStore,
+        sessionId: input.sessionId,
+        messageId: id,
+        prefix: `${prefix}${index}`,
+        existingParts:
+          previous?.parts.filter((part): part is FilePart => part.type === "file") ?? [],
+      });
+      const tools = await Promise.all(
+        message.tools.map(async (tool, toolIndex): Promise<ToolPart> => {
+          const previousTool = previous?.parts.find(
+            (part): part is ToolPart =>
+              part.type === "tool" &&
+              part.id === createPartId(`${prefix}${index}:tool:${toolIndex}`),
+          );
+          const attachments = await persistContextAttachments({
+            attachments: tool.attachments ?? [],
+            artifactStore: input.artifactStore,
+            sessionId: input.sessionId,
+            messageId: id,
+            prefix: `${prefix}${index}:tool:${toolIndex}`,
+            existingParts:
+              previousTool?.state.status === "completed"
+                ? (previousTool.state.attachments ?? [])
+                : [],
+          });
+          return {
+            id: createPartId(`${prefix}${index}:tool:${toolIndex}`),
             sessionID: input.sessionId,
-            role: "user",
-            agent: context.source,
-            time: { created: time },
-            metadata,
-          }
-        : {
-            id,
-            sessionID: input.sessionId,
-            role: "assistant",
-            parentID: parentID ?? id,
-            time: { created: time, completed: time },
-            agent: context.source,
-            mode: "build",
-            path: { cwd: input.workspacePath, root: input.workspacePath },
-            cost: 0,
-            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            messageID: id,
+            type: "tool",
+            callID: `${prefix}${tool.callId}`,
+            tool: tool.name,
+            state: tool.isError
+              ? {
+                  status: "error",
+                  input: tool.input,
+                  error: tool.output,
+                  time: { start: time, end: time },
+                }
+              : {
+                  status: "completed",
+                  input: tool.input,
+                  output: tool.output,
+                  title: tool.name,
+                  metadata: {
+                    schemaVersion: 1,
+                    ...metadata,
+                    ...(attachments.length
+                      ? {
+                          modelContentLayout: [
+                            { type: "text", text: tool.output },
+                            ...attachments.map((_attachment, attachmentIndex) => ({
+                              type: "attachment",
+                              attachmentIndex,
+                            })),
+                          ],
+                        }
+                      : {}),
+                  },
+                  time: { start: time, end: time },
+                  ...(attachments.length ? { attachments } : {}),
+                },
           };
-    if (message.role === "user") parentID = id;
-    return {
-      info,
-      parts: [
-        {
-          id: createPartId(`${prefix}${index}:text`),
-          sessionID: input.sessionId,
-          messageID: id,
-          type: "text",
-          text: message.text,
-          metadata,
-        },
-        ...message.tools.map((tool, toolIndex): MessageWithParts["parts"][number] => ({
-          id: createPartId(`${prefix}${index}:tool:${toolIndex}`),
-          sessionID: input.sessionId,
-          messageID: id,
-          type: "tool",
-          callID: `${prefix}${tool.callId}`,
-          tool: tool.name,
-          state: tool.isError
-            ? {
-                status: "error",
-                input: tool.input,
-                error: tool.output,
-                time: { start: time, end: time },
-              }
-            : {
-                status: "completed",
-                input: tool.input,
-                output: tool.output,
-                title: tool.name,
-                metadata: { schemaVersion: 1, ...metadata },
-                time: { start: time, end: time },
-              },
-        })),
-      ],
-    };
-  });
+        }),
+      );
+      return {
+        info,
+        parts: [
+          {
+            id: createPartId(`${prefix}${index}:text`),
+            sessionID: input.sessionId,
+            messageID: id,
+            type: "text",
+            text: message.text,
+            metadata,
+          },
+          ...fileParts,
+          ...tools,
+        ],
+      };
+    }),
+  );
   const bundle = {
     sessionID: input.sessionId,
     messages,

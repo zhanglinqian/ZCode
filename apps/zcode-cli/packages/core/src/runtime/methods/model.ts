@@ -20,6 +20,7 @@ import {
   normalizeStreamError,
   normalizeModelToolCallsForRuntime,
   projectMessagesWithMediaAttachmentPaths,
+  projectUnsupportedMediaAsReferences,
   projectMessagesForInputFormat,
   projectMessagesForMediaBudget,
   readRawFinishReason,
@@ -73,13 +74,11 @@ export async function runModelTextRequest(
     options.messages,
     this.artifactStore,
   );
-  if (model.providerId === "codex-engine" && mediaPathMessages.some((message) =>
-    typeof message.content !== "string" && message.content.some((block) => block.type !== "text" && block.type !== "reasoning"))) {
-    // 跨引擎不允许先按能力投影丢弃附件后再声称已携带完整历史。
-    throw new Error("Codex engine does not yet support this conversation's media context");
-  }
+  const attachmentMessages = model.requestCapabilities?.attachmentReferences
+    ? projectUnsupportedMediaAsReferences(mediaPathMessages, model.properties.inputFormat)
+    : mediaPathMessages;
   const capabilityProjection = projectMessagesForInputFormat(
-    mediaPathMessages,
+    attachmentMessages,
     model.properties.inputFormat,
   );
   logMediaCapabilityProjection(this.logger, options.traceContext, capabilityProjection, {

@@ -5074,6 +5074,11 @@ function resolveMochaTimeout(specs: string[]): number {
           ms: 35 * 60_000,
         },
         {
+          // CX01 串行验证真实审批、双向切换、图片及两次冷启动；this.timeout 无法覆盖外层预算。
+          matched: specs.some((spec) => spec.endsWith("conversation-session-codex-engine-switch.test.ts")),
+          ms: 480000,
+        },
+        {
           // 手机用例串行完成真实 SSH 安装、relay 配对和断网恢复；同步其原定预算，
           // 避免 WDIO 在手机离线期间按默认 120 秒截断，this.timeout 无法覆盖外层。
           // DSYNC-18 的本机六类配置验证同样声明 40 分钟；外层提前截断后异步步骤

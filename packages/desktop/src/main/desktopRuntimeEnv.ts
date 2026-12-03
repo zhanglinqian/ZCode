@@ -556,6 +556,17 @@ export function buildHostProcessEnv(hostProcessLocalEnv: Record<string, string>)
     ...readDefinedProcessEnv(),
   };
   const packagedDesktop = isElectronAppPackaged();
+  // E2E Main 从隔离构建目录启动；和 Agent 一样允许从开发 checkout 取内置资源。
+  const codexPlatformKey = `${process.platform}-${process.arch}`;
+  const codexDevelopmentRoots = [
+    join(import.meta.dirname, "../../bundled-tools", codexPlatformKey, "codex"),
+    join(process.cwd(), "bundled-tools", codexPlatformKey, "codex"),
+    join(process.cwd(), "packages/desktop/bundled-tools", codexPlatformKey, "codex"),
+  ];
+  const bundledCodexRoot = packagedDesktop
+    ? join(process.resourcesPath, "tools", "codex")
+    : (codexDevelopmentRoots.find((root) => existsSync(join(root, "codex-runtime.json"))) ??
+      codexDevelopmentRoots[0]);
   const bundledCuaHelperAppPath =
     process.platform !== "darwin"
       ? undefined
@@ -620,6 +631,8 @@ export function buildHostProcessEnv(hostProcessLocalEnv: Record<string, string>)
     // 显式注入编译期产品身份，保证主进程与 host 的身份语义一致；地址独立解析。
     // inheritedEnv 从 .env 通用变量补齐 ZCode/ZAI 链接，未覆盖时统一使用线上默认值。
     ZCODE_ENV,
+    // 内置目录由目标端 Main 所有；不能根据 workspace 或手机请求选择可执行文件。
+    ZCODE_CODEX_BUNDLE_ROOT: bundledCodexRoot,
     // Preview 与生产版共享任务、配置和凭据，但不同版本的 Helper 不能互相覆盖或触发降级保护。
     // 只隔离 computer-use 下的运行组件，不改写 ZCODE_HOME / ZCODE_DATA_BASE_DIR 业务数据根。
     // Fen Jue 用自己的变体：它连业务数据根都独立，Helper 更不能与正式版共用安装目录。

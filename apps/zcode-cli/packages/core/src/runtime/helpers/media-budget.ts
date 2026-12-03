@@ -254,7 +254,7 @@ function mediaOmittedTextBlock(block: ModelMessageContentBlock): ModelMessageCon
   const placeholder = modelMessageContentToText([block]) || "[Attached media]";
   return {
     type: "text",
-    text: `${placeholder}\n[Media omitted from provider request to keep the request body under the configured media budget.]`,
+    text: `${placeholder}\n[Media omitted from provider request to keep the request body under the configured media budget.]${"source" in block && block.source?.path ? `\n[Original file remains available: ${JSON.stringify(block.source.path)}]` : ""}`,
   };
 }
 

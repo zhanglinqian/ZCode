@@ -4,7 +4,7 @@
 
 ## 配置与执行边界
 
-`ZCODE_CODEX_BIN` 是可选的目标端 Codex CLI 可执行文件路径，优先于 PATH 中的 `codex`。只在 bootstrap 的 codex-engine adapter 读取，不接受 shell 命令片段；不包含凭据。空值回到 PATH；路径不存在或不可执行时，将 spawn 错误沿当前回合传播，不自动安装或切回别的引擎。Windows exe 直接启动；npm cmd/bat 仅对入口路径加引号后经 shell。测试覆盖 POSIX shebang、Windows cmd、含空格的真实 Windows exe 与初始化取消。
+`ZCODE_CODEX_BIN` 是可选的目标端 Codex CLI 可执行文件路径，优先于 PATH 中的 `codex`。只在 bootstrap 的 codex-engine adapter 读取，不接受 shell 命令片段；不包含凭据。空值使用 Desktop 内置运行时（仅独立 CLI 无 bundle 注入时回到 PATH）；路径不存在或不可执行时，将 spawn 错误沿当前回合传播，不自动安装或切回别的引擎。Windows exe 直接启动；npm cmd/bat 仅对入口路径加引号后经 shell。测试覆盖 POSIX shebang、Windows cmd、含空格的真实 Windows exe 与初始化取消。
 
 executionEngine 会话配置只选择引擎和 Codex 模型 ID，普通 API ModelSelection 保留以便切回。运行中、排队或后台任务存在时拒绝切换，独占 lease 防止输入交错。恢复从 runtime/execution_engine entry 读取同一选择。原始文本和已结算工具通过正式 DTO 原子追加；不支持内容明确拒绝。
 
@@ -17,3 +17,73 @@ Codex 在其进程内执行工具，providerExecuted 事件仅进入焚诀的既
 ## 验证
 
 CLI bootstrap 两份定向 Vitest 文件覆盖 6 项；桌面候选 CX01/CX02/CX04 验证真实审批、同会话切换、冷重启与续聊；Android CX03 在独立真机包物理断网后恢复同 session/引擎并真实续聊。源码入口与命令见根目录 scripts/codex-context/README.md。未支持的附件、自动安装发现和长上下文覆盖 UI 不宣称可用。
+
+## 桌面内置运行时（2026-12-03）
+
+Desktop 构建锁定官方 npm 的 Codex 0.171.0-alpha.13.2；平台归档的 URL/SHA-512 与官方许可来源/SHA-256 位于 scripts/codex-runtime-lock.json；许可原文保存在 scripts/licenses/codex-LICENSE，不复制 ChatGPT.app 的私有安装资源，不使用 latest。准备流程先验归档摘要，保留整个平台 vendor 树（含 Windows 沙箱辅助程序）、LICENSE/NOTICE，写 codex-runtime.json，再替换 staging 目录。缓存及临时包允许放外置盘。失败不能破坏上一份完整产物；包缺失或验真失败阻断构建。
+
+Desktop Main 为 Host/CLI 注入 ZCODE_CODEX_BUNDLE_ROOT：打包态 resources/tools/codex，开发态 packages/desktop/bundled-tools/<platform-arch>/codex；该变量由目标端 Main 唯一决定，不从手机传入或按 workspace 查找。CLI 优先级为显式 ZCODE_CODEX_BIN（开发/验收覆盖）→ 注入的内置 bundle → 仅独立 CLI 无 bundle 注入时的 PATH。存在 bundle 注入却资源缺失/清单不匹配时明确失败，禁止悄悄使用系统版本。内置程序的 codex-path/ 辅助工具目录进入该子进程 PATH，不要求用户安装 npm、Node 或 Codex CLI。
+
+资源清单记录源文件摘要供准备缓存验真；正式包签名可能修改可执行文件，因此运行时不把签名前摘要误用为签后文件摘要。运行时核对 schema、平台、版本字段、固定入口与辅助目录；最终包完整性沿用应用签名机制。第三方许可与版本随资源分发。升级随焚诀版本替换，不自行下载或执行未锁定版本。
+
+验收：工程夹具覆盖平台映射、下载校验、缓存、缺许可/缺程序拒绝、失败保留旧产物；CLI 覆盖无系统 PATH 时选择内置入口及坏资源拒绝；实际 Mac/Windows 官方归档 staging 后启动 App Server 并真实续聊。登录身份仍归 Codex 自身账号授权，不把用户凭据打入包。
+
+附件原因：当前 ModelRequest 图片为跨 provider 的 image/dataUrl 或 artifact path，Codex App Server 接收 image/localImage 与历史 input_image。上一版在 capability 投影前显式拒绝所有非文本，是尚未完成格式转换、持久引用/远端可达性及恢复验收，不能概括为 Codex 不支持图片。当前附件增量已提供按能力转换：图片原生输入，PDF/音视频及其他附件保留原件引用；缺失原件、不等价角色和非法格式仍明确拒绝。
+
+### 本次验收结果
+
+2026-12-03：Mac arm64 / Windows x64 均从锁定官方归档准备并验真（分别 42 / 46 个资源文件），原生入口输出 0.171.0-alpha.13.2；未设置 ZCODE_CODEX_BIN 的桌面 E2E 均通过真实批准、拒绝、文件副作用和完整 Electron 冷重启续聊。Mac 证据：packages/desktop/.e2e-artifacts/desktop-e2e-20261203054040170-p69769-740ccfd953642a89/summary.json；Windows 验证 checkout 证据：packages/desktop/.e2e-artifacts/desktop-e2e-20261203054158427-p112852-ef4cf02bb02de5c3/summary.json。
+
+资源工程回归 3 项、CLI 协议/运行时回归 6 项、打包与签名工程回归 23 项通过，Windows 单独复验运行时选择 2 项通过。根 pnpm typecheck / pnpm lint、bootstrap 类型检查、适配器专项 Lint 与 architecture:check --changed 通过。CLI 全量 typecheck 仍在未改动的 packages/cli/src/protocol-lifecycle.ts 三处 TS2349 失败；CLI 独立 lint 入口仍因没有选中文件后的输出解析失败。affected engineering 自动选择全部工程套件而跳过，本次显式运行上述 23 项，不视为全量通过。未在本次生成、签署或发布新的正式安装包。
+
+## 附件跨引擎迁移（2026-12-03）
+
+范围是现有会话全部附件的迁移、原件可达与恢复，不承诺所有模型具有相同的多模态理解能力。图片通过 Codex image/input_image 输入；PDF、视频、音频和其他文件保留原件及类型，协议没有原生入口或目标模型能力未验收时使用显式文件引用和已有提取文本，由 Codex 工具读取，不能标为已解析、不能静默删除。资源链接保留原始 URI，工具引用保留名称；assistant 推理签名不跨供应商伪造。
+
+单一事实仍是 SessionStore 中的消息/附件与 artifact URI。请求投影不回写历史。Host 收到手机附件后继续使用既有上传、admission、持久化链路；Codex 只能读取目标 Host 已持久化的原件/派生路径，不能使用手机文件系统路径。图片当前轮与历史分别映射 UserInput.image 和 ResponseItem.input_image；工具结果图片保留为 function_call_output 的图片内容，不改变其角色。未知块/缺失原件在新 Codex turn 前报错。
+
+Model.requestCapabilities 新增可选 attachmentReferences：表示适配器接受附件原件引用，不表示 PDF/视频/音频原生推理能力。未声明的模型沿用原 capability 规则。媒体路径投影为不支持原生的媒体生成明确引用（含类型、路径和未自动解析说明），保留源 URI；图片原生输入保留，预算淘汰历史图片时仍保留原件引用。非媒体文件的 data URL 不得作为普通文本送给模型。二进制附件需写入现有 artifact owner，派生文件缓存可删除后重建，文件扩展名受控，不使用附件显示名构造落盘路径。
+
+```mermaid
+sequenceDiagram
+ participant Client as 桌面 continuous / 手机 replayable
+ participant Owner as Host + CommandInbox
+ participant Store as SessionStore + ArtifactStore
+ participant Adapter as 引擎请求投影
+ participant Codex as 内置 Codex
+ Client->>Owner: 附件上传 + 会话输入(identity/session/idempotency key)
+ Owner->>Store: 原件持久化后追加消息
+ Store-->>Adapter: 同一消息 + durable URI
+ Adapter->>Store: 校验/重建目标 Host 派生路径
+ Adapter->>Codex: 原角色历史 + 图片输入/显式文件引用
+ Codex-->>Owner: 文本/工具/审批事件
+ Owner->>Store: 现有顺序持久化
+ Store-->>Client: 连续事件或 snapshot + gap repair
+ Note over Store,Adapter: 切换/冷恢复重新投影，不创建第二份历史或队列
+```
+
+验收：CLI 覆盖当前/历史/工具结果图片、混合文件类型、缺原件、取消、无角色提升、原消息不变；artifact store 覆盖音频/通用文件重建及跨平台路径；真实模型识别图片内容、读取 PDF/视频/音频原件并在切回与冷恢复后继续；桌面与手机复用既有 runtime，分别验证 continuous 与 replayable 恢复。能力受限须报告真实结果，不能把保存文件视为已经理解其内容。
+
+结构化导入同步扩展为 version 2：message/tool 可携带 attachments（mediaType、name、dataUrl），version 1 保持原文本/工具字段与摘要算法不变，拒绝 v1 附件。v2 原件先经已有 ArtifactStore 持久化再进入单次 MessageCommitBundle；同 batch 重试复用既有 message/tool 的 file part URI，摘要冲突不得重写原件。所有附件留在原 message/tool 下，工具返回不能变成用户消息。App 注入当前会话 artifact owner，入口仍持有同一 idle lease；写失败不提交消息，CAS 冲突不生成半批消息。
+
+v2 附件输入只接受与 mediaType 一致的 base64 dataUrl，不接受外部路径或其他会话的 artifact URI；原件由本会话 ArtifactStore 创建。单件沿用 20MiB，单批 base64 媒体沿用 40MiB 聚合上限，单条最多 32 个附件。确定性 file part ID 与 batch SHA 记录在该批 metadata；同批重试先核对 SHA 并读取旧原件，缺失/冲突直接失败，不重复落盘。v1 不增加默认附件字段，确保旧批次 canonical SHA 不改变。
+
+v2 沿用现有消息角色能力：用户附件挂 user file part；模型产生的附件挂所属 completed tool 的 attachments 与 modelContentLayout。assistant 顶层附件与 error tool 附件当前没有等价运行时语义，入口明确拒绝，调用方必须提供原始 completed 工具归属，不能伪造用户消息或悄悄接受后丢失。旧缺失原件不能恢复成成功的标签历史：有 durable URI 的原件恢复失败必须报错。
+
+CX01 附件/审批/两次冷启动真实验收继续采用用例原声明的 480000ms；WDIO 外层按同一精确 spec 登记预算，默认用例仍为 120000ms。该调整只修正测试框架提前取消，不修改产品超时、重试或同步状态。
+
+派生文件不是事实源：ensure 必须核对 durable 原件，缓存被工具或外部进程改写后从原件原子重建；即使缓存还在，durable 原件缺失也报错。不得只按路径存在就认定引用与原始附件一致。
+
+## 活动引擎与原生模型门禁
+
+手机验收确认：已有会话的 executionEngine=codex 时，原生 Provider 失效不应阻断 Codex。UI 提交冻结读取同一 snapshot 的 executionEngine 与 inactive native selection，Codex 不使用原生 Registry 可用性、套餐推荐或 Highspeed 门禁。发送仍经过原 session 的 config barrier / admission，不制造第二份引擎状态。Core 不把 Codex 输入携带的 inactive native selection 写回或发布成一次原生模型切换；切回焚诀后仍按原规则校验原生模型。已有原生选择只是保留数据，不伪造可用 Provider。首次任务/无原生种子的新建流程本次不扩展。
+
+Host/旧协议 preflight 读取 runtime 当前引擎，只对 Codex 忽略 ZCODE_RUNTIME_MODEL_UNAVAILABLE 类型的 inactive 原生恢复告警与原生目录门禁；损坏历史等其他 restoreWarning 继续拒绝。切回 Native 立即恢复原生校验，不能通过 Codex 绕过其他权限、owner/lease、队列和恢复约束。
+
+回归：CLI 同时验证 Codex 在空原生目录中接纳、corrupt 告警拒绝、切回 Native 拒绝失效模型、不写回 inactive Native Selection；桌面/手机真实交互在原生选择已失效时发送 Codex 图片，并验证重连/冷恢复。
+
+V4 Host 转发不得以全局原生 Provider readiness 代替会话执行引擎准入：conversation command 经现有只读启动通道取得同一 CLI 后，由 CLI/Core 验证活动引擎；附件 begin/chunk/commit/abort 同样不依赖模型目录。原生模型不可用仍由 CLI preflight 在 ACK 前拒绝，旧原生启动 API 保持原 readiness 合同。连接 trusted carrier、workspace identity、session/lease 和附件校验不变，不新增引擎缓存或第二套 owner。
+
+定向验收：CX01 支持显式 `FENJUE_E2E_CODEX_MEDIA_ONLY=1`，保留原完整审批路径，单独回放「原生首条图片 → Codex → 删除原生 Provider → 全进程冷恢复 → 真实图片续聊」。该模式只减少无关上游请求，不改变产品重试或测试断言。
+
+Windows 原件探针仅可批准固定四份合成附件的 Get-FileHash 命令：命令字节、PowerShell argv、展示命令及 commandActions 必须一致；不接受额外参数、第二条命令、文件变更或持久化策略授权。该审批器仅属于独立验收脚本，产品仍走真实权限卡。

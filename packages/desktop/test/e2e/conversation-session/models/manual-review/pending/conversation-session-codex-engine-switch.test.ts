@@ -1,3 +1,5 @@
+import { refreshSeededOpenAIProvidersThroughSettings } from "#e2e/helpers/custom-openai-provider";
+import { removeCustomProviderFromPersonalConfig } from "#e2e/helpers/custom-openai-provider-store";
 import {
   clearAppData,
   waitForDefaultWorkspaceReady,
@@ -8,12 +10,14 @@ import { join } from "node:path";
 import { reloadElectronSessionPreservingBrowserProfile } from "#e2e/helpers/e2e-electron-reload";
 import {
   E2E_REPLY_TOKEN,
+  pasteV4ComposerFileAttachment,
   prepareV4ConversationE2E,
   sendV4Prompt,
   waitForV4AssistantMessageContaining,
   waitForV4ConversationState,
   selectV4TaskById,
   getV4Messages,
+  getV4ModelConfig,
   approveV4Permission,
   denyV4PermissionWithFeedback,
   waitForV4PermissionDialogInComposerDock,
@@ -27,6 +31,15 @@ describe("CX01 Codex engine switch projection and recovery", () => {
   it("switches the same persisted session and restores authoritative engine selection", async function () {
     this.timeout(480000);
     await prepareV4ConversationE2E();
+    if (process.env.FENJUE_E2E_CODEX_REAL === "1") {
+      await pasteV4ComposerFileAttachment("codex-context.png", {
+        base64: await readFile(
+          join(process.cwd(), "test/e2e/fixtures/media/codex-context.png"),
+          "base64",
+        ),
+        mimeType: "image/png",
+      });
+    }
     await sendV4Prompt(
       `E2E_CODEX_ENGINE_SWITCH: Reply with exactly "${E2E_REPLY_TOKEN}" and no other text.`,
     );
@@ -70,6 +83,25 @@ describe("CX01 Codex engine switch projection and recovery", () => {
     await browser.waitUntil(
       async () => (await picker().getValue()) === "codex" && (await picker().isEnabled()),
     );
+    if (process.env.FENJUE_E2E_CODEX_MEDIA_ONLY === "1") {
+      const nativeConfig = await getV4ModelConfig();
+      if (!nativeConfig.provider) throw new Error("CX06 missing native provider");
+      await removeCustomProviderFromPersonalConfig(nativeConfig.provider);
+      await refreshSeededOpenAIProvidersThroughSettings([]);
+      await reloadElectronSessionPreservingBrowserProfile(browser);
+      await waitForDefaultWorkspaceReady(30000);
+      await selectV4TaskById(sessionId);
+      await browser.waitUntil(
+        async () => (await picker().getValue()) === "codex" && (await picker().isEnabled()),
+        { timeout: 30000 },
+      );
+      await sendV4Prompt(
+        "Inspect the original image from the beginning of this conversation. State its printed code, rectangle color and count. Do not use tools. Finish with CX06_IMAGE_RESTORED.",
+      );
+      await waitForV4AssistantMessageContaining("CX06_IMAGE_RESTORED", 120000);
+      await waitForV4AssistantMessageContaining("AZURE-7284", 120000);
+      return;
+    }
     for (const allow of [true, false]) {
       const output = join(DEFAULT_WORKSPACE, allow ? "cx02-approved.txt" : "cx02-denied.txt");
       const command = `node -e "require('fs').writeFileSync(process.argv[1], 'CX02_ALLOWED')" ${JSON.stringify(output)}`;
@@ -115,5 +147,46 @@ describe("CX01 Codex engine switch projection and recovery", () => {
       "CX04 resumed turn did not settle",
       120000,
     );
+    await sendV4Prompt(
+      "E2E_CODEX_MEDIA: Read the exact printed code from the image attached at the beginning of this conversation. Do not use tools or infer it from filenames. Finish with CX05_IMAGE.",
+    );
+    await waitForV4AssistantMessageContaining("CX05_IMAGE", 120000);
+    await waitForV4AssistantMessageContaining("AZURE-7284", 120000);
+    await waitForV4ConversationState(
+      (s) => s.state === "idle",
+      "CX05 image turn did not settle",
+      120000,
+    );
+    await picker().selectByAttribute("value", "zcode");
+    await browser.waitUntil(
+      async () => (await picker().getValue()) === "zcode" && (await picker().isEnabled()),
+    );
+    await sendV4Prompt(
+      `E2E_CODEX_MEDIA_NATIVE: Reply with exactly "deepseek-e2e-ok" and no other text.`,
+    );
+    await waitForV4AssistantMessageContaining("deepseek-e2e-ok", 120000);
+    await waitForV4ConversationState(
+      (s) => s.state === "idle",
+      "CX05 native turn did not settle",
+      120000,
+    );
+    await picker().selectByAttribute("value", "codex");
+    await browser.waitUntil(
+      async () => (await picker().getValue()) === "codex" && (await picker().isEnabled()),
+    );
+    // 回归：活动 Codex 不能被已下架的原生 Provider 阻塞，冷恢复也必须按活动引擎准入。
+    const nativeConfig = await getV4ModelConfig();
+    if (!nativeConfig.provider) throw new Error("CX06 missing inactive native provider");
+    await removeCustomProviderFromPersonalConfig(nativeConfig.provider);
+    await refreshSeededOpenAIProvidersThroughSettings([]);
+    await selectV4TaskById(sessionId);
+    await reloadElectronSessionPreservingBrowserProfile(browser);
+    await waitForDefaultWorkspaceReady(30000);
+    await selectV4TaskById(sessionId);
+    await sendV4Prompt(
+      "E2E_CODEX_MEDIA_RESTART: Inspect the original image from earlier history again, state its printed code, rectangle color and count, and finish with CX06_IMAGE_RESTORED. Do not use tools.",
+    );
+    await waitForV4AssistantMessageContaining("CX06_IMAGE_RESTORED", 120000);
+    await waitForV4AssistantMessageContaining("AZURE-7284", 120000);
   });
 });

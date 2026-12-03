@@ -12,6 +12,8 @@ import { verifyBuiltNativeSearchTools } from "../../../scripts/native-search-too
 import { runCommand } from "../../../scripts/spawn-command.mjs";
 import { getTargetPlatform } from "./target-platform.mjs";
 
+import { prepareCodexRuntime } from "../../../scripts/prepare-codex-runtime.mjs";
+
 const desktopRoot = resolve(import.meta.dirname, "..");
 const target = getTargetPlatform();
 const bundledToolsRoot = join(desktopRoot, "bundled-tools", target.key);
@@ -69,6 +71,9 @@ function isNativeSearchReady() {
     return false;
   }
 }
+
+// 开发态和正式包使用同一份固定版本，避免新 checkout 依赖全局 Codex。
+await prepareCodexRuntime({ platform: target.os, arch: target.arch });
 
 const REQUIRED_LOCAL_RUNTIME_ASSETS = [
   ...(target.os === "win32"

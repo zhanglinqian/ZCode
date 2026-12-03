@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { once } from "node:events";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   createModelId,
   createModelProviderId,
@@ -12,6 +12,8 @@ import {
   type ModelRequest,
 } from "@zcode/contracts";
 import type { CodexEngineOptions } from "./contract.js";
+import { resolveCodexRuntime, codexProcessEnv } from "./runtime.js";
+import { createCodexHistory } from "./content.js";
 
 type Rpc = {
   id?: number | string;
@@ -30,8 +32,8 @@ class AppServer {
   private events: Rpc[] = [];
   private wake?: () => void;
   private stopped?: Error;
-  constructor(cwd: string) {
-    const executable = process.env.ZCODE_CODEX_BIN?.trim() || "codex";
+  constructor(cwd: string, runtime: { executable: string; additionalPath?: string }) {
+    const executable = runtime.executable;
     const shell = process.platform === "win32" && !/\.exe$/iu.test(executable);
     if (shell && executable.includes('"'))
       throw new Error("Codex executable path must not contain quotes");
@@ -41,6 +43,7 @@ class AppServer {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
       shell,
+      env: codexProcessEnv(runtime),
     });
     // stderr 可能包含本机配置/路径；不透传到会话和生产日志。
     this.child.stderr.resume();
@@ -118,63 +121,6 @@ class AppServer {
       clearTimeout(timer);
     }
   }
-}
-function plainContent(content: ModelRequest["messages"][number]["content"]): string {
-  if (typeof content === "string") return content;
-  if (content.some((block) => block.type !== "text" && block.type !== "reasoning"))
-    throw new Error("Codex engine context contains unsupported media; history was not sent");
-  return content.map((block) => (block.type === "text" ? block.text : "")).join("\n");
-}
-function wireCallId(id: string) {
-  return "call_" + createHash("sha256").update(id).digest("hex").slice(0, 40);
-}
-function historyItems(request: ModelRequest) {
-  const messages = request.messages;
-  const lastUser = messages.findLastIndex(
-    (message) => message.role === "user" && !message.toolCallId,
-  );
-  if (lastUser < 0) throw new Error("Codex engine requires a user input boundary");
-  // 最后一条用户输入之后的系统提醒作为上下文注入；不把工具结果升级成开发者指令。
-  const items: Record<string, unknown>[] = [];
-  const open = new Set<string>();
-  for (const [index, message] of messages.entries()) {
-    if (index === lastUser) continue;
-    const text = plainContent(message.content);
-    if (message.role === "tool" || message.toolCallId) {
-      if (!message.toolCallId || !open.delete(message.toolCallId))
-        throw new Error("Unpaired tool history cannot be imported to Codex");
-      items.push({
-        type: "function_call_output",
-        call_id: wireCallId(message.toolCallId),
-        output: text,
-      });
-      continue;
-    }
-    const role = message.role === "system" ? "developer" : message.role;
-    if (text)
-      items.push({
-        type: "message",
-        role,
-        content: [{ type: role === "assistant" ? "output_text" : "input_text", text }],
-      });
-    for (const call of message.toolCalls ?? []) {
-      if (open.has(call.id)) throw new Error("Duplicate tool history");
-      open.add(call.id);
-      const validName = /^[a-zA-Z0-9_-]{1,64}$/u.test(call.name);
-      items.push({
-        type: "function_call",
-        name: validName
-          ? call.name
-          : "historical_" + createHash("sha256").update(call.name).digest("hex").slice(0, 32),
-        call_id: wireCallId(call.id),
-        arguments: JSON.stringify(
-          validName ? call.input : { originalToolName: call.name, input: call.input },
-        ),
-      });
-    }
-  }
-  if (open.size) throw new Error("Unsettled tool history cannot be imported to Codex");
-  return { items, text: plainContent(messages[lastUser]!.content) };
 }
 async function approval(options: CodexEngineOptions, message: Rpc, signal?: AbortSignal) {
   if (
@@ -256,9 +202,11 @@ async function* stream(
   options: CodexEngineOptions,
   request: ModelRequest,
 ): AsyncIterable<ModelEvent> {
-  const history = historyItems(request);
+  const history = await createCodexHistory(request);
   request.abortSignal?.throwIfAborted();
-  const server = new AppServer(options.workspacePath);
+  const runtime = await resolveCodexRuntime();
+  request.abortSignal?.throwIfAborted();
+  const server = new AppServer(options.workspacePath, runtime);
   let threadId: string | undefined;
   let turnId: string | undefined;
   const abort = () => {
@@ -289,7 +237,7 @@ async function* stream(
     request.abortSignal?.throwIfAborted();
     const started = await server.request("turn/start", {
       threadId,
-      input: [{ type: "text", text: history.text }],
+      input: history.input,
     });
     if (!started.turn?.id) throw new Error("Codex did not start a turn");
     turnId = started.turn.id;
@@ -395,12 +343,13 @@ export function createCodexEngineModel(options: CodexEngineOptions): Model {
     providerId: createModelProviderId("codex-engine"),
     modelId: createModelId(options.modelId),
     displayName: `Codex · ${options.modelId}`,
+    requestCapabilities: { attachmentReferences: true },
     properties: {
       requiresMfjsToolSchema: false,
       contextWindow: 128000,
       inputFormat: {
         supportsText: true,
-        supportsImage: false,
+        supportsImage: true,
         supportsVideo: false,
         supportsAudio: false,
         supportsPdf: false,

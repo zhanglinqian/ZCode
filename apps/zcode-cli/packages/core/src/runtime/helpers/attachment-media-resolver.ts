@@ -17,6 +17,8 @@ import { resolvedPlaceholderAttachment } from "./attachment-placeholder.js";
 import { inferImageMimeFromPath, prepareImageDataUrl } from "./attachment-image.js";
 import { inferVideoMimeFromPath, parseInlineVideoDataUrl } from "./attachment-video.js";
 import { isPdfBytes, parseInlinePdfDataUrl, PDF_INPUT_MAX_BYTES } from "./attachment-pdf.js";
+import { isStrictBase64Payload } from "./attachment-data-url.js";
+import { inferAttachmentMimeFromPath } from "./attachment-path-reference.js";
 import { resolvedPathReferenceAttachment } from "./attachment-path-reference.js";
 
 interface InlineMediaResolverOptions {
@@ -509,4 +511,82 @@ function localMediaReadFailure(
     mime,
     source,
   });
+}
+
+interface FileOptions {
+  abortSignal?: AbortSignal;
+  artifactStore?: ToolArtifactStorePort;
+  existingArtifactUri?: string;
+  fileSystemPort?: FileSystemPort;
+  sessionId?: SessionId;
+  traceContext: TraceContext;
+  turnId?: TurnId;
+  workingDirectory?: string;
+}
+
+/** 通用二进制也必须持久化原件；不能把 data URL 当普通文本泄入 prompt。 */
+export async function resolveOriginalFileAttachment(
+  attachment: TurnAttachment,
+  index: number,
+  options: FileOptions,
+): Promise<ResolvedTurnAttachment> {
+  let dataUrl = attachment.content;
+  let originalPath: string | undefined;
+  if (!dataUrl && attachment.path && options.fileSystemPort && options.workingDirectory) {
+    originalPath = resolvePath(options.workingDirectory, attachment.path);
+    const read = await options.fileSystemPort.readBinaryFile(
+      {
+        path: originalPath,
+        maxBytes: INLINE_MEDIA_ATTACHMENT_MAX_BYTES,
+        trace: options.traceContext,
+      },
+      { signal: options.abortSignal },
+    );
+    const mediaType = attachment.mimeType ?? inferAttachmentMimeFromPath(originalPath);
+    dataUrl = `data:${mediaType};base64,${Buffer.from(read.content).toString("base64")}`;
+  }
+  const match = /^data:([a-zA-Z0-9.+-]+\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]*)$/u.exec(
+    dataUrl ?? "",
+  );
+  if (!match || !isStrictBase64Payload(match[2]!) || !match[2])
+    throw new Error("Invalid file attachment data");
+  const bytes = Buffer.from(match[2], "base64");
+  if (bytes.length > INLINE_MEDIA_ATTACHMENT_MAX_BYTES)
+    throw new Error("File attachment exceeds the attachment size limit");
+  const mediaType = match[1]!.toLowerCase();
+  const filename =
+    attachment.filename ??
+    (attachment.path ? basename(attachment.path) : `attachment-${index + 1}`);
+  const textLike = mediaType.startsWith("text/") || mediaType === "application/json";
+  const text = textLike
+    ? bytes.toString("utf8")
+    : `[Attached original file: ${JSON.stringify({ name: filename, mediaType })}]\nThe original has not been decoded. Use file tools to inspect it when needed.`;
+  const resource = await persistAttachmentDataUrl(dataUrl!, index, mediaType, options);
+  return {
+    contentBlock: {
+      type: "file",
+      mediaType,
+      name: filename,
+      dataUrl,
+      text,
+      source: {
+        id: `turn-attachment-${index + 1}`,
+        kind: resource.metadata.artifactUri ? "inline" : originalPath ? "local_file" : "inline",
+        mimeType: mediaType,
+        placeholder: filename,
+        ...(resource.metadata.artifactUri ? { uri: resource.metadata.artifactUri } : {}),
+        ...(!resource.metadata.artifactUri && originalPath ? { path: originalPath } : {}),
+      },
+    },
+    filename,
+    mime: mediaType,
+    url: resource.url,
+    metadata: {
+      recoverability: resource.metadata.recoverability,
+      storageKind: resource.metadata.storageKind,
+      sizeBytes: bytes.length,
+      pathReferenceText: text,
+      ...(resource.metadata.artifactUri ? { artifactUri: resource.metadata.artifactUri } : {}),
+    },
+  };
 }

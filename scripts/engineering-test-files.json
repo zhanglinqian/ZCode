@@ -89,6 +89,7 @@
   "packages/desktop/test/electronBuilderLanguages.test.ts",
   "packages/desktop/test/electronBuilderLinuxPackageTargets.test.ts",
   "packages/desktop/test/electronBuilderSecurity.test.ts",
+  "packages/desktop/test/codexRuntimePackaging.test.ts",
   "packages/desktop/test/ensureElectronRuntime.test.ts",
   "packages/desktop/test/genUiPresentationClipboard.test.ts",
   "packages/desktop/test/highspeedE2EMockEnv.test.ts",

@@ -1708,7 +1708,7 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
         try {
           if (runtime.hasRunningBackgroundTasks()) throw new Error("Context import requires stopped background tasks");
           const result = await importEngineContext({
-            sessionId, workspacePath: workingDirectory, context, store: sessionStore,
+            sessionId, workspacePath: workingDirectory, context, store: sessionStore, artifactStore,
           });
           contextImportNeedsRecovery = true;
           await runtime.resumeFromStore({ traceContext });
