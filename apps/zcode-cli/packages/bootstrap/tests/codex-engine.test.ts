@@ -11,7 +11,15 @@ const previousBin = process.env.ZCODE_CODEX_BIN;
 afterEach(async () => {
   if (previousBin === undefined) delete process.env.ZCODE_CODEX_BIN;
   else process.env.ZCODE_CODEX_BIN = previousBin;
-  if (directory) await rm(directory, { recursive: true, force: true });
+  if (directory)
+    // Windows 上经 cmd 启动的子进程在取消后可能仍短暂占用夹具目录，立即删除会偶发 EBUSY；
+    // 按占用重试而不是加固定延时。
+    await rm(directory, {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+      retryDelay: 50,
+    });
 });
 async function fixture(
   stall = false,

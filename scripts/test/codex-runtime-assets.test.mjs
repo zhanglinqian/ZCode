@@ -68,7 +68,10 @@ test("stages full platform helpers and license, verifies and reuses a pinned bun
     const manifest = await prepareCodexRuntime(options);
     assert.equal(manifest.entry, "bin/codex");
     assert.ok(manifest.files.some((file) => file.path === "codex-path/rg"));
-    assert.ok((await stat(join(f.destination, manifest.entry))).mode & 0o111);
+    // Windows 文件系统不向 stat 报告可执行位（chmod 为空操作），该断言只在类 Unix 宿主有意义；
+    // Windows 包的入口是 .exe，由平台布局用例覆盖。
+    if (process.platform !== "win32")
+      assert.ok((await stat(join(f.destination, manifest.entry))).mode & 0o111);
     await verifyCodexBundle(f.destination, {
       version: f.lock.version,
       target: f.target,

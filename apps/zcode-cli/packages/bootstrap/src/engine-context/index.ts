@@ -31,7 +31,12 @@ export async function importEngineContext(
     (latest, message) => Math.max(latest, message.info.time.created + 1),
     Date.now(),
   );
-  const previousBatch = existing.find((message) => message.info.id.startsWith(prefix));
+  // 修复依据：落库的消息 ID 经 createMessageId 加上 "msg_" 前缀，直接用裸前缀匹配永远找不到
+  // 上一批次，摘要冲突检测因此从未触发；同批次换内容重试会被静默当作幂等重试接受。
+  // 查找键与写入键必须走同一生成规则。
+  const previousBatch = existing.find((message) =>
+    message.info.id.startsWith(createMessageId(prefix)),
+  );
   if (context.version === 2 && previousBatch) {
     const marker = previousBatch.parts.find((part) => part.type === "text")?.metadata
       ?.contextBatchSha256;
