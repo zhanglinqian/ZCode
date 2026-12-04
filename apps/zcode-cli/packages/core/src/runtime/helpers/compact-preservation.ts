@@ -15,8 +15,9 @@ export async function selectPersistedCompactTail(input: {
   sessionId: SessionId;
   summaryMessageId: MessageId;
   groupsPreserved: number;
+  preserveTrailingUsers?: boolean;
 }): Promise<{ preservedSegment?: CompactPreservedSegment; keptMessageCount: number }> {
-  if (input.groupsPreserved <= 0) return { keptMessageCount: 0 };
+  if (input.groupsPreserved <= 0 && !input.preserveTrailingUsers) return { keptMessageCount: 0 };
   const [messages, session] = await Promise.all([
     input.sessionStore.messages({ sessionID: input.sessionId }),
     input.sessionStore.getSession(input.sessionId),
@@ -30,9 +31,12 @@ export async function selectPersistedCompactTail(input: {
   }).filter(isCompactPreservableSessionMessage);
   // 原因：runtime 与数据库的 user/attachment 数量不是一一对应，尤其 synthetic
   // 来源改变后会错位。复用 compact 的 assistant 分组，数量只统计选定结果。
-  const kept = groupByAssistantStartedRounds(active, (message) => message.info.role)
-    .slice(-input.groupsPreserved)
-    .flat();
+  const lastAssistantIndex = active.findLastIndex((message) => message.info.role === "assistant");
+  const kept = input.preserveTrailingUsers
+    ? active.slice(lastAssistantIndex + 1)
+    : groupByAssistantStartedRounds(active, (message) => message.info.role)
+        .slice(-input.groupsPreserved)
+        .flat();
   if (kept.length === 0) return { keptMessageCount: 0 };
   return {
     keptMessageCount: kept.length,

@@ -10,6 +10,8 @@ import type {
   ModelRequest,
 } from "@zcode/contracts";
 
+import { projectCodexToolOutput, type CodexOutputContext } from "./output.js";
+
 type InputText = { type: "input_text"; text: string };
 type InputImage = {
   type: "input_image";
@@ -33,7 +35,8 @@ async function fileReference(
   const uri = sourceUri && /^(?:zcode-artifact|https?):/iu.test(sourceUri) ? sourceUri : undefined;
   const text = block.type === "file" ? block.text : undefined;
   if (path) {
-    if (!isAbsolute(path)) throw new Error("Codex attachment path must be absolute on the target Host");
+    if (!isAbsolute(path))
+      throw new Error("Codex attachment path must be absolute on the target Host");
     // 路径来自目标 Host 的附件物化；在新 turn 前验证，不能成功导入一个已失效的原件引用。
     if (!(await stat(path)).isFile()) throw new Error("Codex attachment original is not a file");
     await access(path, constants.R_OK);
@@ -106,6 +109,7 @@ async function contentBlocks(content: ModelMessageContent): Promise<Content[]> {
 /** 请求副本投影；不改变 SessionStore 的原消息、artifact URI 或已结算工具角色。 */
 export async function createCodexHistory(
   request: ModelRequest,
+  context?: CodexOutputContext,
 ): Promise<{ items: Record<string, unknown>[]; input: TurnInput[] }> {
   const messages = request.messages;
   const lastUser = messages.findLastIndex(
@@ -124,7 +128,21 @@ export async function createCodexHistory(
       items.push({
         type: "function_call_output",
         call_id: callId(message.toolCallId),
-        output: content,
+        output: await Promise.all(
+          content.map(async (block) =>
+            block.type === "input_text"
+              ? {
+                  ...block,
+                  text: await projectCodexToolOutput(
+                    block.text,
+                    message.toolName ?? "CodexTool",
+                    context,
+                    request.abortSignal,
+                  ),
+                }
+              : block,
+          ),
+        ),
       });
       continue;
     }
@@ -135,15 +153,25 @@ export async function createCodexHistory(
       if (open.has(call.id)) throw new Error("Duplicate tool history");
       open.add(call.id);
       const validName = /^[a-zA-Z0-9_-]{1,64}$/u.test(call.name);
+      const originalArguments = JSON.stringify(
+        validName ? call.input : { originalToolName: call.name, input: call.input },
+      );
+      const projectedArguments = await projectCodexToolOutput(
+        originalArguments,
+        call.name,
+        context,
+        request.abortSignal,
+      );
       items.push({
         type: "function_call",
         name: validName
           ? call.name
           : "historical_" + createHash("sha256").update(call.name).digest("hex").slice(0, 32),
         call_id: callId(call.id),
-        arguments: JSON.stringify(
-          validName ? call.input : { originalToolName: call.name, input: call.input },
-        ),
+        arguments:
+          projectedArguments === originalArguments
+            ? originalArguments
+            : JSON.stringify({ historicalInput: projectedArguments }),
       });
     }
   }

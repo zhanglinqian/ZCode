@@ -169,15 +169,28 @@ const MCP_CHILD_SERVER_WAIT_MS = 30_000;
 export class AgentRuntime {
   private executionEngine: { kind: "zcode" } | { kind: "codex"; modelId: string } = { kind: "zcode" };
   private executionEngineModelFactory?: AgentRuntimeDeps["executionEngineModelFactory"];
+  private executionEngineModel?: { modelId: string; mode: CollaborationMode; model: Model };
   getExecutionEngine() { return { ...this.executionEngine }; }
   getExecutionEngineModel(): Model | undefined {
-    return this.executionEngine.kind === "codex"
-      ? this.executionEngineModelFactory?.(this.executionEngine, this.config.mode ?? "build")
-      : undefined;
+    if (this.executionEngine.kind !== "codex" || !this.executionEngineModelFactory) return undefined;
+    const mode = this.config.mode ?? "build";
+    // 每次重建适配模型会丢掉 Codex 实测窗口；缓存仅属于当前 runtime/模型/mode。
+    if (
+      this.executionEngineModel?.modelId !== this.executionEngine.modelId ||
+      this.executionEngineModel.mode !== mode
+    ) {
+      this.executionEngineModel = {
+        modelId: this.executionEngine.modelId,
+        mode,
+        model: this.executionEngineModelFactory(this.executionEngine, mode),
+      };
+    }
+    return this.executionEngineModel.model;
   }
   async restoreExecutionEngine(): Promise<void> {
     const entries = await this.sessionStore?.sessionEntries?.({ sessionID: this.sessionId, type: "runtime/execution_engine" });
     const value = entries?.at(-1)?.data as { kind?: unknown; modelId?: unknown } | undefined;
+    this.executionEngineModel = undefined;
     if (value?.kind === "codex") {
       if (typeof value.modelId !== "string" || !value.modelId.trim() || !this.executionEngineModelFactory)
         throw new Error("Stored Codex execution engine is unavailable");
@@ -200,6 +213,7 @@ export class AgentRuntime {
       time: { created: now, updated: now }, data: selection,
     });
     this.executionEngine = { ...selection };
+    this.executionEngineModel = undefined;
     } finally { this.releaseForegroundPromotionLease(leaseId); }
   }
   controlOffPeakExecution(

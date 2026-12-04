@@ -13,6 +13,7 @@ import {
 } from "@zcode/contracts";
 import type { CodexEngineOptions } from "./contract.js";
 import { resolveCodexRuntime, codexProcessEnv } from "./runtime.js";
+import { projectCodexToolOutput } from "./output.js";
 import { createCodexHistory } from "./content.js";
 
 type Rpc = {
@@ -201,8 +202,9 @@ async function approval(options: CodexEngineOptions, message: Rpc, signal?: Abor
 async function* stream(
   options: CodexEngineOptions,
   request: ModelRequest,
+  observeContextWindow: (value: unknown) => void,
 ): AsyncIterable<ModelEvent> {
-  const history = await createCodexHistory(request);
+  const history = await createCodexHistory(request, options);
   request.abortSignal?.throwIfAborted();
   const runtime = await resolveCodexRuntime();
   request.abortSignal?.throwIfAborted();
@@ -269,6 +271,7 @@ async function* stream(
         yield { type: "text_delta", id: "codex-text", text: String(p.delta) };
       }
       if (message.method === "thread/tokenUsage/updated") {
+        observeContextWindow(p.tokenUsage?.modelContextWindow);
         const last = p.tokenUsage?.last;
         if (last)
           usage = {
@@ -302,14 +305,23 @@ async function* stream(
           name = "Codex" + item.type[0].toUpperCase() + item.type.slice(1);
         if (!opened.has(id)) {
           opened.add(id);
-          yield { type: "tool_call", toolCall: { id, name, input: item, providerExecuted: true } };
+          // aggregatedOutput 归结果所有；重复放进 input 会让冷恢复历史再膨胀一倍。
+          const { aggregatedOutput: _output, ...input } = item;
+          yield { type: "tool_call", toolCall: { id, name, input, providerExecuted: true } };
         }
         if (message.method === "item/completed")
           yield {
             type: "provider_tool_result",
             toolCallId: id,
             toolName: name,
-            output: item.aggregatedOutput ?? item,
+            output: await projectCodexToolOutput(
+              typeof item.aggregatedOutput === "string"
+                ? item.aggregatedOutput
+                : JSON.stringify(item),
+              name,
+              options,
+              request.abortSignal,
+            ),
             isError: item.status === "failed",
           };
       }
@@ -369,7 +381,11 @@ export function createCodexEngineModel(options: CodexEngineOptions): Model {
       return model;
     },
     streamText(request) {
-      return stream(options, request);
+      return stream(options, request, (value) => {
+        // 容量只认当前 Codex 的实际报告，不从累计 usage 或模型名猜测。
+        if (typeof value === "number" && Number.isSafeInteger(value) && value > 0)
+          model.properties.contextWindow = value;
+      });
     },
     async generateText() {
       // 工具由 Codex 执行，只能通过流事件持久化；不能执行后丢弃工具结果。

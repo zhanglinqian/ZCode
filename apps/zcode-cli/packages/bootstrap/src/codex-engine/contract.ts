@@ -1,5 +1,6 @@
 import type {
   Model,
+  ToolArtifactStorePort,
   PermissionBrokerPort,
   SessionId,
   TraceContext,
@@ -14,6 +15,7 @@ export interface CodexEngineOptions {
   traceContext: TraceContext;
   mode: CollaborationMode;
   broker?: PermissionBrokerPort;
+  artifactStore?: ToolArtifactStorePort;
   publishPermissionRequested?: (
     payload: PermissionRequestedPayload,
     trace: TraceContext,

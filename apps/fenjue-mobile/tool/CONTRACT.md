@@ -32,7 +32,7 @@
 
 `FENJUE_E2E_RECONCILE_ONLY=1`仅使用LAN47319隔离流，不能与relay-only合用。驱动支持带本轮token的drop-inbound/status/restore；只挂本轮INPUT链，不拦出站，返回实际DROP包计数。mobile_provider_fixture新增/send-status只返回专用合成fixture的请求数，不返回输入或凭据。页面内临时扣住精确sendText帧再放行一次，结束恢复stringify钩子与内核规则，失败不算未知ACK已验证。
 
-`FENJUE_E2E_FAILOVER_ONLY=1`与relay-only互斥：ZP2保留LAN入口，表单及目标配置自建WSS。network/drop在此模式持续保留47319双向阻断，Dart场景不提前restore；必须在确认LAN仍不可达时恢复首页并执行任务/审批，Root驱动finally清除规则。
+`FENJUE_E2E_FAILOVER_ONLY=1`与relay-only互斥：ZP2保留LAN入口，手机使用内置WSS，目标配置同一中继；驱动中的FENJUE_E2E_RELAY_URL仅配置隔离桌面并校验与手机内置值一致。network/drop在此模式持续保留47319双向阻断，Dart场景不提前restore；必须在确认LAN仍不可达时恢复首页并执行任务/审批，Root驱动finally清除规则。
 
 ## Android 增量发布
 

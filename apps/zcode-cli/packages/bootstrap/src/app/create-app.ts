@@ -1020,6 +1020,7 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
           traceContext,
           mode,
           broker: options.permissionBroker,
+          artifactStore,
           publishPermissionRequested: async (payload, trace) => getRuntime().appendEvent(
             createSessionEvent(SessionEventType.PermissionRequested, sessionId, payload, {
               traceId: trace.traceId, turnId: trace.turnId,
