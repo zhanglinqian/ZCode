@@ -12,6 +12,9 @@ import 'remote/scan_page.dart';
 import 'update/controller.dart';
 import 'update/page.dart';
 
+// LAN配对不代表公网可达；固定中继避免空配置让蜂窝连接无限重试。
+const mobileRelayUrl = 'wss://47.93.185.158/paired-relay/v1/ws';
+
 void main() => runApp(const FenJueApp());
 
 class FenJueApp extends StatelessWidget {
@@ -40,9 +43,7 @@ class _PairingPageState extends State<PairingPage> {
   final _updates = UpdateController();
   final _identities = DeviceIdentityStore(_storage);
   final _devices = PairedDeviceStore(_storage);
-  final _endpoint = TextEditingController(
-    text: const String.fromEnvironment('FENJUE_RELAY_URL'),
-  );
+  final _endpoint = Uri.parse(mobileRelayUrl);
   final _name = TextEditingController(text: 'Android 手机');
   final _code = TextEditingController();
   List<Map<String, dynamic>> _records = [];
@@ -65,13 +66,8 @@ class _PairingPageState extends State<PairingPage> {
       );
       if (raw != null && mounted) {
         final value = jsonDecode(raw);
-        if (value is Map &&
-            value['relayUrl'] is String &&
-            value['displayName'] is String) {
-          final uri = Uri.tryParse(value['relayUrl'] as String);
-          if (uri?.scheme == 'wss' && uri!.host.isNotEmpty) {
-            _endpoint.text = uri.toString();
-          }
+        // 旧偏好的relayUrl可能为空或过期，升级后只恢复设备名称。
+        if (value is Map && value['displayName'] is String) {
           final name = (value['displayName'] as String).trim();
           if (name.isNotEmpty && name.length <= 80) _name.text = name;
         }
@@ -85,17 +81,9 @@ class _PairingPageState extends State<PairingPage> {
   }
 
   Future<void> _savePreferences() async {
-    final address = _endpoint.text.trim();
-    final uri = Uri.tryParse(address);
-    if (address.isNotEmpty && (uri?.scheme != 'wss' || uri!.host.isEmpty)) {
-      throw const FormatException('请填写有效的 WSS 中继地址');
-    }
     await _storage.write(
       key: 'fenjue.mobile.connection.preferences.v1',
-      value: jsonEncode({
-        'relayUrl': address,
-        'displayName': _name.text.trim(),
-      }),
+      value: jsonEncode({'displayName': _name.text.trim()}),
     );
   }
 
@@ -116,10 +104,9 @@ class _PairingPageState extends State<PairingPage> {
     });
     try {
       final code = PairingCode.parse(_code.text);
-      final endpoint = Uri.parse(_endpoint.text.trim());
       final name = _name.text.trim();
       if (name.isEmpty || name.length > 80) {
-        throw const FormatException('请填写有效的 WSS 中继地址和设备名称');
+        throw const FormatException('请填写有效的设备名称');
       }
       await _savePreferences();
       final identity = await _identities.load();
@@ -136,11 +123,8 @@ class _PairingPageState extends State<PairingPage> {
         if (mounted) setState(() => _status = '配对已保存');
         return;
       }
-      if (endpoint.scheme != 'wss' || endpoint.host.isEmpty) {
-        throw const FormatException('直连不可达，请填写 WSS 中继地址');
-      }
       final relay = await RelayTransport.connect(
-        endpoint: endpoint,
+        endpoint: _endpoint,
         identity: identity,
         displayName: name,
         appVersion: '0.1.1',
@@ -173,11 +157,6 @@ class _PairingPageState extends State<PairingPage> {
 
   Future<void> _open(Map<String, dynamic> record) async {
     try {
-      final endpoint = Uri.parse(_endpoint.text.trim());
-      if (record['lanEndpoint'] == null &&
-          (endpoint.scheme != 'wss' || endpoint.host.isEmpty)) {
-        throw const FormatException();
-      }
       await _savePreferences();
       final identity = await _identities.load();
       if (!mounted) return;
@@ -186,7 +165,7 @@ class _PairingPageState extends State<PairingPage> {
           builder: (_) => RemoteSessionPage(
             identity: identity,
             peer: record,
-            endpoint: endpoint,
+            endpoint: _endpoint,
             onRevoked: () async {
               await _devices.remove(record['deviceId'] as String);
               await _load();
@@ -195,7 +174,7 @@ class _PairingPageState extends State<PairingPage> {
         ),
       );
     } catch (_) {
-      if (mounted) setState(() => _status = '请先填写有效的 WSS 中继地址');
+      if (mounted) setState(() => _status = '无法打开设备，请检查设备安全存储');
     }
   }
 
@@ -203,7 +182,6 @@ class _PairingPageState extends State<PairingPage> {
   void dispose() {
     _updates.dispose();
     _relay?.close();
-    _endpoint.dispose();
     _name.dispose();
     _code.dispose();
     super.dispose();
@@ -245,14 +223,6 @@ class _PairingPageState extends State<PairingPage> {
         const SizedBox(height: 8),
         const Text('在电脑的设置 → 远程设备中生成配对码，粘贴后由电脑批准。'),
         const SizedBox(height: 20),
-        TextField(
-          controller: _endpoint,
-          enabled: !_busy && !_loading,
-          decoration: const InputDecoration(
-            labelText: '中继地址',
-            hintText: 'wss://你的域名/paired-relay/v1/ws',
-          ),
-        ),
         TextField(
           controller: _name,
           enabled: !_busy && !_loading,

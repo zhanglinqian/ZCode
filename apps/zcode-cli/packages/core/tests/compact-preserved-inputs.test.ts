@@ -17,6 +17,7 @@ import {
 } from "../src/agent/session-history-hydrator.js";
 import { compactActiveConversation } from "../src/runtime/methods/compact-active.js";
 import { buildProviderRequestMessages } from "../src/runtime/helpers/provider-request-messages.js";
+import { selectCompactEntries } from "../src/runtime/helpers/compact-selection.js";
 import { selectPersistedCompactTail } from "../src/runtime/helpers/compact-preservation.js";
 import {
   createRecordingMessageStore,
@@ -25,7 +26,7 @@ import {
 } from "./runtime-output-token-continuation-test-helpers.js";
 import { createTestAgentRuntime } from "./test-agent-runtime.js";
 import { createTestSessionEventStore } from "./test-event-store.js";
-import { createTestModelFactory } from "./test-runtime-model.js";
+import { createTestModelFactory, createTestRuntimeModel } from "./test-runtime-model.js";
 
 const golden = JSON.parse(
   await readFile(new URL("./fixtures/runtime-input-presentation.json", import.meta.url), "utf8"),
@@ -389,4 +390,163 @@ describe("compact leading announcements on cold restore", () => {
     ];
     expect(ids(activeSessionMessages(messages))).toEqual(["summary-1", "attachment-1"].map(id));
   });
+});
+
+it("summarizes an oversized latest round but keeps pending inputs in live and restored history", async () => {
+  const entries = [
+    { message: { role: "user" as const, content: "old request" } },
+    { message: { role: "assistant" as const, content: "old answer" } },
+    { message: { role: "user" as const, content: "run lint" } },
+    {
+      message: {
+        role: "assistant" as const,
+        content: "",
+        toolCalls: [{ id: "lint", name: "Bash", input: {} }],
+      },
+    },
+    { message: { role: "tool" as const, toolCallId: "lint", content: "log".repeat(100_000) } },
+    { message: { role: "user" as const, content: "pending question" } },
+  ];
+  const selection = selectCompactEntries({
+    entries,
+    trigger: CompactTrigger.Auto,
+    maxPreservedTokens: 1000,
+  });
+  expect(selection.groupsPreserved).toBe(0);
+  expect(selection.preserveTrailingUsers).toBe(true);
+  expect(selection.preservedEntries).toEqual(entries.slice(-1));
+  expect(selection.entriesForSummary).toEqual(entries.slice(0, -1));
+  const store = createRecordingMessageStore();
+  const sessionId = createSessionId("budgeted-tail");
+  await store.createSession({ id: sessionId });
+  for (const [id, role] of [
+    ["old", "assistant"],
+    ["large", "assistant"],
+    ["pending", "user"],
+  ] as const) {
+    await store.saveMessage({
+      id: createMessageId(id),
+      sessionID: sessionId,
+      role,
+      time: { created: 1 },
+    });
+  }
+  const tail = await selectPersistedCompactTail({
+    sessionStore: store as never,
+    sessionId,
+    summaryMessageId: createMessageId("summary"),
+    groupsPreserved: selection.groupsPreserved,
+    preserveTrailingUsers: selection.preserveTrailingUsers,
+  });
+  expect(tail.preservedSegment).toMatchObject({
+    headMessageId: createMessageId("pending"),
+    tailMessageId: createMessageId("pending"),
+  });
+  expect(tail.keptMessageCount).toBe(1);
+  const small = selectCompactEntries({
+    entries: entries.map((e) =>
+      e.message.role === "tool" ? { message: { ...e.message, content: "ok" } } : e,
+    ),
+    trigger: CompactTrigger.Auto,
+    maxPreservedTokens: 1000,
+  });
+  expect(small.groupsPreserved).toBe(1);
+});
+
+it("retains observed engine capacity between turns without leaking across model restores", async () => {
+  let modelId = "codex-one";
+  let calls = 0;
+  const runtime = createTestAgentRuntime(
+    createSessionId("engine-capacity"),
+    { systemPrompt: "synthetic" },
+    {
+      eventStore: createTestSessionEventStore(),
+      sessionStore: { sessionEntries: async () => [{ data: { kind: "codex", modelId } }] } as never,
+      executionEngineModelFactory: () => {
+        calls++;
+        return createTestRuntimeModel({ contextWindow: 128000 });
+      },
+    },
+  );
+  await runtime.restoreExecutionEngine();
+  const first = runtime.getExecutionEngineModel()!;
+  first.properties.contextWindow = 272000;
+  expect(runtime.getExecutionEngineModel()).toBe(first);
+  expect(runtime.getExecutionEngineModel()!.properties.contextWindow).toBe(272000);
+  expect(calls).toBe(1);
+  modelId = "codex-two";
+  await runtime.restoreExecutionEngine();
+  expect(runtime.getExecutionEngineModel()!.properties.contextWindow).toBe(128000);
+  expect(calls).toBe(2);
+});
+
+it("does not compact the same oversized tool round again after short questions and cold resume", async () => {
+  const sessionId = createSessionId("large-tool-continuation");
+  const store = createRecordingMessageStore();
+  const requests: ModelRequest[] = [];
+  const eventStore = createTestSessionEventStore();
+  const config = {
+    systemPrompt: "synthetic continuation",
+    modelStreaming: "off" as const,
+    titleGeneration: { enabled: false as const },
+  };
+  const modelFactory = createTestModelFactory({
+    properties: { contextWindow: 128000 },
+    generateText: async (request) => {
+      requests.push(request);
+      return stopResult(
+        requestText(request.messages).includes("create a detailed summary")
+          ? "<summary>The lint output was reviewed; no errors. Continue answering the pending question.</summary>"
+          : "answer",
+        10,
+      );
+    },
+  });
+  const createRuntime = () =>
+    createTestAgentRuntime(sessionId, config, {
+      sessionStore: store as never,
+      modelFactory,
+      eventStore,
+    });
+  const runtime = createRuntime();
+  await runtime.executeTurn("setup one");
+  await runtime.executeTurn("setup two");
+  const assistant = store.savedMessages.findLast((message) => message.role === "assistant")!;
+  const output = "large-lint-output ".repeat(100_000);
+  await store.savePart({
+    id: createPartId(),
+    messageID: assistant.id,
+    sessionID: sessionId,
+    type: "tool",
+    callID: "large-lint",
+    tool: "Bash",
+    state: {
+      status: "completed",
+      input: { command: "lint" },
+      output,
+      title: "lint",
+      metadata: {},
+      time: { start: 1, end: 2 },
+    },
+  });
+  await runtime.resumeFromStore();
+  await runtime.executeTurn("pending question must survive");
+  const afterCompact = requests.at(-1)!;
+  expect(requestText(afterCompact.messages)).toContain("pending question must survive");
+  expect(requestText(afterCompact.messages)).not.toContain(output);
+  await runtime.executeTurn("another short question");
+  const cold = createRuntime();
+  await cold.resumeFromStore();
+  await cold.executeTurn("short question after cold resume");
+  const summaries = requests.filter((request) =>
+    requestText(request.messages).includes("create a detailed summary"),
+  );
+  expect(summaries).toHaveLength(1);
+  expect(requestText(requests.at(-1)!.messages)).not.toContain(output);
+  expect(
+    store.savedParts.some(
+      (part) =>
+        part.type === "tool" && part.state.status === "completed" && part.state.output === output,
+    ),
+  ).toBe(true);
 });

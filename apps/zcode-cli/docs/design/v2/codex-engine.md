@@ -101,3 +101,16 @@ V4 Host 转发不得以全局原生 Provider readiness 代替会话执行引擎�
 定向验收：CX01 支持显式 `FENJUE_E2E_CODEX_MEDIA_ONLY=1`，保留原完整审批路径，单独回放「原生首条图片 → Codex → 删除原生 Provider → 全进程冷恢复 → 真实图片续聊」。该模式只减少无关上游请求，不改变产品重试或测试断言。
 
 Windows 原件探针仅可批准固定四份合成附件的 Get-FileHash 命令：命令字节、PowerShell argv、展示命令及 commandActions 必须一致；不接受额外参数、第二条命令、文件变更或持久化策略授权。该审批器仅属于独立验收脚本，产品仍走真实权限卡。
+
+## 上下文预算（2026-12-04）
+
+SessionStore 仍是历史事实源，Codex thread 是单轮执行副本。大工具文本超过 30,000 UTF-8 bytes 时，经已有 ToolArtifactStorePort 保存完整原文，模型只收到最多 2,000 字符的头尾预览和目标 Host 文件路径。历史工具输入同样受此预算约束；图片仍保留原角色，不转成 Base64 文本。原文落盘失败或没有可读取路径时保留全文，不能只截断而丢失原件。已有持久化历史不重写。新工具调用不再把 aggregatedOutput 重复放进 input，完整结果归 result/artifact 所有。
+
+Codex 的 thread/tokenUsage/updated.modelContextWindow 是当前执行模型容量的来源，仅接受正的安全整数；未收到有效容量前使用 128,000 tokens 的保守值。Runtime 在同一模型及 mode 内复用适配模型实例，使已观测容量参与下一轮 preflight；换模型、换 mode 或冷恢复重新观测，不能继承其它模型的容量。usage 的 last 与 total 不混用，也不以累计消耗推算窗口。
+
+```text
+Codex 工具完成 → adapter 保存完整 artifact → 有界结果事件 → 既有持久化/双端投影
+下一轮 → 同一 Runtime 模型容量 → preflight/压缩 → 有界历史副本 → 新 Codex thread
+```
+
+验收：超大 lint/Base64 文本的完整 artifact 可读取、预览有界、历史原文不变；重复问答保持调用/结果配对；未知/非法容量保守回退，合法容量在下一轮生效；取消和审批顺序沿用原合同。Desktop continuous 与手机 replayable 使用相同的既有事件和快照，不新增链路状态。

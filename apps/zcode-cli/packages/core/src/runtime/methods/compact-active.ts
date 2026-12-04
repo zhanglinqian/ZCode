@@ -218,7 +218,14 @@ async function compactActiveConversationImpl(
     ...(options.activeEntries ?? this.messageHistory.borrowReadOnlyRuntimeEntries()),
   ];
   const useMidConversationSystem = shouldUseMidConversationSystem(this.config, compactModel);
+  const maxPreservedTokens =
+    trigger === CompactTrigger.Auto &&
+    phase === CompactPhase.PreRequest &&
+    options.autoCompactThreshold !== undefined
+      ? Math.floor(options.autoCompactThreshold / 2)
+      : undefined;
   const initialSelection = selectInitialCompactEntriesForActiveConversation({
+    maxPreservedTokens,
     activeEntries,
     initialPromptTooLongCause: options.initialPromptTooLongCause,
     trigger,
@@ -305,6 +312,7 @@ async function compactActiveConversationImpl(
       const reselectEntriesAfterPromptTooLong = (cause: unknown): boolean => {
         const reselected = selectCompactEntriesAfterPromptTooLong({
           currentGroupsPreserved: currentSelection.groupsPreserved,
+          maxPreservedTokens,
           entries: activeEntries,
           promptTooLongCause: cause,
           trigger,
@@ -663,6 +671,7 @@ async function compactActiveConversationImpl(
             sessionStore: this.sessionStore,
             sessionId: this.sessionId,
             groupsPreserved: currentSelection.groupsPreserved,
+            preserveTrailingUsers: currentSelection.preserveTrailingUsers,
             summaryMessageId,
           })
         : { keptMessageCount: countCompactPreservedRuntimeMessages(preservedEntries) };
@@ -701,7 +710,7 @@ async function compactActiveConversationImpl(
         summaryMessageId,
         traceContext: turnTraceContext,
         trigger,
-        ...(currentSelection.groupsPreserved > 0
+        ...(preservedEntries.length > 0
           ? {
               keptMessageCount: preservation.keptMessageCount,
             }
@@ -860,12 +869,15 @@ function canUseCompactSummaryTruncationFallback(trigger: CompactTrigger): boolea
 function selectInitialCompactEntriesForActiveConversation(input: {
   activeEntries: readonly RuntimeMessageEntry[];
   initialPromptTooLongCause?: unknown;
+  maxPreservedTokens?: number;
   trigger: CompactTrigger;
   useMidConversationSystem?: boolean;
 }) {
   const baseSelection = selectCompactEntries({
     entries: input.activeEntries,
     trigger: input.trigger,
+    maxPreservedTokens: input.maxPreservedTokens,
+    useMidConversationSystem: input.useMidConversationSystem,
   });
   if (input.initialPromptTooLongCause === undefined) {
     return baseSelection;

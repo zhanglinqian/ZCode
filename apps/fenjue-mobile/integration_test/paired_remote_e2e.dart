@@ -55,7 +55,8 @@ void main() {
       }
     }
 
-    await waitFor(() => find.byType(TextField).evaluate().length == 3, 30);
+    await waitFor(() => find.byType(TextField).evaluate().length == 2, 30);
+    expect(find.text('中继地址'), findsNothing);
     await waitFor(
       () =>
           tester
@@ -64,14 +65,15 @@ void main() {
           null,
       30,
     );
-    await tester.enterText(find.byType(TextField).at(1), 'Android E2E');
+    await tester.enterText(find.byType(TextField).at(0), 'Android E2E');
     if (relayOnly || failoverOnly) {
-      await tester.enterText(
-        find.byType(TextField).at(0),
+      expect(
+        app.mobileRelayUrl,
         const String.fromEnvironment('FENJUE_E2E_RELAY_URL'),
+        reason: 'Isolated desktop must use the built-in mobile relay',
       );
     }
-    await tester.enterText(find.byType(TextField).at(2), code);
+    await tester.enterText(find.byType(TextField).at(1), code);
     await tester.ensureVisible(find.text('配对电脑'));
     await tester.tap(find.text('配对电脑'));
     await waitFor(() => find.text('配对已保存').evaluate().isNotEmpty, 80);

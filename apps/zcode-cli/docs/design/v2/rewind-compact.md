@@ -311,3 +311,11 @@ core 同步复用现有分支、稳定边界和身份改写，adapter 用批量 
 不在 JS 中构造完整正文 bundle，不引入共享历史、schema migration 或删除语义变化。
 来源选择和复制使用同一事务视图；回调禁止异步或外部 IO，命令事实和 child 一起提交。
 具体字段保留、兼容文字与验收边界见[辅助对话规格](../../../../../docs/ui/conversation-selection-side-chat.md#sqlite-批量创建)。
+
+## 自动压缩保留段预算（2026-12-04）
+
+问答开始前（pre_request）自动压缩保留的完整历史轮最多使用本次触发阈值的一半，另一半留给摘要、指令和当前输入；按 provider request 投影估算，不使用过期 usage。超预算的最近 assistant 轮整体进入摘要，不能拆开工具调用/结果。尚未回答的末尾 user/attachment 独立保留，即使当前输入本身超预算也不静默截断。同一问答中（mid_turn）仍需使用刚完成的工具结果，保留既有策略；手动及 reactive 压缩也保留既有策略。
+
+Runtime 与持久化均由同一次 selection 决定：保留完整轮时沿用 groupsPreserved；仅保留当前输入时，用 active branch 最后一个 assistant 之后的 user 后缀建立 preservedSegment。冷恢复必须与 live 结果一致，不带回已摘要的大工具轮。原始消息、日志和 artifact 不删除。
+
+验收：大工具轮使自动压缩触发后，完成上下文低于阈值，连续短问答不因同一保留轮重复压缩；当前输入原文/附件保留；冷恢复不恢复该大轮；普通小轮、手动压缩及 reactive retry 的原行为通过回归。输入/前缀自身过大时仍如实显示超预算，不关闭校验。

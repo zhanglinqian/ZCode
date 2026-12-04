@@ -1,8 +1,14 @@
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { ModelInputMessage, ModelMessageContentBlock } from "@zcode/contracts";
+import {
+  createSessionId,
+  type ModelInputMessage,
+  type ModelMessageContentBlock,
+} from "@zcode/contracts";
+import { createNodeToolArtifactStore } from "@zcode/adapters";
+import { projectCodexToolOutput } from "../src/codex-engine/output.js";
 import { createCodexHistory } from "../src/codex-engine/content.js";
 
 const image = {
@@ -126,4 +132,85 @@ describe("Codex multimodal history projection", () => {
     expect(result.input).toHaveLength(2);
     expect(result.items).toEqual([]);
   });
+});
+
+describe("Codex large tool history", () => {
+  it("keeps full originals readable while bounding tool output and historical arguments", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "codex-large-history-"));
+    try {
+      const output = "HEAD\n" + "日志😀".repeat(100_000) + "\nTAIL";
+      const messages: ModelInputMessage[] = [
+        { role: "user", content: "read old log" },
+        {
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            {
+              id: "large",
+              name: "CodexCommandExecution",
+              input: { command: "lint", aggregatedOutput: output },
+            },
+          ],
+        },
+        { role: "tool", toolCallId: "large", content: output },
+        { role: "user", content: "continue" },
+      ];
+      const original = structuredClone(messages);
+      const result = await createCodexHistory(
+        { messages },
+        {
+          sessionId: createSessionId("synthetic"),
+          artifactStore: createNodeToolArtifactStore({ rootDir: directory }),
+        },
+      );
+      expect(messages).toEqual(original);
+      const projected = JSON.stringify(result);
+      expect(projected.length).toBeLessThan(6000);
+      expect(projected).toContain("HEAD");
+      expect(projected).toContain("TAIL");
+      const tool = result.items.find((item) => item.type === "function_call_output")!;
+      const text = (tool.output as { text: string }[])[0]!.text;
+      const path = text.match(/Full output saved to: (.+)/)![1]!;
+      expect(await readFile(path, "utf8")).toBe(output);
+      expect(
+        await createCodexHistory({ messages }, { sessionId: createSessionId("synthetic") }),
+      ).toEqual(await createCodexHistory({ messages }));
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+it("keeps full output when artifact persistence fails or returns no readable path", async () => {
+  const output = "原文".repeat(20000);
+  for (const writeToolResultArtifact of [
+    async () => {
+      throw new Error("disk unavailable");
+    },
+    async () => ({ uri: "zcode-artifact://unreadable" }),
+  ]) {
+    expect(
+      await projectCodexToolOutput(output, "CodexTool", {
+        sessionId: createSessionId("synthetic"),
+        artifactStore: { writeToolResultArtifact } as never,
+      }),
+    ).toBe(output);
+  }
+  const controller = new AbortController();
+  controller.abort();
+  await expect(
+    projectCodexToolOutput(
+      output,
+      "CodexTool",
+      {
+        sessionId: createSessionId("synthetic"),
+        artifactStore: {
+          writeToolResultArtifact: async () => {
+            throw new Error("must not write");
+          },
+        } as never,
+      },
+      controller.signal,
+    ),
+  ).rejects.toThrow();
 });

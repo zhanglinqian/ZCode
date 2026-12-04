@@ -5,3 +5,5 @@ Public createCodexEngineModel maps a settled ModelRequest with native images and
 Permission requests require both lifecycle publishers. The broker is registered before publishing the durable request; the matching resolution uses the current model-invocation trace. Each approval has a fresh ID across threads and preserves the original tool ID. Missing publishers decline escalation. This avoids invisible approvals and cross-turn ID reuse.
 
 Desktop supplies ZCODE_CODEX_BUNDLE_ROOT for its pinned, licensed runtime. Missing or incompatible resources fail closed; PATH lookup is reserved for standalone CLI use. ZCODE_CODEX_BIN remains an explicit developer override. Only the Codex child receives its bundled helper directory on PATH. Source archive hashes are checked during staging and before packaging, not after platform signing modifies binaries.
+
+大工具结果/历史参数超过 30,000 bytes 时用已注入的 ToolArtifactStorePort 保存原件，发送 2,000 字符头尾预览及原件路径；没有路径或落盘失败保留全文。历史投影不改 canonical 数据；实时调用 input 不重复携带 aggregatedOutput。有效的 modelContextWindow 只更新该适配模型实例的容量，未知时保守使用 128,000；Runtime 按模型/mode 复用实例，冷恢复和切换清除观测值。

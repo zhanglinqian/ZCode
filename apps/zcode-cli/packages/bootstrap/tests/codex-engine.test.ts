@@ -1,8 +1,9 @@
-import { mkdtemp, writeFile, chmod, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, readFile, chmod, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createSessionId, createRootTraceContext, type ModelRequest } from "@zcode/contracts";
+import { createNodeToolArtifactStore } from "@zcode/adapters";
 import { createCodexEngineModel } from "../src/codex-engine/index.js";
 import type { CodexEngineOptions } from "../src/codex-engine/contract.js";
 
@@ -25,6 +26,8 @@ async function fixture(
   stall = false,
   needsApproval = false,
   overrides: Partial<CodexEngineOptions> = {},
+  contextWindow?: unknown,
+  commandOutput = "synthetic-output",
 ) {
   directory = await mkdtemp(join(tmpdir(), "fenjue-codex-test-"));
   const script = join(directory, "codex.cjs");
@@ -51,11 +54,11 @@ readline.createInterface({input:process.stdin}).on('line', line => {
  if(m.method==='turn/start') {
    send({id:m.id,result:{turn:{id:'turn'}}});
    const finish=()=>{
-   const item={id:'command-1',type:'commandExecution',command:'printf synthetic',status:'completed',aggregatedOutput:'synthetic-output'};
+   const item={id:'command-1',type:'commandExecution',command:'printf synthetic',status:'completed',aggregatedOutput:${JSON.stringify(commandOutput)}};
    send({method:'item/started',params:{item:{...item,status:'inProgress'}}});
    send({method:'item/completed',params:{item}});
    send({method:'item/agentMessage/delta',params:{delta:'synthetic-answer'}});
-   send({method:'thread/tokenUsage/updated',params:{tokenUsage:{last:{inputTokens:5,outputTokens:2,totalTokens:7}}}});
+   send({method:'thread/tokenUsage/updated',params:{tokenUsage:{modelContextWindow:${JSON.stringify(contextWindow) ?? "undefined"},last:{inputTokens:5,outputTokens:2,totalTokens:7}}}});
    send({method:'turn/completed',params:{turn:{status:'completed'}}});
    };
    if(${needsApproval}) {
@@ -188,4 +191,51 @@ describe("Codex execution protocol", () => {
     })();
     await expect(pending).rejects.toThrow("Unpaired tool history");
   });
+});
+
+it.each([
+  [272000, 272000],
+  [null, 128000],
+  [0, 128000],
+  [-1, 128000],
+  ["272000", 128000],
+  [1.5, 128000],
+])(
+  "uses reported Codex capacity %s, with conservative unknown fallback",
+  async (reported, expected) => {
+    const model = await fixture(false, false, {}, reported);
+    expect(model.properties.contextWindow).toBe(128000);
+    for await (const _event of model.streamText(request)) {
+      /* consume */
+    }
+    expect(model.properties.contextWindow).toBe(expected);
+  },
+);
+
+it("persists full live command output and sends a bounded result without duplicating it in input", async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), "codex-live-output-"));
+  try {
+    const output = "BEGIN\n" + "LINT_WARNING\n".repeat(50000) + "END";
+    const model = await fixture(
+      false,
+      false,
+      { artifactStore: createNodeToolArtifactStore({ rootDir }) },
+      272000,
+      output,
+    );
+    const events = [];
+    for await (const event of model.streamText(request)) events.push(event);
+    const call = events.find((event) => event.type === "tool_call")!;
+    expect(call.type === "tool_call" && call.toolCall.input).not.toHaveProperty("aggregatedOutput");
+    const result = events.find((event) => event.type === "provider_tool_result")!;
+    expect(result.type).toBe("provider_tool_result");
+    if (result.type !== "provider_tool_result") throw new Error("missing result");
+    const preview = String(result.output);
+    expect(preview.length).toBeLessThan(3000);
+    expect(preview).toContain("END");
+    const path = preview.match(/Full output saved to: (.+)/)![1]!;
+    expect(await readFile(path, "utf8")).toBe(output);
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
 });

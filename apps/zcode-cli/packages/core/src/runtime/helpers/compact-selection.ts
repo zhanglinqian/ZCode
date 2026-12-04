@@ -26,11 +26,14 @@ export interface CompactEntrySelection {
   groupsPreserved: number;
   preservedEntries: RuntimeMessageEntry[];
   totalGroups: number;
+  preserveTrailingUsers?: boolean;
 }
 
 export function selectCompactEntries(input: {
   entries: readonly RuntimeMessageEntry[];
   minimumGroupsToPreserve?: number;
+  maxPreservedTokens?: number;
+  useMidConversationSystem?: boolean;
   trigger: CompactTrigger;
 }): CompactEntrySelection {
   const split = splitRuntimeEntriesForCompactSelection(input.entries, input.trigger);
@@ -40,17 +43,40 @@ export function selectCompactEntries(input: {
     positiveInt(input.minimumGroupsToPreserve) ?? 0,
   );
   const maxGroupsToPreserve = Math.max(0, split.groups.length - 1);
-  const groupsToPreserve = split.shouldPreserveRecent
+  let groupsToPreserve = split.shouldPreserveRecent
     ? Math.min(requestedGroupsToPreserve, maxGroupsToPreserve)
     : 0;
+  // 最近一轮可能包含整份 lint/Base64 输出；按整轮预算缩小，不能拆散工具配对。
+  const budget = input.maxPreservedTokens;
+  let preserveTrailingUsers = false;
+  if (budget !== undefined && Number.isFinite(budget) && budget >= 0) {
+    while (
+      groupsToPreserve > 0 &&
+      estimateRuntimeEntryTokens(
+        withoutTrailingUsers(split.groups.slice(-groupsToPreserve).flat()),
+        input,
+      ) > budget
+    ) {
+      groupsToPreserve--;
+      preserveTrailingUsers = groupsToPreserve === 0;
+    }
+  }
   const summaryGroups =
     groupsToPreserve > 0
       ? split.groups.slice(0, split.groups.length - groupsToPreserve)
       : split.groups;
   const preservedGroups = groupsToPreserve > 0 ? split.groups.slice(-groupsToPreserve) : [];
 
+  // 当前尚未回答的 user/attachment 即使自身超预算也必须保留，持久化用同一后缀边界。
+  const summaryEntries = summaryGroups.flat();
+  if (preserveTrailingUsers) {
+    while (summaryEntries.length > 0 && runtimeEntryRole(summaryEntries.at(-1)!) === "user") {
+      preservedGroups.unshift([summaryEntries.pop()!]);
+    }
+  }
   return {
-    entriesForSummary: [...split.prefixEntries, ...summaryGroups.flat()].map(cloneRuntimeEntry),
+    ...(preserveTrailingUsers ? { preserveTrailingUsers: true } : {}),
+    entriesForSummary: [...split.prefixEntries, ...summaryEntries].map(cloneRuntimeEntry),
     groupsPreserved: groupsToPreserve,
     preservedEntries: preservedGroups.flat().map(cloneRuntimeEntry),
     totalGroups: split.groups.length,
@@ -63,6 +89,7 @@ export function selectCompactEntriesAfterPromptTooLong(input: {
   trigger: CompactTrigger;
   useMidConversationSystem?: boolean;
   currentGroupsPreserved: number;
+  maxPreservedTokens?: number;
 }): CompactEntrySelection | null {
   const split = splitRuntimeEntriesForCompactSelection(input.entries, input.trigger);
   if (!split.shouldPreserveRecent || split.groups.length < 2) {
@@ -96,9 +123,14 @@ export function selectCompactEntriesAfterPromptTooLong(input: {
   const nextSelection = selectCompactEntries({
     entries: input.entries,
     minimumGroupsToPreserve: nextGroupsPreserved,
+    maxPreservedTokens: input.maxPreservedTokens,
+    useMidConversationSystem: input.useMidConversationSystem,
     trigger: input.trigger,
   });
-  return hasEnoughRuntimeEntriesToCompact(nextSelection.entriesForSummary) ? nextSelection : null;
+  return nextSelection.groupsPreserved > input.currentGroupsPreserved &&
+    hasEnoughRuntimeEntriesToCompact(nextSelection.entriesForSummary)
+    ? nextSelection
+    : null;
 }
 
 export function selectCompactEntriesForInitialPromptTooLong(input: {
@@ -410,4 +442,13 @@ function cloneRuntimeEntry(entry: RuntimeMessageEntry): RuntimeMessageEntry {
 function runtimeEntryRole(entry: RuntimeMessageEntry): "system" | "user" | "assistant" | "tool" {
   if (isRuntimeAttachmentEntry(entry)) return "user";
   return entry.message.role;
+}
+
+/** 未回答的当前输入不属于可腾挪的历史预算。 */
+function withoutTrailingUsers(
+  entries: readonly RuntimeMessageEntry[],
+): readonly RuntimeMessageEntry[] {
+  let end = entries.length;
+  while (end > 0 && runtimeEntryRole(entries[end - 1]!) === "user") end--;
+  return entries.slice(0, end);
 }
