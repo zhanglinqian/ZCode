@@ -11,3 +11,5 @@ Desktop supplies ZCODE_CODEX_BUNDLE_ROOT for its pinned, licensed runtime. Missi
 显式 reasoningEffort 由调用方 executionEngine 选择提供，适配器传入 turn/start.effort；缺省时省略参数，继承 Codex 默认配置。目录保留模型实际支持的档位和默认档位，不从模型名称推断。
 
 实时 model/list 按随包协议读取 data，并沿 nextCursor 取完所有页；重复游标视为无效目录。
+
+实时目录沿用正常 TTL，本地兜底最多缓存 30 秒，两路失败后退避 5 秒。期限自本轮查询完成起算，到期后由下一次 get 触发刷新。

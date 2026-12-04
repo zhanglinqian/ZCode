@@ -101,6 +101,8 @@ describe("Codex model catalog", () => {
         models: [{ id: "local-visible", displayName: "Local Visible", reasoningEfforts: ["low", "high", "max", "ultra"], defaultReasoningEffort: "high" }],
       });
       expect(f.spawnLog()).toEqual(["app-server", "debug"]);
+      f.advance(30_000);
+      expect(f.catalog.peek()).toBeNull();
     }
   });
 
@@ -117,6 +119,12 @@ describe("Codex model catalog", () => {
     ] as const) {
       const f = await fixture(live, local);
       expect(await f.catalog.get()).toBeNull();
+      const first = f.spawnLog();
+      await f.catalog.get();
+      expect(f.spawnLog()).toEqual(first);
+      f.advance(5_000);
+      await f.catalog.get();
+      expect(f.spawnLog()).toEqual([...first, ...first]);
     }
   });
 

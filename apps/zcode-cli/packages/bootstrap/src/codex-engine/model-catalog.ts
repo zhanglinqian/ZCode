@@ -134,6 +134,7 @@ export function createCodexModelCatalog(options: CodexModelCatalogOptions = {}):
   const now = options.now ?? Date.now;
   const resolveRuntime = options.runtime ?? (() => resolveCodexRuntime());
   let cached: CodexModelCatalog | null = null;
+  let refreshAfter = -Infinity;
   let inFlight: Promise<CodexModelCatalog | null> | null = null;
 
   const refresh = async (): Promise<CodexModelCatalog | null> => {
@@ -151,16 +152,18 @@ export function createCodexModelCatalog(options: CodexModelCatalogOptions = {}):
       // 运行时不可解析或不可执行：目录未知，不自动安装也不切回别的引擎。
       cached = null;
     }
+    // 兜底后尽早复查在线目录，两路失败时避免连续拉起子进程。
+    const retryMs = cached ? 30_000 : 5_000;
+    refreshAfter = now() + (cached?.source === "live" ? ttlMs : Math.min(ttlMs, retryMs));
     return cached;
   };
 
   return {
     peek() {
-      return cached && now() - cached.fetchedAt < ttlMs ? cached : null;
+      return now() < refreshAfter ? cached : null;
     },
     get() {
-      const ready = this.peek();
-      if (ready) return Promise.resolve(ready);
+      if (now() < refreshAfter) return Promise.resolve(cached);
       inFlight ??= refresh().finally(() => {
         inFlight = null;
       });
