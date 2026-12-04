@@ -6584,8 +6584,8 @@ ACT11：真实 Subagent 完成后发送新轮次，全进程重启后编辑最�
 
 ACT11 完成屏障补强：编辑请求使用独立 marker 与受控流，先证明旧响应已存在但新响应未结算，再放行并等待本轮独立响应和非 streaming 状态，之后核对在线／重启计数。补强已通过独立夹具回放 `desktop-e2e-20261118-161830-867` 与默认回放 `desktop-e2e-20261118-162043-380`（均 1/1）；上轮普通完成等待不能证明此屏障。
 
-## Codex 会话内切换（CX，2026-12-03 accepted）
+## Codex 会话内切换（CX，2026-12-03 accepted；2026-12-04 更新 CX01 交互契约）
 
-CX01：持久化会话空闲时焚诀→Codex→焚诀，原 session 与历史不变；权威投影更新选择，renderer 重开恢复选择。运行中/离线控件禁用。真实模型和工具往返由 scripts/codex-context/verify-roundtrip.py 独立验证。
+CX01：持久化会话空闲时焚诀→Codex→焚诀，原 session 与历史不变；权威投影更新选择，renderer 重开恢复选择。引擎选择器位于 Composer 底栏模型选择器左侧；右侧模型控件按权威引擎在焚诀原生模型选择与 Codex CLI 模型下拉框之间切换。断言模型值/候选来自当前引擎配置，失败不显示未提交目标状态；运行中/离线控件禁用。桌面布局与联动 E2E 仍是 pending 候选，需运行并人工 review；真实模型和工具往返由 scripts/codex-context/verify-roundtrip.py 独立验证。
 
 CX02：真实 Codex 审批卡片批准/拒绝；批准前不写入，批准后仅一次隔离写入，拒绝无副作用。CX03：手机真机断线/恢复同一 Codex 会话，已接纳输入不重发，历史与引擎恢复。CX04：Windows 实际 Codex CLI 续聊、取消、进程恢复。上述均 accepted；结果须引用本轮运行证据。

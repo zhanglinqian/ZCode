@@ -5029,12 +5029,9 @@ export function SessionPane({
   );
   const engineFlightsRef = useRef(new Set<string>());
   const [, refreshEngineFlights] = useState(0);
-  const [codexModelId, setCodexModelId] = useState("gpt-6.1-sol");
   const currentEngine = snapshot?.config.executionEngine;
-  const currentCodexModel = currentEngine?.kind === "codex" ? currentEngine.modelId : "gpt-6.1-sol";
-  useEffect(() => {
-    setCodexModelId(currentCodexModel);
-  }, [sessionId, currentCodexModel]);
+  // 展示只读权威投影，避免切换失败时短暂显示未生效的模型。
+  const codexModelId = currentEngine?.kind === "codex" ? currentEngine.modelId : "gpt-6.1-sol";
   const codexModelCatalog = useWorkspaceCodexModels(workspacePath, workspaceIdentity);
   const codexModelOptions = useMemo(() => {
     // 目录只是候选；会话当前在用的 ID 必须始终可选，老会话不因换控件丢配置。
@@ -6444,6 +6441,56 @@ export function SessionPane({
       key="conversation-composer"
       // Snapshot 仍服务用量、路由与运行态；工具栏的 mode/model 只读下方 Composer Draft。
       snapshot={snapshot}
+      executionEngineControl={
+        sessionId && !selectionSideChat ? (
+          <select
+            id={`execution-engine-${paneId}`}
+            data-testid="execution-engine-select"
+            aria-label={intl.formatMessage({ id: "chat.engine.label" })}
+            className="h-7 min-w-0 max-w-28 rounded-md bg-transparent px-1 text-ui-sm text-foreground-subtle hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+            value={currentEngine?.kind ?? "zcode"}
+            disabled={
+              !runtimeReady ||
+              !remoteAvailable ||
+              isRunning ||
+              engineFlightsRef.current.has(sessionId)
+            }
+            onChange={(event) =>
+              void switchExecutionEngine(event.target.value as "zcode" | "codex")
+            }
+          >
+            <option value="zcode">{intl.formatMessage({ id: "chat.engine.native" })}</option>
+            <option value="codex">Codex CLI</option>
+          </select>
+        ) : null
+      }
+      executionEngineModelControl={
+        sessionId && !selectionSideChat && currentEngine?.kind === "codex" ? (
+          <select
+            data-testid="execution-engine-model"
+            data-model-ids={codexModelOptions.map(([id]) => id).join(",")}
+            data-authoritative-model={currentEngine?.kind === "codex" ? currentEngine.modelId : ""}
+            aria-label={intl.formatMessage({ id: "chat.engine.codexModel" })}
+            className="h-7 min-w-0 max-w-48 rounded-md bg-transparent px-1 text-ui-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+            value={codexModelId}
+            disabled={
+              !runtimeReady ||
+              !remoteAvailable ||
+              isRunning ||
+              // 目录到达前只有当前值一个选项，没有可切换的内容。
+              codexModelOptions.length <= 1 ||
+              engineFlightsRef.current.has(sessionId)
+            }
+            onChange={(event) => void switchExecutionEngine("codex", event.target.value)}
+          >
+            {codexModelOptions.map(([id, label]) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+          </select>
+        ) : null
+      }
       inputPending={state.optimisticCommands.some((command) =>
         requiresAcceptedInputProjection(command.type),
       )}
@@ -6795,64 +6842,6 @@ export function SessionPane({
           compactForRemoteControl && "min-w-0",
         )}
       >
-        {sessionId && !readOnly && !selectionSideChat ? (
-          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-1.5 text-ui-sm">
-            <label htmlFor={`execution-engine-${paneId}`} className="text-foreground-subtle">
-              {intl.formatMessage({ id: "chat.engine.label" })}
-            </label>
-            <select
-              id={`execution-engine-${paneId}`}
-              data-testid="execution-engine-select"
-              className="rounded-md border border-input-border bg-input px-2 py-1 text-ui-sm"
-              value={currentEngine?.kind ?? "zcode"}
-              disabled={
-                !runtimeReady ||
-                !remoteAvailable ||
-                isRunning ||
-                engineFlightsRef.current.has(sessionId)
-              }
-              onChange={(event) =>
-                void switchExecutionEngine(event.target.value as "zcode" | "codex")
-              }
-            >
-              <option value="zcode">{intl.formatMessage({ id: "chat.engine.native" })}</option>
-              <option value="codex">Codex CLI</option>
-            </select>
-            <select
-              data-testid="execution-engine-model"
-              data-model-ids={codexModelOptions.map(([id]) => id).join(",")}
-              data-authoritative-model={
-                currentEngine?.kind === "codex" ? currentEngine.modelId : ""
-              }
-              aria-label={intl.formatMessage({ id: "chat.engine.codexModel" })}
-              className="min-w-0 max-w-48 rounded-md border border-input-border bg-input px-2 py-1 text-ui-sm"
-              value={codexModelId}
-              disabled={
-                !runtimeReady ||
-                !remoteAvailable ||
-                isRunning ||
-                // 目录到达前只有当前值一个选项，没有可切换的内容。
-                codexModelOptions.length <= 1 ||
-                engineFlightsRef.current.has(sessionId)
-              }
-              onChange={(event) => {
-                const next = event.target.value;
-                setCodexModelId(next);
-                if (currentEngine?.kind !== "codex") return;
-                // 下拉框已先显示新值；切换未被接受时还原为权威值，界面不能停在未生效的选择上。
-                void switchExecutionEngine("codex", next).then((applied) => {
-                  if (!applied) setCodexModelId(currentEngine.modelId);
-                });
-              }}
-            >
-              {codexModelOptions.map(([id, label]) => (
-                <option key={id} value={id}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </div>
-        ) : null}
         {effectiveDropTargetController?.active ? (
           <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-accent/55 backdrop-blur-sm">
             <div className="flex items-center gap-2 rounded-full border border-border bg-accent px-4 py-2 text-ui-base text-foreground shadow-sm">

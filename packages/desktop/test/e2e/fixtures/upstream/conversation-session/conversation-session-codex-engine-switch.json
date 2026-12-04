@@ -1,7 +1,7 @@
 {
   "version": 1,
   "caseName": "conversation-session-codex-engine-switch",
-  "spec": "./test/e2e/conversation-session/models/manual-review/pending/conversation-session-codex-engine-switch.test.ts",
+  "spec": "./test/e2e/conversation-session/models/conversation-session-codex-engine-switch.test.ts",
   "fixtures": [
     {
       "id": "codex-engine-switch-title",

@@ -53,7 +53,24 @@ describe("CX01 Codex engine switch projection and recovery", () => {
     if (!sessionId) throw new Error("CX01 missing persisted session");
     const before = await getV4Messages();
     const picker = () => $('[data-testid="execution-engine-select"]');
+    const nativePicker = () => $('[data-testid="chat-model-select-trigger"]');
     await picker().waitForEnabled();
+    expect(await nativePicker().isDisplayed()).toBe(true);
+    const assertToolbarOrder = async (modelTestId: string) => {
+      expect(
+        await browser.execute((testId) => {
+          const toolbar = document.querySelector('[data-testid="execution-engine-toolbar"]');
+          const engine = toolbar?.querySelector('[data-testid="execution-engine-select"]');
+          const model = toolbar?.querySelector(`[data-testid="${testId}"]`);
+          return Boolean(
+            engine &&
+            model &&
+            engine.compareDocumentPosition(model) & Node.DOCUMENT_POSITION_FOLLOWING,
+          );
+        }, modelTestId),
+      ).toBe(true);
+    };
+    await assertToolbarOrder("chat-model-select-trigger");
     await picker().selectByAttribute("value", "codex");
     await browser.waitUntil(
       async () => (await picker().getValue()) === "codex" && (await picker().isEnabled()),
@@ -67,6 +84,8 @@ describe("CX01 Codex engine switch projection and recovery", () => {
       timeout: 20000,
       timeoutMsg: "CX01 Codex engine config missing",
     });
+    await assertToolbarOrder("execution-engine-model");
+    expect(await nativePicker().isExisting()).toBe(false);
     const currentCodexModel = await authoritativeModel();
     expect(await modelPicker().getTagName()).toBe("select");
     expect(String(await modelPicker().getValue())).toBe(currentCodexModel);
@@ -115,6 +134,9 @@ describe("CX01 Codex engine switch projection and recovery", () => {
       async () => (await picker().getValue()) === "zcode" && (await picker().isEnabled()),
       { timeout: 20000, timeoutMsg: "CX01 native projection missing" },
     );
+    expect(await modelPicker().isExisting()).toBe(false);
+    expect(await nativePicker().isDisplayed()).toBe(true);
+    await assertToolbarOrder("chat-model-select-trigger");
     const restored = await waitForV4ConversationState(
       (s) => s.sessionId === sessionId,
       "CX01 session identity changed",

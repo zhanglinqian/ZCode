@@ -7979,9 +7979,9 @@ ACT11：真实 Subagent 完成后发送新轮次，全进程重启后编辑最�
 
 ACT11 完成屏障补强：编辑请求使用独立 marker 与受控流，先证明旧响应已存在但新响应未结算，再放行并等待本轮独立响应和非 streaming 状态，之后核对在线／重启计数。补强已通过独立夹具回放 `desktop-e2e-20261118-161830-867` 与默认回放 `desktop-e2e-20261118-162043-380`（均 1/1）；上轮普通完成等待不能证明此屏障。
 
-## Codex 会话内切换 CX（2026-12-03）
+## Codex 会话内切换 CX（2026-12-03；2026-12-04 更新 CX01 交互验收）
 
-CX01：桌面候选 models/manual-review/pending/conversation-session-codex-engine-switch.test.ts，macOS 候选回放通过（尚未人工转正）。证据：packages/desktop/.e2e-artifacts/desktop-e2e-20261202174701491-p63442-ddb3d79b476df375，1 passing。覆盖同会话切换、renderer 重开与历史保持；运行中/离线控件和真实审批未覆盖。真实 CLI 模型四段往返及工具结果、进程恢复已通过；不能替代桌面、Windows 或 replayable 验收。
+CX01：桌面候选 `models/manual-review/pending/conversation-session-codex-engine-switch.test.ts`，保留 manual-review/pending，尚未人工转正。2026-12-04 Windows fixture 回放通过，1 passing：`packages/desktop/.e2e-artifacts/desktop-e2e-20261204055638911-p51832-b2116b6b91c77823`。本次实际断言 Composer 底栏引擎在模型左侧、原生模型入口与 Codex CLI 下拉框互斥、Codex 当前值等于权威投影、renderer 刷新恢复 Codex 引擎、切回原生控件、会话 ID 与历史不变。真实模型目录改选、切换失败、运行中/离线门禁、手机窄屏视觉及 replayable 未由本次回放覆盖。既有 macOS 回放证据：`packages/desktop/.e2e-artifacts/desktop-e2e-20261202174701491-p63442-ddb3d79b476df375`，1 passing；真实 CLI 模型四段往返及工具结果、进程恢复证据不外推为本次桌面或手机验收。
 
 CX02：macOS 真 Codex 批准/拒绝通过，artifact desktop-e2e-20261203013545217-p18977-0b9e940315c13994；Windows 同一候选真实审批通过，artifact E:/fenjue-codex-validation/source/packages/desktop/.e2e-artifacts/desktop-e2e-20261203014417519-p133724-45e10d528f1e0b59。均保留 manual-review/pending，不自动转正。
 CX03：OnePlus 真机物理 Wi-Fi 断开/恢复、同 session/Codex 选择、输入不重复、真实续聊读取工具结果通过；证据 /tmp/fenjue-codex-research/phone-recovery.log 与 phone-recovery-result.json。实际运行从前台且无弹窗开始，后台输入尝试不计为已接纳。

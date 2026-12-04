@@ -15,7 +15,7 @@
  * 提交时由宿主（SessionPane）把冻结选择随 Submission 一起发送。
  * 三件套不能全部门控在 config!==null 上——草稿态会整体不渲染。
  */
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlarmClockIcon } from "lucide-react";
 import { cn } from "@/components/lib/utils.js";
 import {
@@ -395,6 +395,8 @@ function resolveContextCodingPlanUsageSource(params: {
 }
 
 export interface V4ComposerToolbarProps {
+  executionEngineControl?: ReactNode;
+  executionEngineModelControl?: ReactNode;
   workspacePath: string;
   workspaceIdentity?: string;
   modelSelectionView?: ModelSelectionView | null;
@@ -457,6 +459,8 @@ export interface V4ComposerToolbarProps {
 
 /** 模型 / 思考深度 / context usage 簇（渲染在发送键左侧，与旧 UI 同位）。 */
 function V4ComposerModelControlsImpl({
+  executionEngineControl,
+  executionEngineModelControl,
   workspacePath,
   workspaceIdentity,
   modelSelectionView = null,
@@ -676,9 +680,7 @@ function V4ComposerModelControlsImpl({
       return undefined;
     }
     const baseUrl = provider.effectiveConfig.api?.baseUrl ?? null;
-    const kind: ChatProviderSelfUsageConfig["kind"] | null = isProviderSelfBalanceBaseUrl(
-      baseUrl,
-    )
+    const kind: ChatProviderSelfUsageConfig["kind"] | null = isProviderSelfBalanceBaseUrl(baseUrl)
       ? "balance"
       : isProviderSelfQuotaBaseUrl(baseUrl)
         ? "quota"
@@ -1317,7 +1319,11 @@ function V4ComposerModelControlsImpl({
   useToolbarShortcutBindings({
     hasAnyOption: Boolean(modelOption) || Boolean(thoughtOption),
     toolbarDisabled:
-      disabled || recoveryPending || connectionSwitch.pending || modelSelectionPending,
+      Boolean(executionEngineModelControl) ||
+      disabled ||
+      recoveryPending ||
+      connectionSwitch.pending ||
+      modelSelectionPending,
     modelMenuDisabled:
       disabled ||
       recoveryPending ||
@@ -1379,8 +1385,11 @@ function V4ComposerModelControlsImpl({
           compressionDisabled={disabled || recoveryPending}
         />
       ) : null}
+      {executionEngineControl}
       {/* 加速轮的模型由本次卡决定，选型菜单此时不可用，所以指示器优先于选型加载态。 */}
-      {highspeedPresented && highspeedModel ? (
+      {executionEngineModelControl ? (
+        executionEngineModelControl
+      ) : highspeedPresented && highspeedModel ? (
         <HighspeedModelIndicator
           model={highspeedModel}
           originalModel={modelTriggerDisplay.fullLabel}
@@ -1476,7 +1485,7 @@ function V4ComposerModelControlsImpl({
       {highspeedPresented && highspeedExpiresAt !== undefined ? (
         <HighspeedCountdown expiresAt={highspeedExpiresAt} />
       ) : null}
-      {thoughtOption && (modelLocked || highspeedPresented) ? (
+      {!executionEngineModelControl && thoughtOption && (modelLocked || highspeedPresented) ? (
         <ThoughtLevelCycleControl
           composerCollapsePriority={3}
           labelVisibilityClassName="inline-flex"

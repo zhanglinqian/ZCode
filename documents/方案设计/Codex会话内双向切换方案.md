@@ -56,7 +56,16 @@ Codex 自行执行工具，结果标记 providerExecuted，焚诀不能二次执
 
 ## 桌面交互
 
-会话顶部提供执行引擎选择和 Codex 模型下拉框；仅已建立的可写会话展示。使用 V4 switchExecutionEngine CAS 命令及既有 config barrier，配置以权威投影为准；失败显示提示，不乐观切换。data-testid：execution-engine-select、execution-engine-model。
+Composer 底栏提供执行引擎选择器，位置紧邻模型选择器左侧（见用户标注的底栏位置）；仅已建立的可写会话展示。右侧模型控件随执行引擎切换：焚诀引擎显示现有 provider/API 模型选择器，Codex 引擎显示 Codex CLI 模型下拉框。使用 V4 `switchExecutionEngine` CAS 命令及既有 config barrier，配置以权威投影为准；失败显示提示，不乐观切换。`data-testid`：`execution-engine-select`、`execution-engine-model`。会话顶部不再另放引擎与 Codex 模型选择器。
+
+### Composer 底栏引擎与模型选择器联动（2026-12-04）
+
+- **位置**：引擎选择器放在 Composer 底栏红框位置，模型选择器紧随其右；采用现有 toolbar 的紧凑控件与间距，不另造视觉体系。会话顶部不再重复显示这两个选择控件。
+- **联动**：引擎为 `zcode` 时，右侧呈现焚诀原生 provider/model 控件；引擎为 `codex` 时，右侧呈现 Codex CLI 原生 `<select>`。切换引擎后立刻以对应引擎的权威配置投影模型值，不能短暂显示旧引擎模型或把一方的 modelId 写进另一方配置。
+- **唯一所有者**：引擎种类与 Codex `modelId` 仍由会话配置 `config.executionEngine` 所有；焚诀 provider/model 仍由现有 Composer model config 所有。UI 只读投影并发命令，不新建合并模型状态、不在 UI 缓存第二份目录。
+- **事件顺序**：用户选引擎 → `switchExecutionEngine` 发 CAS 命令 → Host 回写权威会话配置 → Composer 按权威引擎切换右侧模型控件；Codex 模型目录沿现有 `workspace-config.codexModels` 下发，选模型继续由现有 `switchExecutionEngine("codex", modelId)` 提交。失败时保留原权威投影，不乐观更新。
+- **运行/权限边界**：沿用当前会话可写、idle 等既有禁用条件；运行中或只读会话不开放切换，不改变 desktop-continuous / mobile web-remote-replayable 投递语义。
+- **验收**：CX01 断言引擎选择器位于底栏并在模型选择器左侧；`zcode` 时显示原生模型控件及原生选中值，切到 `codex` 后显示 Codex 下拉框、选中值等于会话权威 `modelId`，目录到达后可选模型且权威值更新；切回 `zcode` 恢复原生模型选择；renderer 重开恢复权威引擎与相应模型显示，历史不变。失败切换不得让 UI 停留在目标引擎。
 
 ### Codex 模型下拉框（2026-12-03）
 

@@ -384,6 +384,8 @@ function arePromptHistoryEntriesEqual(left: readonly string[], right: readonly s
 }
 
 export interface ConversationComposerProps {
+  executionEngineControl?: ReactNode;
+  executionEngineModelControl?: ReactNode;
   statusContent?: ReactNode;
   queueContent?: ReactNode;
 
@@ -567,6 +569,8 @@ const WEB_ELEMENT_CONTEXT_IMAGE_OPTIONS: ContextImageAttachmentsOptions<WebEleme
   { toFiles: webElementScreenshotFiles, removeStrategy: "attached" };
 
 function ConversationComposerImpl({
+  executionEngineControl,
+  executionEngineModelControl,
   statusContent,
   queueContent,
 
@@ -2690,7 +2694,10 @@ function ConversationComposerImpl({
           </span>
         ) : null}
         {remoteAvailable ? (
-          <span className="flex min-w-0 shrink items-center gap-1 overflow-hidden empty:hidden">
+          <span
+            data-testid="execution-engine-toolbar"
+            className="flex min-w-0 shrink items-center gap-1 overflow-hidden empty:hidden"
+          >
             {/* 扩展插槽 composer.status：紧挨用量圆环左边（docs/plugins/extension-host.md §6）。
                 作用域用有效会话：草稿取预热会话，与插件 UI 同一来源。 */}
             <ComposerStatusSlot
@@ -2716,6 +2723,8 @@ function ConversationComposerImpl({
               disabled={disabled || runtimeBlocked}
               modelSelectionPending={modelSelectionPending}
               onConnectionPendingChange={handleConnectionPendingChange}
+              executionEngineControl={executionEngineControl}
+              executionEngineModelControl={executionEngineModelControl}
               modelLocked={highspeedCard !== null || codexEngineActive}
               modelLockReason={
                 codexEngineActive
@@ -2789,6 +2798,8 @@ function ConversationComposerImpl({
     [
       canSend,
       codexEngineActive,
+      executionEngineControl,
+      executionEngineModelControl,
       intl,
       isMobileTextInputViewport,
       activeConfigPicker,
