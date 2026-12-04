@@ -455,14 +455,16 @@ it("summarizes an oversized latest round but keeps pending inputs in live and re
 
 it("retains observed engine capacity between turns without leaking across model restores", async () => {
   let modelId = "codex-one";
+  const reasoningEffort = "high" as const;
   let calls = 0;
   const runtime = createTestAgentRuntime(
     createSessionId("engine-capacity"),
     { systemPrompt: "synthetic" },
     {
       eventStore: createTestSessionEventStore(),
-      sessionStore: { sessionEntries: async () => [{ data: { kind: "codex", modelId } }] } as never,
-      executionEngineModelFactory: () => {
+      sessionStore: { sessionEntries: async () => [{ data: { kind: "codex", modelId, reasoningEffort } }] } as never,
+      executionEngineModelFactory: (selection) => {
+        expect(selection.reasoningEffort).toBe("high");
         calls++;
         return createTestRuntimeModel({ contextWindow: 128000 });
       },

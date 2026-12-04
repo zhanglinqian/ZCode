@@ -1,3 +1,6 @@
+import { ModelConfigSelect } from "@/ModelConfigSelect.js";
+import { Button } from "@/components/ui/button.js";
+import { thoughtLevelLabelId } from "@/chat-input-toolbar/thoughtLevelLabels.js";
 import { GitBranchActionsHost } from "@/GitBranchSwitcher.js";
 import { completeNewModelSelection } from "@zcode/provider";
 import { useSubagents } from "@/hooks/useSubagents.js";
@@ -34,7 +37,14 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { Hand } from "lucide-react";
+import { ChevronDownIcon, Hand } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu.js";
 import {
   BUILTIN_MODEL_PROVIDER_IDS,
   buildCustomSupplierKey,
@@ -49,6 +59,7 @@ import type {
   HighspeedCardSnapshot,
   HighspeedPrepareTurnResult,
   GitRepositorySummary,
+  ExecutionEngineSelection,
   ModelSelection,
   ZCodeProvider,
   ZCodeTaskChangeSummary,
@@ -480,6 +491,62 @@ export interface SessionPaneProps {
   onSearchResultHighlightDone?: (requestId: number) => void;
 }
 
+function ExecutionEngineSelect({
+  value,
+  disabled = false,
+  nativeLabel,
+  codexLabel,
+  onValueChange,
+}: {
+  value: "zcode" | "codex";
+  disabled?: boolean;
+  nativeLabel: string;
+  codexLabel: string;
+  onValueChange: (value: "zcode" | "codex") => void;
+}) {
+  const label = value === "codex" ? codexLabel : nativeLabel;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          type="button"
+          data-testid="execution-engine-select"
+          data-chat-toolbar-popover-trigger="true"
+          data-engine-kind={value}
+          aria-label={label}
+          disabled={disabled}
+          className="min-w-0 max-w-32 gap-1 rounded-lg px-2 text-ui-base"
+        >
+          <span className="truncate">{label}</span>
+          <ChevronDownIcon
+            className="size-3.5 shrink-0 text-foreground-subtle"
+            aria-hidden="true"
+          />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="min-w-36">
+        <DropdownMenuRadioGroup value={value}>
+          <DropdownMenuRadioItem
+            value="zcode"
+            data-testid="execution-engine-option-zcode"
+            onSelect={() => onValueChange("zcode")}
+          >
+            {nativeLabel}
+          </DropdownMenuRadioItem>
+          <DropdownMenuRadioItem
+            value="codex"
+            data-testid="execution-engine-option-codex"
+            onSelect={() => onValueChange("codex")}
+          >
+            {codexLabel}
+          </DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 const MOBILE_PLAN_INTERACTION_RECONCILE_DELAY_MS = 500;
 function createSessionErrorKey(
   sessionId: string | null | undefined,
@@ -611,12 +678,22 @@ function createSubmissionConfigReader(
   draftConfigRef: ReturnType<typeof useDraftConfigControl>["draftConfigRef"],
   modelSelectionView: Parameters<typeof createComposerSubmissionConfig>[1],
   snapshotRef: { current: ConversationSnapshot | null },
+  sessionIdRef: { current: string | null },
 ) {
-  return () =>
-    createComposerSubmissionConfig(draftConfigRef.current, modelSelectionView, {
-      kind: snapshotRef.current?.config.executionEngine?.kind,
-      nativeSelection: snapshotRef.current?.config.modelSelection,
+  return () => {
+    const draftConfig = draftConfigRef.current;
+    const snapshotConfig = snapshotRef.current?.config;
+    const engine = sessionIdRef.current
+      ? snapshotConfig?.executionEngine
+      : (draftConfig.executionEngine ?? snapshotConfig?.executionEngine);
+    return createComposerSubmissionConfig(draftConfig, modelSelectionView, {
+      selection: engine ?? { kind: "zcode" },
+      kind: engine?.kind,
+      nativeSelection: sessionIdRef.current
+        ? snapshotConfig?.modelSelection
+        : (draftConfig.modelSelection ?? snapshotConfig?.modelSelection),
     });
+  };
 }
 
 function createDraftConfigReader(
@@ -628,6 +705,7 @@ function createDraftConfigReader(
     return {
       ...(mode.success ? { mode: mode.data } : {}),
       planEnabled: config.planEnabled ?? false,
+      executionEngine: config.executionEngine ?? { kind: "zcode" as const },
       ...(config.modelSelection ? { modelSelection: config.modelSelection } : {}),
     };
   };
@@ -748,13 +826,20 @@ export function SessionPane({
     cwd: sessionCwd,
     worktreeRoot: sessionWorktreeRoot,
     worktreeAvailable,
-  } = useTaskWorktreePlacement({ workspacePath, workspaceIdentity, remoteSessionId, sessionId });
+  } = useTaskWorktreePlacement({
+    workspacePath,
+    workspaceIdentity,
+    remoteSessionId,
+    sessionId,
+  });
   const readOnly = workspaceReadOnly || !worktreeAvailable;
   const readOnlyReason =
     workspaceReadOnlyReason ??
     (worktreeAvailable
       ? undefined
-      : intl.formatMessage({ id: "workspaceSidebar.unavailableLocalDirectory" }));
+      : intl.formatMessage({
+          id: "workspaceSidebar.unavailableLocalDirectory",
+        }));
   const newTaskComposerScope = useMemo(
     () => resolveComposerScope(composerProjectId, workspaceIdentity, composerClientNamespace),
     [composerProjectId, workspaceIdentity, composerClientNamespace],
@@ -823,7 +908,10 @@ export function SessionPane({
         next.snapshot?.control.phase === "completedSuccess";
       previous = next;
       if (completed) {
-        logger.debug("[v4-pane] 整轮成功完成，刷新 Git", { sessionId, workspacePath });
+        logger.debug("[v4-pane] 整轮成功完成，刷新 Git", {
+          sessionId,
+          workspacePath,
+        });
         onRefreshGit();
       }
     });
@@ -1284,7 +1372,10 @@ export function SessionPane({
   // 稳定回调读取的最新值经 ref 透传，避免回调依赖高频变化的 snapshot/文本。
   const snapshotRef = useRef<ConversationSnapshot | null>(snapshot);
   const sessionIdRef = useRef(sessionId);
-  const [highspeedOwner, setHighspeedOwner] = useState<{ key: string | null; generation: number }>({
+  const [highspeedOwner, setHighspeedOwner] = useState<{
+    key: string | null;
+    generation: number;
+  }>({
     key: null,
     generation: 0,
   });
@@ -1672,7 +1763,10 @@ export function SessionPane({
       if (!claimHighspeedCardAutoShare(candidate.cardId, autoShareNow)) continue;
       // 分享卡片改为客户端生成，不再请求后端 share 接口；到期后直接把本地统计发布到左下角。
       browserGlobalNoticeStore?.publish(
-        buildHighspeedShareNotice({ cardId: candidate.cardId, metrics: candidate.metrics }),
+        buildHighspeedShareNotice({
+          cardId: candidate.cardId,
+          metrics: candidate.metrics,
+        }),
       );
       markHighspeedCardAutoShared(candidate.cardId);
     }
@@ -1820,7 +1914,11 @@ export function SessionPane({
       blockingInteractionId,
       ownerKey: floatingOwnerKey,
       latestTurn: hasFloatingLatestTurn
-        ? { turnKey: floatingTurnKey, running: floatingTurnRunning, answer: floatingTurnAnswer }
+        ? {
+            turnKey: floatingTurnKey,
+            running: floatingTurnRunning,
+            answer: floatingTurnAnswer,
+          }
         : null,
     });
   }, [
@@ -1891,6 +1989,7 @@ export function SessionPane({
     draftConfigRef,
     resolveInitialDraftConfig,
     handleDraftSelectModel,
+    handleDraftSelectExecutionEngine,
     handleDraftSelectThought,
     handleDraftSwitchMode,
     observeDraftPermissionGrant,
@@ -2054,15 +2153,21 @@ export function SessionPane({
   }, [draftConfigRef, modelSelectionView?.revision, sessionId, workspaceIdentity, workspacePath]);
   const recommendStartPlan = useStartPlanRecommendation(modelSelectionView);
   // Codex 的执行配置由 Host 拥有；闲置的原生模型目录不能阻塞当前引擎。
-  const executionEngineKind = snapshot?.config.executionEngine?.kind;
+  const executionEngineKind = sessionId
+    ? snapshot?.config.executionEngine?.kind
+    : (draftConfig.executionEngine?.kind ?? snapshot?.config.executionEngine?.kind);
   const inactiveNativeSelection = snapshot?.config.modelSelection;
   const createSubmissionFromComposer = useMemo(
-    () => createSubmissionConfigReader(draftConfigRef, modelSelectionView, snapshotRef),
+    () => createSubmissionConfigReader(draftConfigRef, modelSelectionView, snapshotRef, sessionIdRef),
     [draftConfigRef, modelSelectionView],
   );
   const composerSubmissionReady = useMemo(
     () =>
       createComposerSubmissionConfig(draftConfig, modelSelectionView, {
+        selection:
+          draftConfig.executionEngine ??
+          snapshot?.config.executionEngine ??
+          { kind: "zcode" },
         kind: executionEngineKind,
         nativeSelection: inactiveNativeSelection,
       }) !== null,
@@ -2172,7 +2277,9 @@ export function SessionPane({
                   logger.error("[task-groups] 新任务归属提交失败", cause);
                   toast(intl.formatMessage({ id: "taskGroup.failed" }), {
                     durationMs: 0,
-                    actionLabel: intl.formatMessage({ id: "taskGroup.retryPlacement" }),
+                    actionLabel: intl.formatMessage({
+                      id: "taskGroup.retryPlacement",
+                    }),
                     onAction: () => void attempt(),
                     dedupeKey: `task-group:${createdSessionId}`,
                   });
@@ -2360,7 +2467,10 @@ export function SessionPane({
             }
           : recentReceipt
             ? {
-                workspace: { workspacePath, ...(workspaceIdentity ? { workspaceIdentity } : {}) },
+                workspace: {
+                  workspacePath,
+                  ...(workspaceIdentity ? { workspaceIdentity } : {}),
+                },
                 ...(sessionId === null
                   ? {
                       projectId: recentScope.projectId,
@@ -3000,7 +3110,12 @@ export function SessionPane({
       const childSessionId = await createSelectionSideChat(pendingKey, async () => {
         const ack = await dispatchCommand(
           "createSelectionSideSession",
-          { firstInput: { text, ...(modelSelection ? { modelSelection } : {}) } },
+          {
+            firstInput: {
+              text,
+              ...(modelSelection ? { modelSelection } : {}),
+            },
+          },
           sessionId,
           undefined,
           undefined,
@@ -3092,7 +3207,9 @@ export function SessionPane({
           {
             value: "reload",
             recovery: true,
-            description: intl.formatMessage({ id: "chat.slash.app.reload.description" }),
+            description: intl.formatMessage({
+              id: "chat.slash.app.reload.description",
+            }),
             keywords: ["reload", "restart", "重启"],
             run: taskRestart.restart,
           },
@@ -3101,7 +3218,9 @@ export function SessionPane({
     const planAction: AppSlashCommand = {
       value: "plan",
       label: intl.formatMessage({ id: "chat.slash.app.plan.label" }),
-      description: intl.formatMessage({ id: "chat.slash.app.plan.description" }),
+      description: intl.formatMessage({
+        id: "chat.slash.app.plan.description",
+      }),
       keywords: ["plan", "计划", "计划模式"],
       run: () => handleDraftSwitchMode("plan"),
     };
@@ -3123,13 +3242,25 @@ export function SessionPane({
     // 关键词固定同时包含中英文别名，任一 locale 下输入 side / btw / 辅助 都能搜到。
     // `/btw` 是 `/side` 的等价别名，适配不同用户输入习惯，面板中各自独立展示。
     const sharedKeywords = ["side", "btw", "side chat", "auxiliary", "辅助对话", "辅助", "侧边"];
-    const description = intl.formatMessage({ id: "chat.slash.app.side.description" });
+    const description = intl.formatMessage({
+      id: "chat.slash.app.side.description",
+    });
     return [
       ...reloadActions,
       planAction,
       ...[
-        { value: "side", description, keywords: sharedKeywords, run: openNewSelectionSideChat },
-        { value: "btw", description, keywords: sharedKeywords, run: openNewSelectionSideChat },
+        {
+          value: "side",
+          description,
+          keywords: sharedKeywords,
+          run: openNewSelectionSideChat,
+        },
+        {
+          value: "btw",
+          description,
+          keywords: sharedKeywords,
+          run: openNewSelectionSideChat,
+        },
       ].filter((command) => !cliSlashCommandNames.has(command.value)),
     ];
   }, [
@@ -3180,13 +3311,23 @@ export function SessionPane({
   const pendingSubagentStopsRef = useRef(
     new Map<
       string,
-      { sessionId: string; childSessionId: string; executionId: string; revision: number }
+      {
+        sessionId: string;
+        childSessionId: string;
+        executionId: string;
+        revision: number;
+      }
     >(),
   );
   const [pendingSubagentStops, setPendingSubagentStops] = useState<
     ReadonlyMap<
       string,
-      { sessionId: string; childSessionId: string; executionId: string; revision: number }
+      {
+        sessionId: string;
+        childSessionId: string;
+        executionId: string;
+        revision: number;
+      }
     >
   >(pendingSubagentStopsRef.current);
   const handleStopSubagent = useCallback(
@@ -3222,7 +3363,11 @@ export function SessionPane({
           pendingSubagentStopsRef.current = next;
           setPendingSubagentStops(next);
         }
-        logger.warn("[v4-pane] stopSubagent 失败", { ...control, sessionId, reason });
+        logger.warn("[v4-pane] stopSubagent 失败", {
+          ...control,
+          sessionId,
+          reason,
+        });
         if (sessionIdRef.current === sessionId) {
           toast(intl.formatMessage({ id: "chat.summaryPanel.stopSubagentFailed" }));
         }
@@ -3454,9 +3599,9 @@ export function SessionPane({
     workspaceIdentity,
     workspacePath,
   });
-  const ensureDraftPrewarmConfigBeforeSendRef = useRef<(targetSessionId: string) => Promise<void>>(
-    async () => undefined,
-  );
+  const ensureDraftPrewarmConfigBeforeSendRef = useRef<
+    (targetSessionId: string, executionEngine?: ExecutionEngineSelection) => Promise<void>
+  >(async () => undefined);
   const effectiveSessionId = sessionId ?? recoveringDraft?.sessionId ?? prewarmSessionId;
   const pluginUiRuntimeReady = Boolean(
     effectiveSessionId &&
@@ -4102,7 +4247,11 @@ export function SessionPane({
           .getWorkspaceState(workspacePath, workspaceIdentity).draftProjectId;
         if (!service || !projectId) return "blocked" as const;
         if (slashCommand !== null) {
-          toast(intl.formatMessage({ id: "git.managedWorktree.error.slash-unsupported" }));
+          toast(
+            intl.formatMessage({
+              id: "git.managedWorktree.error.slash-unsupported",
+            }),
+          );
           return "blocked" as const;
         }
         const envelope = createCommandEnvelope({
@@ -4110,6 +4259,7 @@ export function SessionPane({
           sessionId: null,
           payload: {
             workspaceId: workspaceKey,
+            config: { executionEngine: submission.executionEngine },
             firstInput: {
               text,
               ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
@@ -4139,7 +4289,10 @@ export function SessionPane({
         // 屏障只保证已经入队的命令完成；若点击配置时预热 session/snapshot 尚未
         // 就绪，命令可能当时没有目标。首发绑定确定的预热 session 前再同步一次
         // 草稿权威配置，禁止 UI 新值与 runtime 旧值分叉。
-        await ensureDraftPrewarmConfigBeforeSendRef.current(prewarmTargetBeforeSend);
+        await ensureDraftPrewarmConfigBeforeSendRef.current(
+          prewarmTargetBeforeSend,
+          submission.executionEngine,
+        );
       }
       // slash 命令优先：已有 session 直接消费；draft 首发 /goal 先建空会话再发命令。
       // 携带附件或网页元素上下文时不消费为 v4 原生命令（compact/goal 等无附件语义），随 sendText 直发。
@@ -4185,7 +4338,10 @@ export function SessionPane({
       // 文本、附件/context 和 goal 都等待同一创建任务，创建失败或换代直接保留草稿。
       const draftBinding = sessionId === null ? await waitForDraftSession() : null;
       if (draftBinding) {
-        await ensureDraftPrewarmConfigBeforeSendRef.current(draftBinding.sessionId);
+        await ensureDraftPrewarmConfigBeforeSendRef.current(
+          draftBinding.sessionId,
+          submission.executionEngine,
+        );
         if (!draftBinding.beginPromotion()) throw new Error("草稿会话已切换，请重新发送");
       }
       const targetSessionId = sessionId ?? draftBinding!.sessionId;
@@ -4460,7 +4616,10 @@ export function SessionPane({
           }
         },
         (error: unknown) => {
-          logger.lifecycle.warn("[v4-pane] fork 请求失败", { sessionId, error });
+          logger.lifecycle.warn("[v4-pane] fork 请求失败", {
+            sessionId,
+            error,
+          });
           toast(intl.formatMessage({ id: "chat.message.fork.failed" }));
         },
       );
@@ -4663,7 +4822,10 @@ export function SessionPane({
       const editKey = composerEditSessionKey(workspaceKey, sessionId);
       if (editSession.target.kind === "userQuery") {
         const result = await handleEdit(
-          { rowId: editSession.target.rowId, entityId: editSession.target.entityId },
+          {
+            rowId: editSession.target.rowId,
+            entityId: editSession.target.entityId,
+          },
           text,
           attachments,
           workspaceMode,
@@ -4694,7 +4856,11 @@ export function SessionPane({
       }
       const kindMismatch = composerEditQueueKindMismatch(editSession.inputKind, text);
       if (kindMismatch) {
-        toast(intl.formatMessage({ id: `chat.composerEdit.kindMismatch.${kindMismatch}` }));
+        toast(
+          intl.formatMessage({
+            id: `chat.composerEdit.kindMismatch.${kindMismatch}`,
+          }),
+        );
         return "blocked";
       }
       const ack = await dispatchCommand(
@@ -4779,9 +4945,9 @@ export function SessionPane({
   }, []);
   const handleComposerEditConflictConversationOnly = useCallback(() => {
     if (sessionId) {
-      useComposerEditStore
-        .getState()
-        .update(composerEditSessionKey(workspaceKey, sessionId), { conflictPreview: undefined });
+      useComposerEditStore.getState().update(composerEditSessionKey(workspaceKey, sessionId), {
+        conflictPreview: undefined,
+      });
     }
     composerEditWorkspaceModeRef.current = "preserve";
     setComposerEditSubmitRequest((request) => request + 1);
@@ -4789,9 +4955,9 @@ export function SessionPane({
   const handleComposerEditConflictOpenChange = useCallback(
     (open: boolean) => {
       if (open || !sessionId) return;
-      useComposerEditStore
-        .getState()
-        .update(composerEditSessionKey(workspaceKey, sessionId), { conflictPreview: undefined });
+      useComposerEditStore.getState().update(composerEditSessionKey(workspaceKey, sessionId), {
+        conflictPreview: undefined,
+      });
     },
     [sessionId, workspaceKey],
   );
@@ -5029,7 +5195,9 @@ export function SessionPane({
   );
   const engineFlightsRef = useRef(new Set<string>());
   const [, refreshEngineFlights] = useState(0);
-  const currentEngine = snapshot?.config.executionEngine;
+  const currentEngine = sessionId
+    ? snapshot?.config.executionEngine
+    : draftConfig.executionEngine;
   // 展示只读权威投影，避免切换失败时短暂显示未生效的模型。
   const codexModelId = currentEngine?.kind === "codex" ? currentEngine.modelId : "gpt-6.1-sol";
   const codexModelCatalog = useWorkspaceCodexModels(workspacePath, workspaceIdentity);
@@ -5041,16 +5209,44 @@ export function SessionPane({
     if (!labels.has(codexModelId)) labels.set(codexModelId, codexModelId);
     return [...labels];
   }, [codexModelCatalog, codexModelId]);
+  const codexModel = codexModelCatalog?.models.find((model) => model.id === codexModelId);
+  const codexEffort = currentEngine?.kind === "codex" ? currentEngine.reasoningEffort : undefined;
+  // 未指定时 Codex 配置可能覆盖目录默认档位，界面不能把目录默认值冒充实际选择。
+  const codexEffectiveEffort = codexEffort ?? "";
   const switchExecutionEngine = useCallback(
-    async (kind: "zcode" | "codex", modelId = codexModelId): Promise<boolean> => {
-      if (!sessionId || engineFlightsRef.current.has(sessionId)) return false;
+    async (
+      kind: "zcode" | "codex",
+      modelId = codexModelId,
+      reasoningEffort = codexEffort,
+    ): Promise<boolean> => {
+      const supportedEfforts = codexModelCatalog?.models.find(
+        (model) => model.id === modelId,
+      )?.reasoningEfforts;
+      // 切模型只能保留新模型支持的档位；目录未知时不猜测兼容性。
+      const effort =
+        modelId === codexModelId || (reasoningEffort && supportedEfforts?.includes(reasoningEffort))
+          ? reasoningEffort
+          : undefined;
+      const selection: ExecutionEngineSelection =
+        kind === "codex"
+          ? {
+              kind,
+              modelId: modelId.trim(),
+              ...(effort ? { reasoningEffort: effort } : {}),
+            }
+          : { kind };
+      if (!sessionId) {
+        handleDraftSelectExecutionEngine(selection);
+        return true;
+      }
+      if (engineFlightsRef.current.has(sessionId)) return false;
       const targetSessionId = sessionId;
       engineFlightsRef.current.add(targetSessionId);
       refreshEngineFlights((value) => value + 1);
       try {
         // Bug 原因：下拉框 onChange 里先 setState 再调用本函数，闭包里仍是上一次的模型，
         // 发出去的等于没切。选中值必须由调用方直接传入，不能依赖 state 闭包。
-        const selection = kind === "codex" ? { kind, modelId: modelId.trim() } : { kind };
+
         const ack = await configCommandBarrier.enqueue(() =>
           dispatchConfigCas("switchExecutionEngine", { selection }, { targetSessionId }),
         );
@@ -5058,22 +5254,36 @@ export function SessionPane({
           throw new Error("Execution engine switch failed");
         return true;
       } catch {
-        toast(intl.formatMessage({ id: "chat.engine.switchFailed" }), { variant: "warning" });
+        toast(intl.formatMessage({ id: "chat.engine.switchFailed" }), {
+          variant: "warning",
+        });
         return false;
       } finally {
         engineFlightsRef.current.delete(targetSessionId);
         refreshEngineFlights((value) => value + 1);
       }
     },
-    [sessionId, codexModelId, configCommandBarrier, dispatchConfigCas, intl],
+    [
+      sessionId,
+      codexModelId,
+      codexEffort,
+      codexModelCatalog,
+      handleDraftSelectExecutionEngine,
+      configCommandBarrier,
+      dispatchConfigCas,
+      intl,
+    ],
   );
 
   const ensureDraftPrewarmConfigBeforeSend = useCallback(
-    async (targetSessionId: string) => {
+    async (targetSessionId: string, executionEngine?: ExecutionEngineSelection) => {
       // followupMode 仍是 Session 行为设置；模型与模式属于本次 Submission，随 sendText
       // 原子提交，不能在发送前通过 CAS 改写共享 Session。
       const desiredConfig = buildDraftCreateConfigPayload(
-        draftConfigRef.current,
+        {
+          ...draftConfigRef.current,
+          ...(executionEngine ? { executionEngine } : {}),
+        },
         appFollowupMode,
       ).config;
       if (!desiredConfig) return;
@@ -5091,6 +5301,19 @@ export function SessionPane({
           `${type} 未在首发前收敛: ${ack?.status ?? "missing-ack"} ${ack?.reasonCode ?? ""}`,
         );
       };
+
+      if (
+        desiredConfig.executionEngine &&
+        JSON.stringify(desiredConfig.executionEngine) !==
+          JSON.stringify(projectedConfig?.executionEngine)
+      ) {
+        const ack = await dispatchConfigCas(
+          "switchExecutionEngine",
+          { selection: desiredConfig.executionEngine },
+          { targetSessionId },
+        );
+        requireAcceptedConfigAck("switchExecutionEngine", ack);
+      }
 
       if (
         desiredConfig.followupMode &&
@@ -5145,7 +5368,10 @@ export function SessionPane({
     key: modelSelectionOwnerKey,
     confirm: handleDraftSelectModel,
   });
-  modelSelectionOwnerRef.current = { key: modelSelectionOwnerKey, confirm: handleDraftSelectModel };
+  modelSelectionOwnerRef.current = {
+    key: modelSelectionOwnerKey,
+    confirm: handleDraftSelectModel,
+  };
   const handleSelectModel = useCallback(
     async (
       modelProvider: string,
@@ -5173,7 +5399,11 @@ export function SessionPane({
       if (modelSelectionFlightsRef.current.has(modelSelectionOwnerKey)) return;
       const targetSessionId = sessionId;
       const selection = reasoningLevel
-        ? { providerId: resolvedProvider, modelId: model, options: { reasoningLevel } }
+        ? {
+            providerId: resolvedProvider,
+            modelId: model,
+            options: { reasoningLevel },
+          }
         : modelSelectionDisplayView
           ? completeNewModelSelection(modelSelectionDisplayView, {
               providerId: resolvedProvider,
@@ -5481,7 +5711,9 @@ export function SessionPane({
       if (
         !(await confirmLifecycleRecovery({
           title: intl.formatMessage({ id: "taskList.recoverWorkspace" }),
-          description: intl.formatMessage({ id: "taskList.recoverWorkspaceDescription" }),
+          description: intl.formatMessage({
+            id: "taskList.recoverWorkspaceDescription",
+          }),
           confirmLabel: intl.formatMessage({ id: "taskList.recoverWorkspace" }),
         }))
       )
@@ -5495,7 +5727,10 @@ export function SessionPane({
         });
         await lease?.store.retry();
       } catch (error) {
-        logger.warn("[session-lifecycle] 工作区恢复失败", { workspacePath, error });
+        logger.warn("[session-lifecycle] 工作区恢复失败", {
+          workspacePath,
+          error,
+        });
         toast(intl.formatMessage({ id: "taskList.restartFailed" }));
       }
     })();
@@ -5570,7 +5805,10 @@ export function SessionPane({
   // runtime 不在线（崩溃后重连中或重连失败）时，旧快照里的运行项已经没有执行者：胶囊计时停在
   // 断开前、停止入口隐藏；重连后的 CLI 投影给出真正的终态。
   const runtimeOffline = sessionId !== null && snapshot !== null && state.status !== "live";
-  const runtimeExitNotice = useAgentRuntimeExitNotice({ workspacePath, workspaceIdentity });
+  const runtimeExitNotice = useAgentRuntimeExitNotice({
+    workspacePath,
+    workspaceIdentity,
+  });
   const runtimeExitBanner = runtimeExitNotice.exit ? (
     <AgentRuntimeExitBanner exit={runtimeExitNotice.exit} onDismiss={runtimeExitNotice.dismiss} />
   ) : null;
@@ -5833,12 +6071,21 @@ export function SessionPane({
   // Bug 根因：当前显示哪条错误与「关闭」归谁曾在两处分别判断——渲染按「未关闭」状态取横幅，关闭处理却按
   // 原始状态分支；用户关掉模型失效横幅后，后续投影错误横幅的关闭按钮会一直落到已关闭的那条上而失效。
   // 这里把显示与关闭动作在同一处派生，两者不可能再分叉。
-  const composerBanner = useMemo<{ error: ZCodeUiError; dismiss: () => void } | null>(() => {
+  const composerBanner = useMemo<{
+    error: ZCodeUiError;
+    dismiss: () => void;
+  } | null>(() => {
     if (draftModelReadinessError) {
-      return { error: draftModelReadinessError, dismiss: dismissDraftModelReadinessError };
+      return {
+        error: draftModelReadinessError,
+        dismiss: dismissDraftModelReadinessError,
+      };
     }
     if (sendSubmissionError) {
-      return { error: sendSubmissionError, dismiss: () => setSendSubmissionError(null) };
+      return {
+        error: sendSubmissionError,
+        dismiss: () => setSendSubmissionError(null),
+      };
     }
     // 会话模型已失效是当前最可操作的事实（解释了发送为何被禁用），先于历史投影错误显示。
     if (sessionModelUnavailable && sessionModelUnavailable.key !== dismissedModelUnavailableKey) {
@@ -6096,7 +6343,9 @@ export function SessionPane({
                 messageId,
                 ...(details.retryAfterMs === undefined
                   ? {}
-                  : { retryAfterSeconds: Math.ceil(details.retryAfterMs / 1000) }),
+                  : {
+                      retryAfterSeconds: Math.ceil(details.retryAfterMs / 1000),
+                    }),
               },
       });
       logger.warn("[conversation-share] 会话发布失败", {
@@ -6223,7 +6472,11 @@ export function SessionPane({
       if (!sessionId) return;
       // 有效期不改变公开内容，不重置敏感信息确认；只清掉与旧输入绑定的结果与错误。
       setShareTtlMs(sessionId, ttlMs);
-      updateShareDockState(sessionId, { publishedShareUrl: null, error: null, warnings: null });
+      updateShareDockState(sessionId, {
+        publishedShareUrl: null,
+        error: null,
+        warnings: null,
+      });
     },
     [sessionId, setShareTtlMs, updateShareDockState],
   );
@@ -6442,53 +6695,78 @@ export function SessionPane({
       // Snapshot 仍服务用量、路由与运行态；工具栏的 mode/model 只读下方 Composer Draft。
       snapshot={snapshot}
       executionEngineControl={
-        sessionId && !selectionSideChat ? (
-          <select
-            id={`execution-engine-${paneId}`}
-            data-testid="execution-engine-select"
-            aria-label={intl.formatMessage({ id: "chat.engine.label" })}
-            className="h-7 min-w-0 max-w-28 rounded-md bg-transparent px-1 text-ui-sm text-foreground-subtle hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+        !selectionSideChat ? (
+          <ExecutionEngineSelect
             value={currentEngine?.kind ?? "zcode"}
             disabled={
               !runtimeReady ||
               !remoteAvailable ||
               isRunning ||
-              engineFlightsRef.current.has(sessionId)
+              Boolean(sessionId && engineFlightsRef.current.has(sessionId))
             }
-            onChange={(event) =>
-              void switchExecutionEngine(event.target.value as "zcode" | "codex")
-            }
-          >
-            <option value="zcode">{intl.formatMessage({ id: "chat.engine.native" })}</option>
-            <option value="codex">Codex CLI</option>
-          </select>
+            nativeLabel={intl.formatMessage({ id: "chat.engine.native" })}
+            codexLabel="Codex CLI"
+            onValueChange={(value) => void switchExecutionEngine(value)}
+          />
         ) : null
       }
       executionEngineModelControl={
-        sessionId && !selectionSideChat && currentEngine?.kind === "codex" ? (
-          <select
-            data-testid="execution-engine-model"
-            data-model-ids={codexModelOptions.map(([id]) => id).join(",")}
-            data-authoritative-model={currentEngine?.kind === "codex" ? currentEngine.modelId : ""}
-            aria-label={intl.formatMessage({ id: "chat.engine.codexModel" })}
-            className="h-7 min-w-0 max-w-48 rounded-md bg-transparent px-1 text-ui-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-            value={codexModelId}
-            disabled={
-              !runtimeReady ||
-              !remoteAvailable ||
-              isRunning ||
-              // 目录到达前只有当前值一个选项，没有可切换的内容。
-              codexModelOptions.length <= 1 ||
-              engineFlightsRef.current.has(sessionId)
+        !selectionSideChat && currentEngine?.kind === "codex" ? (
+          // 复用原生模型入口的菜单与 ghost 按钮，避免打开态底色和思考强度再次分叉。
+          <ModelConfigSelect
+            triggerTestId="execution-engine-model"
+            normalizedValue={codexModelId}
+            triggerLabel={
+              codexModelOptions.find(([id]) => id === codexModelId)?.[1] ?? codexModelId
             }
-            onChange={(event) => void switchExecutionEngine("codex", event.target.value)}
-          >
-            {codexModelOptions.map(([id, label]) => (
-              <option key={id} value={id}>
-                {label}
-              </option>
-            ))}
-          </select>
+            modelGroups={[
+              {
+                key: "codex",
+                label: "Codex CLI",
+                items: codexModelOptions.map(([id, name]) => ({
+                  key: id,
+                  value: id,
+                  name,
+                })),
+              },
+            ]}
+            showManageModelsAction={false}
+            lockReasonMessage=""
+            isItemLocked={() => false}
+            onValueChange={(modelId) => void switchExecutionEngine("codex", modelId)}
+            disabled={!runtimeReady || !remoteAvailable || isRunning}
+            pending={Boolean(sessionId && engineFlightsRef.current.has(sessionId))}
+            composerOptions={{
+              disabled:
+                !runtimeReady ||
+                !remoteAvailable ||
+                isRunning ||
+                Boolean(sessionId && engineFlightsRef.current.has(sessionId)),
+              providerLabel: intl.formatMessage({
+                id: "chat.toolbar.combined.provider",
+              }),
+              modelsLabel: intl.formatMessage({
+                id: "chat.toolbar.combined.models",
+              }),
+              effortLabel: intl.formatMessage({
+                id: "chat.toolbar.combined.effort",
+              }),
+              selectModelLabel: intl.formatMessage({
+                id: "chat.engine.codexModel",
+              }),
+              levels: (codexModel?.reasoningEfforts ?? []).map((value) => ({
+                value,
+                label: intl.formatMessage({ id: thoughtLevelLabelId(value)! }),
+              })),
+              value: codexEffectiveEffort,
+              onValueChange: (value) => {
+                const effort = codexModel?.reasoningEfforts?.find(
+                  (candidate) => candidate === value,
+                );
+                if (effort) void switchExecutionEngine("codex", codexModelId, effort);
+              },
+            }}
+          />
         ) : null
       }
       inputPending={state.optimisticCommands.some((command) =>
@@ -6775,7 +7053,10 @@ export function SessionPane({
   const pluginUiUploadAttachment = useCallback(
     async (input: { fileName: string; mime: string; dataBase64: string }) => {
       if (!effectiveSessionId) throw new Error("Plugin UI attachments need an open session");
-      const { ref } = await attachmentPut({ sessionId: effectiveSessionId, ...input });
+      const { ref } = await attachmentPut({
+        sessionId: effectiveSessionId,
+        ...input,
+      });
       const padding = input.dataBase64.endsWith("==") ? 2 : input.dataBase64.endsWith("=") ? 1 : 0;
       return {
         ref,
@@ -7001,7 +7282,9 @@ export function SessionPane({
                     emptyState={
                       !remoteAvailable ? (
                         <div className="p-6 text-center text-ui-base text-foreground-subtle">
-                          {intl.formatMessage({ id: "remote.conversation.placeholder" })}
+                          {intl.formatMessage({
+                            id: "remote.conversation.placeholder",
+                          })}
                         </div>
                       ) : isDraft ? (
                         <div data-testid={TID_CHAT_EMPTY} className="w-full">

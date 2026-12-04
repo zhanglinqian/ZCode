@@ -7,6 +7,7 @@
 // `config`（sessionConfigStateSchema）里；本 topic 的 currentValue 表示 workspace 缺省。
 // 纪律：additive 演进——新增 topic / 新增可选字段合法，改已有字段形状不合法。
 import { z } from "zod";
+import { codexReasoningEffortSchema } from "../model-selection.js";
 
 // 与 host 侧 ZCodeConfigSelectValue（zcode-task-types-core）结构对齐：
 // syncer 转发 workspace_config_options_update 时零映射直通，下游 useZCodeConfig 消费面不改。
@@ -52,7 +53,16 @@ export type WorkspaceSlashCommand = z.infer<typeof workspaceSlashCommandSchema>;
 export const codexModelCatalogSchema = z.object({
   source: z.enum(["live", "local"]),
   fetchedAt: z.number().int().nonnegative(),
-  models: z.array(z.object({ id: z.string().min(1), displayName: z.string().optional() }).strict()),
+  models: z.array(
+    z
+      .object({
+        id: z.string().min(1),
+        displayName: z.string().optional(),
+        reasoningEfforts: z.array(codexReasoningEffortSchema).optional(),
+        defaultReasoningEffort: codexReasoningEffortSchema.optional(),
+      })
+      .strict(),
+  ),
 });
 export type CodexModelCatalog = z.infer<typeof codexModelCatalogSchema>;
 
@@ -76,7 +86,10 @@ export type WorkspaceConfigSnapshot = z.infer<typeof workspaceConfigSnapshotSche
 
 // delta 集合刻意只有一个 op：配置目录是小体量整体替换态，不做字段级增量。
 export const workspaceConfigDeltaSchema = z.discriminatedUnion("op", [
-  z.object({ op: z.literal("config.updated"), config: workspaceConfigStateSchema }),
+  z.object({
+    op: z.literal("config.updated"),
+    config: workspaceConfigStateSchema,
+  }),
 ]);
 export type WorkspaceConfigDelta = z.infer<typeof workspaceConfigDeltaSchema>;
 

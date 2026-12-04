@@ -1,9 +1,26 @@
 import { z } from "zod";
 
+export const codexReasoningEffortSchema = z.enum([
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+]);
+
 /** 执行引擎独立于 API 模型选择；切回焚诀继续使用原 ModelSelection。 */
 export const executionEngineSelectionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("zcode") }).strict(),
-  z.object({ kind: z.literal("codex"), modelId: z.string().trim().min(1) }).strict(),
+  z
+    .object({
+      kind: z.literal("codex"),
+      modelId: z.string().trim().min(1),
+      reasoningEffort: codexReasoningEffortSchema.optional(),
+    })
+    .strict(),
 ]);
 export type ExecutionEngineSelection = z.infer<typeof executionEngineSelectionSchema>;
 

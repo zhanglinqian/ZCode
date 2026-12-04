@@ -36,7 +36,7 @@ const args = process.argv.slice(2);
 const count = ${JSON.stringify(join(directory!, "spawns"))};
 fs.appendFileSync(count, args[0] + '\\n');
 const localModels = [
-  { slug: 'local-visible', display_name: 'Local Visible', visibility: 'list' },
+  { slug: 'local-visible', display_name: 'Local Visible', visibility: 'list', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }, { effort: 'max' }, { effort: 'ultra' }], default_reasoning_level: 'high' },
   { slug: 'local-hidden', display_name: 'Local Hidden', visibility: 'hide' },
 ];
 if (args[0] === 'debug') {
@@ -54,7 +54,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     if ('${live}' === 'stall') return;
     if ('${live}' === 'error') { send({ id: m.id, error: { code: -1, message: 'synthetic' } }); return; }
     const models = '${live}' === 'empty' ? [] : [
-      { id: 'live-visible', model: 'live-visible', displayName: 'Live Visible', hidden: false },
+      { id: 'live-visible', model: 'live-visible', displayName: 'Live Visible', hidden: false, supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }, { reasoningEffort: 'max' }, { reasoningEffort: 'ultra' }], defaultReasoningEffort: 'high' },
       { id: 'live-hidden', model: 'live-hidden', displayName: 'Live Hidden', hidden: true },    ];
     setTimeout(() => send({ id: m.id, result: { models } }), ${options.stallMs ?? 0});
   }
@@ -86,7 +86,7 @@ describe("Codex model catalog", () => {
     expect(catalog).toEqual({
       source: "live",
       fetchedAt: 1_000_000,
-      models: [{ id: "live-visible", displayName: "Live Visible" }],
+      models: [{ id: "live-visible", displayName: "Live Visible", reasoningEfforts: ["low", "high", "max", "ultra"], defaultReasoningEffort: "high" }],
     });
     expect(f.spawnLog()).toEqual(["app-server"]);
   });
@@ -98,7 +98,7 @@ describe("Codex model catalog", () => {
       expect(catalog).toEqual({
         source: "local",
         fetchedAt: 1_000_000,
-        models: [{ id: "local-visible", displayName: "Local Visible" }],
+        models: [{ id: "local-visible", displayName: "Local Visible", reasoningEfforts: ["low", "high", "max", "ultra"], defaultReasoningEffort: "high" }],
       });
       expect(f.spawnLog()).toEqual(["app-server", "debug"]);
     }

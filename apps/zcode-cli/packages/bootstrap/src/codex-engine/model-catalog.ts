@@ -9,12 +9,16 @@ const DEFAULT_LIVE_TIMEOUT_MS = 6_000;
 /** `codex debug models` 的输出接近 1MB，默认 maxBuffer 不够。 */
 const LOCAL_OUTPUT_LIMIT = 32 * 1024 * 1024;
 
+import { codexReasoningEffortSchema as effortSchema } from "@zcode/shared/model-selection";
+
 const localCatalogSchema = z.object({
   models: z.array(
     z.object({
       slug: z.string().min(1),
       display_name: z.string().optional(),
       visibility: z.string().optional(),
+      supported_reasoning_levels: z.array(z.object({ effort: effortSchema })).optional(),
+      default_reasoning_level: effortSchema.optional(),
     }),
   ),
 });
@@ -54,12 +58,12 @@ async function readLive(
         const result: unknown = await server.request("model/list", {});
         // model/list 条目形如 { id, model: "<slug>", displayName, hidden, isDefault }。
         const parsed = z
-          .array(z.object({ id: z.string().min(1), displayName: z.string().optional(), hidden: z.boolean().optional() }))
+          .array(z.object({ id: z.string().min(1), displayName: z.string().optional(), hidden: z.boolean().optional(), supportedReasoningEfforts: z.array(z.object({ reasoningEffort: effortSchema })).optional(), defaultReasoningEffort: effortSchema.optional() }))
           .safeParse((result as { models?: unknown } | null)?.models ?? []);
         if (!parsed.success) return null;
         return parsed.data
           .filter((entry) => !entry.hidden)
-          .map((entry) => ({ id: entry.id, displayName: entry.displayName }));
+          .map((entry) => ({ id: entry.id, displayName: entry.displayName, ...(entry.supportedReasoningEfforts ? { reasoningEfforts: entry.supportedReasoningEfforts.map((item) => item.reasoningEffort) } : {}), ...(entry.defaultReasoningEffort ? { defaultReasoningEffort: entry.defaultReasoningEffort } : {}) }));
       })(),
       timeout,
     ]);
@@ -96,7 +100,7 @@ async function readLocal(
         resolve(
           parsed.data.models
             .filter((entry) => entry.visibility !== "hide")
-            .map((entry) => ({ id: entry.slug, displayName: entry.display_name })),
+            .map((entry) => ({ id: entry.slug, displayName: entry.display_name, ...(entry.supported_reasoning_levels ? { reasoningEfforts: entry.supported_reasoning_levels.map((item) => item.effort) } : {}), ...(entry.default_reasoning_level ? { defaultReasoningEffort: entry.default_reasoning_level } : {}) })),
         );
       },
     );

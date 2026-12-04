@@ -1,3 +1,4 @@
+import { executionEngineSelectionSchema, type ExecutionEngineSelection } from "@zcode/shared/model-selection";
 import {
   createBorrowedSubagentMcpAccess,
   isBorrowedMcpPort,
@@ -167,7 +168,7 @@ const MCP_CHILD_SERVER_WAIT_MS = 30_000;
 
 // oxlint-disable typescript-eslint/no-unsafe-declaration-merging
 export class AgentRuntime {
-  private executionEngine: { kind: "zcode" } | { kind: "codex"; modelId: string } = { kind: "zcode" };
+  private executionEngine: ExecutionEngineSelection = { kind: "zcode" };
   private executionEngineModelFactory?: AgentRuntimeDeps["executionEngineModelFactory"];
   private executionEngineModel?: { modelId: string; mode: CollaborationMode; model: Model };
   getExecutionEngine() { return { ...this.executionEngine }; }
@@ -189,15 +190,17 @@ export class AgentRuntime {
   }
   async restoreExecutionEngine(): Promise<void> {
     const entries = await this.sessionStore?.sessionEntries?.({ sessionID: this.sessionId, type: "runtime/execution_engine" });
-    const value = entries?.at(-1)?.data as { kind?: unknown; modelId?: unknown } | undefined;
+    const stored = entries?.at(-1)?.data;
+    const value = stored === undefined ? undefined : executionEngineSelectionSchema.parse(stored);
     this.executionEngineModel = undefined;
     if (value?.kind === "codex") {
       if (typeof value.modelId !== "string" || !value.modelId.trim() || !this.executionEngineModelFactory)
         throw new Error("Stored Codex execution engine is unavailable");
-      this.executionEngine = { kind: "codex", modelId: value.modelId };
+      // 冷恢复必须保留显式思考强度，否则重启后实际执行会回到 Codex 默认值。
+      this.executionEngine = value;
     } else this.executionEngine = { kind: "zcode" };
   }
-  async setExecutionEngine(selection: { kind: "zcode" } | { kind: "codex"; modelId: string }): Promise<void> {
+  async setExecutionEngine(selection: ExecutionEngineSelection): Promise<void> {
     if (this.hasActiveOrQueuedTurnWork() || this.hasRunningBackgroundTasks())
       throw new Error("Execution engine switch requires a stopped, idle session");
     if (selection.kind === "codex" && (!selection.modelId.trim() || !this.executionEngineModelFactory))

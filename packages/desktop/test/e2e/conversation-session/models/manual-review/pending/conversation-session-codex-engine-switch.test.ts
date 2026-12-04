@@ -31,6 +31,56 @@ describe("CX01 Codex engine switch projection and recovery", () => {
   it("switches the same persisted session and restores authoritative engine selection", async function () {
     this.timeout(480000);
     await prepareV4ConversationE2E();
+    const picker = () => $('[data-testid="execution-engine-select"]');
+    const nativePicker = () => $('[data-testid="chat-model-select-trigger"]');
+    const selectEngine = async (kind: "zcode" | "codex") => {
+      await picker().click();
+      const currentKind = await picker().getAttribute("data-engine-kind");
+      const currentOption = $(`[data-testid="execution-engine-option-${currentKind}"]`);
+      expect(await currentOption.getAttribute("role")).toBe("menuitemradio");
+      expect(await currentOption.getAttribute("aria-checked")).toBe("true");
+      await $(`[data-testid="execution-engine-option-${kind}"]`).click();
+      await browser.waitUntil(
+        async () => (await picker().getAttribute("data-engine-kind")) === kind,
+        {
+          timeout: 20000,
+          timeoutMsg: `CX01 ${kind} draft engine selection missing`,
+        },
+      );
+    };
+    await picker().waitForDisplayed();
+    await selectEngine("codex");
+    const modelPicker = () => $('[data-testid="execution-engine-model"]');
+    await modelPicker().waitForDisplayed();
+    expect(await modelPicker().getAttribute("aria-haspopup")).toBe("dialog");
+    expect(await nativePicker().isExisting()).toBe(false);
+    if (process.env.FENJUE_E2E_CODEX_MODEL_MENU === "1") {
+      await modelPicker().waitForEnabled({ timeout: 45000 });
+      await modelPicker().click();
+      const draftSlider = $('[data-testid="composer-thought-slider"]');
+      await draftSlider.waitForDisplayed({ timeout: 45000 });
+      await browser.waitUntil(
+        async () => (await draftSlider.getAttribute("aria-disabled")) !== "true",
+      );
+      await browser.execute(() =>
+        document
+          .querySelector<HTMLInputElement>('[data-testid="composer-thought-slider"]')
+          ?.focus(),
+      );
+      await browser.keys(["End"]);
+      const draftLevels = JSON.parse(
+        (await draftSlider.getAttribute("data-levels")) ?? "[]",
+      ) as string[];
+      await browser.waitUntil(
+        async () => (await draftSlider.getValue()) === String(draftLevels.length - 1),
+      );
+      await browser.keys(["Escape"]);
+    }
+    if (process.env.FENJUE_E2E_CODEX_REAL !== "1") {
+      // 非真实运行模式仍覆盖草稿菜单联动，不要求目标电脑有 Codex 登录凭据。
+      await selectEngine("zcode");
+      await nativePicker().waitForDisplayed();
+    }
     if (process.env.FENJUE_E2E_CODEX_REAL === "1") {
       await pasteV4ComposerFileAttachment("codex-context.png", {
         base64: await readFile(
@@ -49,11 +99,23 @@ describe("CX01 Codex engine switch projection and recovery", () => {
       "CX01 session did not settle",
       90000,
     );
+    if (process.env.FENJUE_E2E_CODEX_REAL === "1") {
+      await browser.waitUntil(
+        async () => (await picker().getAttribute("data-engine-kind")) === "codex",
+        {
+          timeout: 20000,
+          timeoutMsg: "CX01 first submission did not keep Codex engine",
+        },
+      );
+      expect(await $('[data-testid="execution-engine-model"]').isDisplayed()).toBe(true);
+    }
     const sessionId = settled.sessionId || settled.taskId;
     if (!sessionId) throw new Error("CX01 missing persisted session");
+    if (process.env.FENJUE_E2E_CODEX_REAL === "1") {
+      await selectEngine("zcode");
+      await nativePicker().waitForDisplayed();
+    }
     const before = await getV4Messages();
-    const picker = () => $('[data-testid="execution-engine-select"]');
-    const nativePicker = () => $('[data-testid="chat-model-select-trigger"]');
     await picker().waitForEnabled();
     expect(await nativePicker().isDisplayed()).toBe(true);
     const assertToolbarOrder = async (modelTestId: string) => {
@@ -71,15 +133,22 @@ describe("CX01 Codex engine switch projection and recovery", () => {
       ).toBe(true);
     };
     await assertToolbarOrder("chat-model-select-trigger");
-    await picker().selectByAttribute("value", "codex");
+    await nativePicker().click();
+    const nativeOpenBackground = await browser.execute(async () => {
+      const button = document.querySelector('[data-testid="chat-model-select-trigger"]')!;
+      // Button 有颜色过渡；比较完成态，避免把动画中间值当成另一套底色。
+      await Promise.all(button.getAnimations().map((animation) => animation.finished.catch(() => {})));
+      return getComputedStyle(button).backgroundColor;
+    });
+    await browser.keys(["Escape"]);
+    await selectEngine("codex");
     await browser.waitUntil(
-      async () => (await picker().getValue()) === "codex" && (await picker().isEnabled()),
+      async () => (await picker().getAttribute("data-engine-kind")) === "codex" && (await picker().isEnabled()),
       { timeout: 20000, timeoutMsg: "CX01 Codex projection missing" },
     );
-    // 模型是下拉框而不是手填：选中值必须等于会话配置里的权威 modelId（data-authoritative-model）。
-    const modelPicker = () => $('[data-testid="execution-engine-model"]');
+    // 模型按钮显示的值来自会话权威配置。
     const authoritativeModel = async () =>
-      (await modelPicker().getAttribute("data-authoritative-model")) ?? "";
+      (await modelPicker().getAttribute("data-model-current-value")) ?? "";
     await browser.waitUntil(async () => (await authoritativeModel()).length > 0, {
       timeout: 20000,
       timeoutMsg: "CX01 Codex engine config missing",
@@ -87,51 +156,120 @@ describe("CX01 Codex engine switch projection and recovery", () => {
     await assertToolbarOrder("execution-engine-model");
     expect(await nativePicker().isExisting()).toBe(false);
     const currentCodexModel = await authoritativeModel();
-    expect(await modelPicker().getTagName()).toBe("select");
-    expect(String(await modelPicker().getValue())).toBe(currentCodexModel);
-    expect(((await modelPicker().getAttribute("data-model-ids")) ?? "").split(",")).toContain(
-      currentCodexModel,
-    );
-    if (process.env.FENJUE_E2E_CODEX_REAL === "1") {
-      // 真实 Codex 可用时目录会异步到达：出现当前值以外的选项后选一个，权威投影必须跟着变。
-      const alternatives = async () =>
-        ((await modelPicker().getAttribute("data-model-ids")) ?? "")
-          .split(",")
-          .filter((value) => value && value !== currentCodexModel);
-      await browser
-        .waitUntil(async () => (await alternatives()).length > 0, {
-          timeout: 45000,
-          timeoutMsg: "CX01 Codex model catalog missing",
-        })
-        .catch(async (error: unknown) => {
-          throw new Error(
-            `${error instanceof Error ? error.message : String(error)}; ids=${(await modelPicker().getAttribute("data-model-ids")) ?? ""}`,
-          );
-        });
-      await modelPicker().waitForEnabled({ timeout: 20000 });
-      const alternative = (await alternatives())[0]!;
+    expect(await modelPicker().getTagName()).toBe("button");
+    expect(await modelPicker().getAttribute("aria-haspopup")).toBe("dialog");
+    expect(await modelPicker().getAttribute("data-model-current-value")).toBe(currentCodexModel);
+
+    if (
+      process.env.FENJUE_E2E_CODEX_REAL === "1" ||
+      process.env.FENJUE_E2E_CODEX_MODEL_MENU === "1"
+    ) {
+      // 模型目录可从本地 Codex 读取，菜单回归可独立于真实模型请求执行。
+      await modelPicker().waitForEnabled({ timeout: 45000 });
+      await modelPicker().click();
+      const panel = () => $('[data-testid="composer-model-panel"]');
+      await panel().waitForDisplayed();
+      const slider = () => $('[data-testid="composer-thought-slider"]');
+      await slider().waitForDisplayed({ timeout: 45000 });
+      const levels = JSON.parse((await slider().getAttribute("data-levels")) ?? "[]") as string[];
+      expect(levels.length).toBeGreaterThan(1);
+      await browser.waitUntil(
+        async () => (await slider().getAttribute("aria-disabled")) !== "true",
+      );
+      await browser.execute(() =>
+        document
+          .querySelector<HTMLInputElement>('[data-testid="composer-thought-slider"]')
+          ?.focus(),
+      );
+      await browser.keys(["End"]);
+      await browser.waitUntil(
+        async () => (await slider().getValue()) === String(levels.length - 1),
+      ).catch(async (error: unknown) => {
+        const diagnostic = await browser.execute(() => ({
+          active: document.activeElement?.outerHTML,
+          slider: document.querySelector('[data-testid="composer-thought-slider"]')?.outerHTML,
+          acks: (window as unknown as { __zcodeV4CommandAcksE2E?: unknown[] }).__zcodeV4CommandAcksE2E?.slice(-8),
+        }));
+        throw new Error(`${String(error)}; diagnostic=${JSON.stringify(diagnostic)}`);
+      });
+      const selectedEffortLabel = await slider().getAttribute("aria-valuetext");
+      expect(selectedEffortLabel).not.toBe("—");
+      // 同一 ghost 组件保证打开底色与焚诀一致，不再以 accent 蓝色绘制。
+      expect(await modelPicker().getAttribute("data-variant")).toBe("ghost");
+      expect(
+        await browser.execute(
+          () =>
+            getComputedStyle(document.querySelector('[data-testid="execution-engine-model"]')!)
+              .backgroundColor,
+        ),
+      ).toBe(nativeOpenBackground);
+      const items = await panel().$$('[role="option"]');
+      expect(items.length).toBeGreaterThan(1);
+      let changedModel = false;
+      for (const item of items) {
+        if ((await item.getAttribute("aria-selected")) !== "true") {
+          await item.click();
+          changedModel = true;
+          break;
+        }
+      }
+      if (!changedModel) throw new Error("CX01 missing alternative model");
+      await browser.waitUntil(async () => (await authoritativeModel()) !== currentCodexModel);
       const selectModel = async (modelId: string) => {
         await modelPicker().waitForEnabled({ timeout: 20000 });
-        await modelPicker().selectByAttribute("value", modelId);
-        await browser.waitUntil(async () => (await authoritativeModel()) === modelId, {
-          timeout: 20000,
-          timeoutMsg: `CX01 Codex model ${modelId} not applied`,
-        });
+        const options = await panel().$$('[role="option"]');
+        let found = false;
+        for (const item of options) {
+          if ((await item.getAttribute("data-testid"))?.endsWith(modelId)) {
+            await item.click();
+            found = true;
+            break;
+          }
+        }
+        if (!found) throw new Error(`CX01 missing model ${modelId}`);
+        await browser.waitUntil(async () => (await authoritativeModel()) === modelId);
       };
-      await selectModel(alternative);
       // 后续审批与续聊段沿用原模型。
       await selectModel(currentCodexModel);
+      await slider().waitForEnabled();
+      await browser.waitUntil(
+        async () => (await slider().getAttribute("aria-disabled")) !== "true",
+      );
+      await browser.execute(() =>
+        document
+          .querySelector<HTMLInputElement>('[data-testid="composer-thought-slider"]')
+          ?.focus(),
+      );
+      await browser.keys(["End"]);
+      await browser.waitUntil(
+        async () => (await slider().getValue()) === String(levels.length - 1),
+      );
+      await browser.keys(["Escape"]);
     }
     await browser.refresh();
     await waitForDefaultWorkspaceReady(30000);
     await selectV4TaskById(sessionId);
     await browser.waitUntil(
-      async () => (await picker().isExisting()) && (await picker().getValue()) === "codex",
+      async () =>
+        (await picker().isExisting()) &&
+        (await picker().getAttribute("data-engine-kind")) === "codex",
       { timeout: 30000, timeoutMsg: "CX01 restored engine missing" },
     );
-    await picker().selectByAttribute("value", "zcode");
+    if (process.env.FENJUE_E2E_CODEX_MODEL_MENU === "1") {
+      await modelPicker().waitForEnabled({ timeout: 45000 });
+      await modelPicker().click();
+      await $('[data-testid="composer-model-panel"]').waitForDisplayed();
+      const restoredSlider = $('[data-testid="composer-thought-slider"]');
+      await restoredSlider.waitForDisplayed({ timeout: 45000 });
+      const restoredLevels = JSON.parse(
+        (await restoredSlider.getAttribute("data-levels")) ?? "[]",
+      ) as string[];
+      expect(await restoredSlider.getValue()).toBe(String(restoredLevels.length - 1));
+      await browser.keys(["Escape"]);
+    }
+    await selectEngine("zcode");
     await browser.waitUntil(
-      async () => (await picker().getValue()) === "zcode" && (await picker().isEnabled()),
+      async () => (await picker().getAttribute("data-engine-kind")) === "zcode" && (await picker().isEnabled()),
       { timeout: 20000, timeoutMsg: "CX01 native projection missing" },
     );
     expect(await modelPicker().isExisting()).toBe(false);
@@ -145,9 +283,9 @@ describe("CX01 Codex engine switch projection and recovery", () => {
     expect((await getV4Messages()).map((m) => m.text)).toEqual(before.map((m) => m.text));
 
     if (process.env.FENJUE_E2E_CODEX_REAL !== "1") return;
-    await picker().selectByAttribute("value", "codex");
+    await selectEngine("codex");
     await browser.waitUntil(
-      async () => (await picker().getValue()) === "codex" && (await picker().isEnabled()),
+      async () => (await picker().getAttribute("data-engine-kind")) === "codex" && (await picker().isEnabled()),
     );
     if (process.env.FENJUE_E2E_CODEX_MEDIA_ONLY === "1") {
       const nativeConfig = await getV4ModelConfig();
@@ -158,7 +296,7 @@ describe("CX01 Codex engine switch projection and recovery", () => {
       await waitForDefaultWorkspaceReady(30000);
       await selectV4TaskById(sessionId);
       await browser.waitUntil(
-        async () => (await picker().getValue()) === "codex" && (await picker().isEnabled()),
+        async () => (await picker().getAttribute("data-engine-kind")) === "codex" && (await picker().isEnabled()),
         { timeout: 30000 },
       );
       await sendV4Prompt(
@@ -199,7 +337,7 @@ describe("CX01 Codex engine switch projection and recovery", () => {
     await browser.waitUntil(
       async () =>
         (await picker().isExisting()) &&
-        (await picker().getValue()) === "codex" &&
+          (await picker().getAttribute("data-engine-kind")) === "codex" &&
         (await picker().isEnabled()),
       { timeout: 30000, timeoutMsg: "CX04 cold restart lost Codex selection" },
     );
@@ -223,9 +361,9 @@ describe("CX01 Codex engine switch projection and recovery", () => {
       "CX05 image turn did not settle",
       120000,
     );
-    await picker().selectByAttribute("value", "zcode");
+    await selectEngine("zcode");
     await browser.waitUntil(
-      async () => (await picker().getValue()) === "zcode" && (await picker().isEnabled()),
+      async () => (await picker().getAttribute("data-engine-kind")) === "zcode" && (await picker().isEnabled()),
     );
     await sendV4Prompt(
       `E2E_CODEX_MEDIA_NATIVE: Reply with exactly "deepseek-e2e-ok" and no other text.`,
@@ -236,9 +374,9 @@ describe("CX01 Codex engine switch projection and recovery", () => {
       "CX05 native turn did not settle",
       120000,
     );
-    await picker().selectByAttribute("value", "codex");
+    await selectEngine("codex");
     await browser.waitUntil(
-      async () => (await picker().getValue()) === "codex" && (await picker().isEnabled()),
+      async () => (await picker().getAttribute("data-engine-kind")) === "codex" && (await picker().isEnabled()),
     );
     // 回归：活动 Codex 不能被已下架的原生 Provider 阻塞，冷恢复也必须按活动引擎准入。
     const nativeConfig = await getV4ModelConfig();

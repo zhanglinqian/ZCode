@@ -16,6 +16,7 @@ import type {
   ModelSelection,
   ZCodeProvider,
   ZCodeSlashCommand,
+  ExecutionEngineSelection,
 } from "@zcode/shared";
 import type { SessionConfigState } from "@zcode/shared/zcode-protocol-v4";
 import type { IModelSelectionService } from "@zcode/services";
@@ -139,6 +140,7 @@ export interface DraftConfigControl {
     expectedSelection?: ModelSelection,
   ) => () => void;
   handleDraftSelectModel: (modelProvider: string, model: string, reasoningLevel?: string) => void;
+  handleDraftSelectExecutionEngine: (selection: ExecutionEngineSelection) => void;
   handleDraftSelectThought: (thought: string) => void;
   handleDraftSwitchMode: (mode: string) => void;
   /** composer 编辑提交已结算：退出编辑态回到原草稿时保留编辑态的模型与 mode（Plan 不保留）。 */
@@ -427,6 +429,7 @@ export function useDraftConfigControl(params: {
           : draft.mode,
       planEnabled: draft.planEnabled ?? false,
       modelSelection: effectiveSelection,
+      executionEngine: draft.executionEngine,
       provider: effectiveSelection?.providerId ?? "",
       model: effectiveSelection?.modelId ?? "",
       thought: effectiveSelection?.options?.reasoningLevel ?? "",
@@ -435,6 +438,7 @@ export function useDraftConfigControl(params: {
       draft.mode,
       draft.planEnabled,
       effectiveSelection,
+      draft.executionEngine,
       currentState.initialization,
       currentState.observedConfig,
     ],
@@ -607,6 +611,7 @@ export function useDraftConfigControl(params: {
         provider: selection?.providerId ?? "",
         model: selection?.modelId ?? "",
         thought: selection?.options?.reasoningLevel ?? "",
+        executionEngine: next.executionEngine,
       };
       setStoredState(nextState);
       persistDraft(next);
@@ -622,6 +627,7 @@ export function useDraftConfigControl(params: {
         ...current,
         mode: mode.success ? mode.data : current.mode,
         modelSelection: next.modelSelection,
+        executionEngine: next.executionEngine,
         // 导入等待目录期间的显式选择也是有效选择，不能再被默认初始化覆盖。
         ...(current.mode ? {} : { mode: mode.success ? mode.data : "build" }),
       }));
@@ -1183,6 +1189,14 @@ export function useDraftConfigControl(params: {
     ],
   );
 
+  const handleDraftSelectExecutionEngine = useCallback(
+    (selection: ExecutionEngineSelection) => {
+      if (sessionId !== null) return;
+      updateDraftConfig((current) => ({ ...current, executionEngine: selection }));
+    },
+    [sessionId, updateDraftConfig],
+  );
+
   const handleDraftSelectThought = useCallback(
     (thought: string) => {
       updateDraftConfig((current) => {
@@ -1257,6 +1271,7 @@ export function useDraftConfigControl(params: {
     promoteComposerDraft,
     captureAcceptedModelSelection,
     handleDraftSelectModel,
+    handleDraftSelectExecutionEngine,
     handleDraftSelectThought,
     handleDraftSwitchMode,
     keepEditConfigOnExit,

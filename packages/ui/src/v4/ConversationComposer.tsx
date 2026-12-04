@@ -2681,7 +2681,8 @@ function ConversationComposerImpl({
       }),
     [onSelectModel],
   );
-  const codexEngineActive = snapshot?.config.executionEngine?.kind === "codex";
+  const codexEngineActive =
+    Boolean(executionEngineModelControl) || snapshot?.config.executionEngine?.kind === "codex";
   const submitControlNode = useMemo(
     () => (
       <div className="flex min-w-0 items-center gap-1">

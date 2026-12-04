@@ -11,6 +11,7 @@ import type {
 export interface CodexEngineOptions {
   workspacePath: string;
   modelId: string;
+  reasoningEffort?: Extract<import("@zcode/shared/model-selection").ExecutionEngineSelection, { kind: "codex" }>["reasoningEffort"];
   sessionId: SessionId;
   traceContext: TraceContext;
   mode: CollaborationMode;

@@ -2146,6 +2146,10 @@ global:
   acceptedUpstreamSnapshot: scripts/architecture/upstream-snapshot.json
 
 exceptions:
+  - id: codex-draft-create-session-config
+    rule: unmanaged-new-file
+    paths: [ packages/shared/src/zcode-protocol-v4/create-session-config.ts ]
+    reason: 新任务草稿可选执行引擎（documents/方案设计/Codex会话内双向切换方案.md）：既有 createSession 请求配置 schema 接收 executionEngine，使预热/创建会话能承载 Root Composer Draft 的显式选择；不新增协议模块或状态所有者，本次不接管整个 shared 未受管模块。
   - id: zcode-data-root-paths-new-file
     rule: unmanaged-new-file
     paths: [ packages/shared/src/node/dataRootPaths.ts ]

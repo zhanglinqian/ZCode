@@ -56,20 +56,21 @@ Codex 自行执行工具，结果标记 providerExecuted，焚诀不能二次执
 
 ## 桌面交互
 
-Composer 底栏提供执行引擎选择器，位置紧邻模型选择器左侧（见用户标注的底栏位置）；仅已建立的可写会话展示。右侧模型控件随执行引擎切换：焚诀引擎显示现有 provider/API 模型选择器，Codex 引擎显示 Codex CLI 模型下拉框。使用 V4 `switchExecutionEngine` CAS 命令及既有 config barrier，配置以权威投影为准；失败显示提示，不乐观切换。`data-testid`：`execution-engine-select`、`execution-engine-model`。会话顶部不再另放引擎与 Codex 模型选择器。
+Composer 底栏提供执行引擎选择器，位置紧邻模型选择器左侧（见用户标注的底栏位置）；已建立的可写会话和新任务草稿均展示。右侧模型控件随执行引擎切换：焚诀引擎显示现有 provider/API 模型选择器，Codex 引擎显示 Codex CLI 模型下拉框。新任务沿用原生模型菜单的弹出菜单样式、键盘焦点和禁用态；选择在首条消息前属于 Root Composer Draft，不发送会话 CAS。首次提交时把 draft 中的 executionEngine 与原生模型选择一并冻结到创建配置和 Submission，prewarm snapshot 不能覆盖显式草稿意图。创建成功后 SessionStore 成为唯一权威所有者，后续切换使用 V4 `switchExecutionEngine` CAS 命令及既有 config barrier；失败显示提示，不乐观切换。`data-testid`：`execution-engine-select`、`execution-engine-model`。会话顶部不再另放引擎与 Codex 模型选择器。
 
 ### Composer 底栏引擎与模型选择器联动（2026-12-04）
 
-- **位置**：引擎选择器放在 Composer 底栏红框位置，模型选择器紧随其右；采用现有 toolbar 的紧凑控件与间距，不另造视觉体系。会话顶部不再重复显示这两个选择控件。
-- **联动**：引擎为 `zcode` 时，右侧呈现焚诀原生 provider/model 控件；引擎为 `codex` 时，右侧呈现 Codex CLI 原生 `<select>`。切换引擎后立刻以对应引擎的权威配置投影模型值，不能短暂显示旧引擎模型或把一方的 modelId 写进另一方配置。
+- **位置与交互**：新会话和正式会话的 Composer 底栏均将引擎选择器放在模型选择器左侧。引擎和 Codex 模型共用应用内单选菜单样式，当前项显示勾选并暴露单选状态，键盘可操作。焚诀模型继续使用现有模型选择器。CX01 在草稿和正式会话中验证引擎菜单的选中状态。
+- **联动**：引擎为 `zcode` 时，右侧呈现焚诀原生 provider/model 控件；引擎为 `codex` 时，右侧呈现 Codex CLI 应用内模型菜单。切换引擎后立刻以对应引擎的权威配置投影模型值，不能短暂显示旧引擎模型或把一方的 modelId 写进另一方配置。
 - **唯一所有者**：引擎种类与 Codex `modelId` 仍由会话配置 `config.executionEngine` 所有；焚诀 provider/model 仍由现有 Composer model config 所有。UI 只读投影并发命令，不新建合并模型状态、不在 UI 缓存第二份目录。
 - **事件顺序**：用户选引擎 → `switchExecutionEngine` 发 CAS 命令 → Host 回写权威会话配置 → Composer 按权威引擎切换右侧模型控件；Codex 模型目录沿现有 `workspace-config.codexModels` 下发，选模型继续由现有 `switchExecutionEngine("codex", modelId)` 提交。失败时保留原权威投影，不乐观更新。
 - **运行/权限边界**：沿用当前会话可写、idle 等既有禁用条件；运行中或只读会话不开放切换，不改变 desktop-continuous / mobile web-remote-replayable 投递语义。
 - **验收**：CX01 断言引擎选择器位于底栏并在模型选择器左侧；`zcode` 时显示原生模型控件及原生选中值，切到 `codex` 后显示 Codex 下拉框、选中值等于会话权威 `modelId`，目录到达后可选模型且权威值更新；切回 `zcode` 恢复原生模型选择；renderer 重开恢复权威引擎与相应模型显示，历史不变。失败切换不得让 UI 停留在目标引擎。
+- **新任务草稿**：草稿态引擎选择由同一个 `V4ComposerDraft` 持久化（含 Codex modelId），不另建 React/store 状态；原生模型仍由 draft 的 `modelSelection` 所有。遵循现有草稿规则，只有含非空正文的草稿写入 localStorage；空白草稿在当前 pane 生命周期内保留选择。prewarm 只提供 runtime，不拥有用户选择。提交前冻结配置顺序为 Root Draft → `createSession.config.executionEngine` 与 modelSelection → 首条 Submission；若会话创建失败，草稿选择保留；成功后读取 SessionStore 投影。CX01 在发送首条消息前分别切到 Codex 并确认控件联动，再发送，断言首个会话配置/运行引擎为 Codex；切回焚诀后通过现有模型菜单选择原生模型并验证首发沿用该选择。带正文的草稿关闭/重开恢复选择；existing-session CAS 行为保持不变。
 
 ### Codex 模型下拉框（2026-12-03）
 
-- **只能选，不能手填**。`execution-engine-model` 是原生 `<select>`，选项来自 Codex 模型目录；界面不再接受自由文本。提交的仍是模型 ID 字符串，切换规则与之前相同。
+- **只能选，不能手填**。`execution-engine-model` 是 Composer 底栏的模型菜单按钮，选项来自 Codex 模型目录。草稿和正式会话复用应用菜单的主题、悬停高亮和选中勾选，支持方向键、Enter 选择和 Escape 关闭，长列表在菜单内滚动。CX01 验证菜单按钮及当前项标记，并通过菜单点选验证权威值更新。提交的仍是模型 ID 字符串，切换规则与之前相同。
 - **当前选择的所有者是会话配置** `config.executionEngine.modelId`。目录只是候选集合；两者不一致时以会话配置为准，并把当前 ID 强制并入选项，已有会话不因换控件而丢失配置。
 - **目录来源**（只在 CLI 的 codex-engine 模块内取得，沿既有 workspace-config topic 的可选字段 `codexModels` 下发，不新开请求通道）：
   1. **实时**：启动一次 `codex app-server`，调用 `model/list`，取未隐藏的模型。反映账号实际可用情况；需要目标端联网，超时或失败按未取得处理。
@@ -156,3 +157,37 @@ Codex 的发送门禁按活动引擎判断：原生模型下架不阻塞 Codex�
 - CLI 定向回归 142 项、旧协议回归 125 项、工程测试 28 项、运行时资源与精确审批工程测试 6 项通过。根 typecheck、lint、架构检查与本次文件格式检查通过；lint 仍有仓库已有告警，相关 Hooks 依赖已复核。全仓 fmt:check 未通过（大量未改动文件），未自动格式化无关文件。
 
 完整桌面长链本轮有审批等待或最后续聊超时的失败记录，不记为完整重放通过；诊断回放走通真实批准、拒绝、首轮冷恢复及历史图片读取，新的模型下架边界由上述独立场景验收。未生成或发布新正式安装包。
+
+## Codex 思考强度与菜单一致性（2026-12-04）
+
+Codex 模型入口复用 ModelConfigSelect 的 Composer 菜单、思考强度滑杆和 ghost 按钮；打开与悬停均使用 bg-hover，不使用 bg-accent。Agent 入口同样复用 ghost 按钮。
+
+Codex 目录附带模型支持的 reasoningEfforts 和 defaultReasoningEffort。仅显示目录声明的档位；目录未知时不猜测档位。executionEngine.reasoningEffort 可缺省，缺省沿用 Codex 配置，滑杆显示未指定（—），不把目录默认档位当作已生效选择；显式选择随模型选择一起由草稿 owner 或正式会话 Runtime 持久化，后续 turn/start 传入 effort。切换模型时不兼容的显式档位清除，使用新模型默认值，不改写焚诀的 reasoningLevel。
+
+```mermaid
+sequenceDiagram
+  participant UI as Composer
+  participant Owner as Draft / Session Runtime
+  participant Adapter as Codex adapter
+  UI->>Owner: executionEngine(modelId, reasoningEffort)
+  Owner-->>UI: 草稿更新 / CAS ACK 与权威投影
+  Owner->>Adapter: 下一轮选择（冷恢复读取相同持久记录）
+  Adapter->>Adapter: turn/start(effort)
+```
+
+CX01 覆盖草稿和正式会话滑杆改选、刷新后保留、切模型与菜单按钮打开态底色；CLI 回归覆盖目录档位映射、持久恢复和实际请求 effort（缺省时不覆盖 Codex 配置）。保持运行中禁用、owner/lease 和原 CAS admission；桌面 continuous 与手机 replayable 传递相同配置，不改变交付语义。
+
+冷恢复目录补发：Host 的既有 WorkspaceIngestState 保存同代 workspace-config 最近已应用的派生事件；onDynamicWorkspaceEvent 先登记监听，再同步补发该最新配置，禁止回放历史任务终态。runtime 换代或不可用时清除，按 workspaceIdentity 隔离，不触发 Agent 激活。桌面 continuous 与远端 replayable 均在同一摄入 owner 完成 logical frame 后补发，迟到旧代帧沿用原有拦截。UI 仍只写原 workspace Zustand 投影，不创建第二目录 owner。
+
+```mermaid
+sequenceDiagram
+  participant CLI as CLI workspace-config
+  participant Host as Host WorkspaceIngestState
+  participant UI as Composer hook
+  CLI->>Host: 最新 logical frame
+  Host->>Host: 原子应用水位与派生配置事件
+  UI->>Host: 晚订阅（刷新/恢复）
+  Host-->>UI: 登记监听后补发同代最新配置
+```
+
+滑杆每次键盘/指针手势最多提交一次末尾补偿：onChange 已提交时，keyup/pointerup 不再读取可能仍旧的受控投影重复提交。只有没有 change 的首档选择才由手势结束补交，不等待超时、不创建第二份选中事实。CX01 的 End 选择必须在 ACK 和刷新后保持最高档。

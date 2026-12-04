@@ -34,6 +34,7 @@ const HIGHSPEED_BUBBLES = Array.from({ length: 32 }, (_, index) => ({
 }));
 
 export interface ComposerModelOptions {
+  disabled?: boolean;
   providerMenu?: {
     groups: readonly ComposerPlanGroup[];
     selectedKey?: string;
@@ -119,7 +120,10 @@ export function ComposerModelMenu({
 }) {
   const { intl } = useZCodeIntl();
   // 无可用模型的分组仍可浏览配置；实际选择始终由 Composer owner 回传。
-  const [browse, setBrowse] = useState<{ key: string; selection: string } | null>(null);
+  const [browse, setBrowse] = useState<{
+    key: string;
+    selection: string;
+  } | null>(null);
   const menuGroups: readonly ComposerPlanGroup[] = options.providerMenu?.groups ?? groups;
   const selected =
     menuGroups.find((group) => group.key === options.providerMenu?.selectedKey) ??
@@ -146,9 +150,12 @@ export function ComposerModelMenu({
   const { label } = getComposerThoughtDisplay(options);
   const catalogPending = groups.length === 0 && Boolean(normalizedValue);
   const showEffort = options.levels.length > 0 || catalogPending;
+  const gestureChangedRef = useRef(false);
   const [hoveredStop, setHoveredStop] = useState<string | null>(null);
   const sliderDisabled =
-    Boolean(options.providerMenu?.pending) || !currentGroupSelected || options.levels.length < 2;
+    Boolean(options.disabled || options.providerMenu?.pending) ||
+    !currentGroupSelected ||
+    options.levels.length < 2;
   const sliderProgress =
     options.levels.length > 1 && currentIndex >= 0 && currentGroupSelected
       ? (currentIndex / (options.levels.length - 1)) * 100
@@ -216,8 +223,12 @@ export function ComposerModelMenu({
               role="searchbox"
               value={query}
               data-testid="composer-model-search"
-              aria-label={intl.formatMessage({ id: "chat.toolbar.model.searchPlaceholder" })}
-              placeholder={intl.formatMessage({ id: "chat.toolbar.model.searchPlaceholder" })}
+              aria-label={intl.formatMessage({
+                id: "chat.toolbar.model.searchPlaceholder",
+              })}
+              placeholder={intl.formatMessage({
+                id: "chat.toolbar.model.searchPlaceholder",
+              })}
               className="rounded-full border-transparent bg-transparent pl-7 pr-7 text-ui-sm hover:border-border focus-visible:border-border focus-visible:bg-transparent compact-web:text-mobile-input-safe"
               onChange={(event) => setSearch({ groupKey: group?.key, query: event.target.value })}
               onKeyDown={(event) => {
@@ -235,7 +246,9 @@ export function ComposerModelMenu({
                 variant="ghost"
                 size="icon-xs"
                 data-testid="composer-model-search-clear"
-                aria-label={intl.formatMessage({ id: "chat.toolbar.model.clearSearch" })}
+                aria-label={intl.formatMessage({
+                  id: "chat.toolbar.model.clearSearch",
+                })}
                 className="absolute right-1 top-1/2 -translate-y-1/2 rounded-full text-foreground-subtlest hover:bg-transparent hover:text-foreground-subtle focus-visible:border-border"
                 onClick={() => {
                   setSearch({ groupKey: group?.key, query: "" });
@@ -331,7 +344,10 @@ export function ComposerModelMenu({
                                 >
                                   <span
                                     className="block rounded-full bg-white"
-                                    style={{ width: bubble.size, height: bubble.size }}
+                                    style={{
+                                      width: bubble.size,
+                                      height: bubble.size,
+                                    }}
                                   />
                                 </span>
                               ),
@@ -355,7 +371,9 @@ export function ComposerModelMenu({
                     </div>
                     <div
                       className="composer-thought-slider-thumb absolute top-0.5 size-7 rounded-full shadow-sm"
-                      style={{ left: `calc((100% - 28px) * ${sliderProgress / 100})` }}
+                      style={{
+                        left: `calc((100% - 28px) * ${sliderProgress / 100})`,
+                      }}
                     />
                   </div>
                   <input
@@ -373,6 +391,7 @@ export function ComposerModelMenu({
                     data-levels={JSON.stringify(options.levels.map((level) => level.value))}
                     className="composer-thought-range absolute inset-0 m-0 h-8 w-full cursor-pointer appearance-none bg-transparent outline-none aria-disabled:cursor-default"
                     onPointerDown={(event) => {
+                      gestureChangedRef.current = false;
                       // 拦截冒泡会让 Radix 的内部点击标记残留，导致第一次外部点击无法关闭菜单。
                       if (sliderDisabled) event.preventDefault();
                     }}
@@ -398,6 +417,7 @@ export function ComposerModelMenu({
                       );
                     }}
                     onKeyDown={(event) => {
+                      gestureChangedRef.current = false;
                       if (sliderDisabled && !["Tab", "Escape"].includes(event.key))
                         event.preventDefault();
                     }}
@@ -414,14 +434,21 @@ export function ComposerModelMenu({
                           "ArrowDown",
                           "PageUp",
                           "PageDown",
-                        ].includes(event.key)
+                        ].includes(event.key) && !gestureChangedRef.current
                       )
                         selectSliderValue(Number(event.currentTarget.value));
+                      gestureChangedRef.current = false;
                     }}
                     onPointerUp={(event) => {
+                      if (!gestureChangedRef.current) selectSliderValue(Number(event.currentTarget.value));
+                      gestureChangedRef.current = false;
+                    }}
+                    onChange={(event) => {
+                      // Codex 等待权威 ACK 时受控值仍可能是旧档位，keyup 再读会提交回退。
+                      // change 已处理的手势不再补交；没有 change 的首档选择仍由结束事件接纳。
+                      gestureChangedRef.current = true;
                       selectSliderValue(Number(event.currentTarget.value));
                     }}
-                    onChange={(event) => selectSliderValue(Number(event.currentTarget.value))}
                   />
                 </div>
               </div>

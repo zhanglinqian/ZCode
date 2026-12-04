@@ -37,6 +37,7 @@ async function fixture(
     script,
     `#!${process.execPath}\n
 const readline = require('node:readline');
+const fs = require('node:fs');
 const send = x => process.stdout.write(JSON.stringify(x)+'\\n');
 let completeApproval;
 readline.createInterface({input:process.stdin}).on('line', line => {
@@ -52,6 +53,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
    send({id:m.id,result:{}});
  }
  if(m.method==='turn/start') {
+   fs.writeFileSync(${JSON.stringify(join(directory!, 'turn.json'))}, JSON.stringify(m.params));
    send({id:m.id,result:{turn:{id:'turn'}}});
    const finish=()=>{
    const item={id:'command-1',type:'commandExecution',command:'printf synthetic',status:'completed',aggregatedOutput:${JSON.stringify(commandOutput)}};
@@ -94,6 +96,13 @@ const request: ModelRequest = {
   ],
 };
 describe("Codex execution protocol", () => {
+  it.each([undefined, "low", "xhigh", "max", "ultra"] as const)("passes explicit effort %s without inventing defaults", async (reasoningEffort) => {
+    const model = await fixture(false, false, { reasoningEffort });
+    for await (const _event of model.streamText(request)) { /* consume */ }
+    const params = JSON.parse(await readFile(join(directory!, "turn.json"), "utf8"));
+    if (reasoningEffort) expect(params.effort).toBe(reasoningEffort);
+    else expect(params).not.toHaveProperty("effort");
+  });
   it("registers before publishing approval and settles the original tool with fresh request IDs", async () => {
     const order: string[] = [];
     const requestIds = new Set<string>();

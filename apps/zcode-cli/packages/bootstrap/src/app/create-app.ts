@@ -1016,6 +1016,7 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
         createCodexEngineModel({
           workspacePath: workingDirectory,
           modelId: selection.modelId,
+          reasoningEffort: selection.reasoningEffort,
           sessionId,
           traceContext,
           mode,

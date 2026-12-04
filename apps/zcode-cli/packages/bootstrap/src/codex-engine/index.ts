@@ -131,6 +131,8 @@ async function* stream(
     const started = await server.request("turn/start", {
       threadId,
       input: history.input,
+      // UI 的档位属于引擎选择；不传时让 Codex 使用自身配置，避免伪造默认强度。
+      ...(options.reasoningEffort ? { effort: options.reasoningEffort } : {}),
     });
     if (!started.turn?.id) throw new Error("Codex did not start a turn");
     turnId = started.turn.id;

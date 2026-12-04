@@ -223,6 +223,8 @@ interface WorkspaceIngestState {
   /** ACK 只证明 admission；首个 logical frame 原子 apply 后才允许把 epoch/seq 当 resume base。 */
   indexHasAppliedBase: boolean;
   configHasAppliedBase: boolean;
+  /** 同代已应用配置的派生投影，供晚订阅者补齐；不回放任务生命周期事件。 */
+  latestConfigEvent: Extract<ZCodeWorkspaceEvent, { type: "workspace_config_options_update" }> | null;
   indexRecovery: TopicRecoveryState | null;
   configRecovery: TopicRecoveryState | null;
   indexRecoveryGeneration: number;
@@ -1186,17 +1188,18 @@ export function createZCodeTaskIndexSyncer(
     }
     // v4 载荷与 ZCodeConfigOption 结构对齐（shared 黄金测试背书），零映射直通，
     // 下游 workspace_config_options_update 消费面（useZCodeConfig 等）不改。
-    getWorkspaceEmitter({
-      workspacePath: state.target.workspacePath,
-      workspaceIdentity: state.target.workspaceIdentity,
-    }).fire({
+    const event: NonNullable<WorkspaceIngestState["latestConfigEvent"]> = {
       type: "workspace_config_options_update",
       workspacePath: state.target.workspacePath,
       workspaceIdentity: state.target.workspaceIdentity,
       configOptions: config.configOptions,
       // Codex 模型目录与 configOptions 同帧下发；旧 CLI 不带该字段时保持缺省。
       ...(config.codexModels ? { codexModels: config.codexModels } : {}),
-    });
+    };
+    // 冷恢复时界面可能晚于快照订阅；只发实时事件会永久丢掉 Codex 档位目录。
+    // 以既有摄入 owner 已接纳的配置补发，不能用定时重试或 UI 自建缓存掩盖漏帧。
+    state.latestConfigEvent = event;
+    getWorkspaceEmitter(state.target).fire(event);
     completeConfigRecoveryFrame(state, deliveryKind);
   }
 
@@ -1611,6 +1614,7 @@ export function createZCodeTaskIndexSyncer(
     const state = workspaceIngests.get(workspaceKey);
     if (!state || state.runtimeGeneration !== generation) return;
     state.runtimeGeneration = null;
+    state.latestConfigEvent = null;
     state.hasActivityBaseline = false;
     reportActiveSessions();
     state.indexSubscriptionGeneration += 1;
@@ -1657,6 +1661,7 @@ export function createZCodeTaskIndexSyncer(
     }
     if (existing.runtimeGeneration === event.runtimeIdentity.generation) return;
     existing.runtimeGeneration = event.runtimeIdentity.generation;
+    existing.latestConfigEvent = null;
     existing.hasActivityBaseline = false;
     reportActiveSessions();
     resubscribeWorkspaceAfterRuntimeRestart(event.workspaceKey);
@@ -1701,6 +1706,7 @@ export function createZCodeTaskIndexSyncer(
       configSeq: 0,
       indexHasAppliedBase: false,
       configHasAppliedBase: false,
+      latestConfigEvent: null,
       indexRecovery: null,
       configRecovery: null,
       indexRecoveryGeneration: 0,
@@ -1842,7 +1848,25 @@ export function createZCodeTaskIndexSyncer(
     onDynamicWorkspaceEvent(workspace: WorkspaceEventInput) {
       // 任务列表挂载会为所有 restored workspace 调用本入口。监听事件不代表
       // 用户使用该 workspace，禁止在这里激活 sessions-index 或启动 Agent。
-      return getWorkspaceEmitter(workspace).event;
+      return (listener) => {
+        const subscription = getWorkspaceEmitter(workspace).event(listener);
+        const key = typeof workspace === "string" ? workspace : resolveWorkspaceKey(workspace);
+        const state = workspaceIngests.get(key);
+        // 先监听再读同一 owner 的已应用快照；不创建订阅、启动 runtime 或回放终态。
+        if (
+          state?.configHasAppliedBase &&
+          state.latestConfigEvent &&
+          (!hasRuntimeLifecycle || state.runtimeGeneration !== null)
+        ) {
+          try {
+            listener(state.latestConfigEvent);
+          } catch (error) {
+            subscription.dispose();
+            throw error;
+          }
+        }
+        return subscription;
+      };
     },
 
     onSessionTerminalEvent: terminalEventEmitter.event,

@@ -13,6 +13,8 @@ import {
   modelSelectionSchema,
   remoteHostIdFromWorkspaceIdentity,
   type ModelSelection,
+  executionEngineSelectionSchema,
+  type ExecutionEngineSelection,
 } from "@zcode/shared";
 import { submissionModeSchema, type SubmissionMode } from "@zcode/shared/zcode-protocol-v4";
 import type { ComposerMentionPrefill } from "@/store/zcodeSessionStoreTypes.js";
@@ -29,6 +31,8 @@ export interface V4ComposerDraft {
   mode?: SubmissionMode;
   planEnabled?: boolean;
   modelSelection?: ModelSelection;
+  /** 新任务草稿的执行引擎意图；正式会话仍以 SessionStore 投影为准。 */
+  executionEngine?: ExecutionEngineSelection;
   updatedAt: number;
 }
 
@@ -256,6 +260,7 @@ function readDraft(value: unknown): V4ComposerDraft | null {
   if (!isRecord(value) || typeof value.text !== "string" || !value.text.trim()) return null;
   const mode = submissionModeSchema.safeParse(value.mode);
   const selection = modelSelectionSchema.safeParse(value.modelSelection);
+  const executionEngine = executionEngineSelectionSchema.safeParse(value.executionEngine);
   // 坏 options 不应连带丢掉可确定的模型身份；不读取旧 provider/model/thought 别名。
   const identity = isRecord(value.modelSelection)
     ? modelSelectionSchema.safeParse({
@@ -296,6 +301,7 @@ function readDraft(value: unknown): V4ComposerDraft | null {
         ? { planEnabled: mode.data === "plan" }
         : {}),
     ...(modelSelection ? { modelSelection } : {}),
+    ...(executionEngine.success ? { executionEngine: executionEngine.data } : {}),
     updatedAt:
       typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt) ? value.updatedAt : 0,
   };

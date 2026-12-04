@@ -1,8 +1,9 @@
 import { z } from "zod";
-import { modelSelectionSchema } from "../model-selection.js";
+import { executionEngineSelectionSchema, modelSelectionSchema } from "../model-selection.js";
 
 export const createSessionRequestedConfigSchema = z.object({
   modelSelection: modelSelectionSchema.optional(),
+  executionEngine: executionEngineSelectionSchema.optional(),
   provider: z.string().optional(),
   model: z.string().optional(),
   thought: z.string().optional(),
