@@ -575,7 +575,7 @@ describe("cold conversation three-source merge", () => {
     expect(merged.usedDurableTranscript).toBe(true);
   });
 
-  it("materializes the persisted cold goal before verifier lifecycle", () => {
+  it("keeps a paused cold goal resumable after replaying an unsuccessful verification", () => {
     const target = {
       sessionID: "s1",
       targetID: "target-1",
@@ -595,12 +595,32 @@ describe("cold conversation three-source merge", () => {
           target: { ...target, objective: "stale memory goal", status: "active" },
         }),
       ],
-      messages: [],
+      messages: [
+        userMessage("u1", "question", 1000, "turn-1"),
+        assistantMessage("a1", "u1", "answer", 1100, "turn-1"),
+      ],
+      goalVerificationEntries: [
+        {
+          payload: {
+            targetId: "target-1",
+            goalIteration: 1,
+            verificationId: "verify-1",
+            status: "completed",
+            anchorAssistantMessageId: "a1",
+            verification: { passed: false, reason: "pending" },
+          },
+          sequenceNumber: 1,
+          timeCreated: 1200,
+        },
+      ],
       sessionId: "s1",
       target,
     } as Parameters<typeof mergeColdConversationEvents>[0]);
 
-    expect(reduce(merged.events).getSnapshot().goal).toMatchObject({
+    const snapshot = reduce(merged.events).getSnapshot();
+    expect(snapshot.availability.resumeGoal.allowed).toBe(true);
+    expect(snapshot.goal?.verifications[0]?.outcome).toBe("notSatisfied");
+    expect(snapshot.goal).toMatchObject({
       objective: "ship the fix",
       status: "paused",
     });

@@ -15,6 +15,8 @@ Add a session-local long-running goal that lets the user or model persist one ob
 
 A goal belongs to the current session. A session has zero or one current goal. Setting a new goal replaces the current slot and creates a new stored `targetId` version. Clearing the goal removes the slot. DB table names, event names, and ZCode app-server `_meta.zcode.target` remain target-shaped compatibility surfaces; user-facing commands and model-visible tools use goal naming.
 
+After cold recovery, a persisted paused goal exposes Resume and preserves its verification history, including earlier unsuccessful iterations.
+
 The TUI command surface is:
 
 - `/goal` reads the current goal.

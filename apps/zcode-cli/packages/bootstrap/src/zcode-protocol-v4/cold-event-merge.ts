@@ -845,16 +845,27 @@ export function mergeColdConversationEvents(input: MergeInput): ColdEventMergeRe
     recordDiagnostic(diagnostics, "cold_merge.unclassified_event_preserved", event);
   });
 
+  const events = insertAtDurableTurnBoundaries({
+    durableEvents,
+    trailingEvents: supplements,
+    turnPrefixEvents: prefixEventsByTurnId,
+    turnTailEvents: boundaryEventsByTurnId,
+  });
+  // 历史 verifier 会把面板改回“未达成”。重放结束后用持久暂停态收口，保留逐轮验证记录。
+  if (input.target?.status === "paused") {
+    events.push({
+      id: "hydrate-goal-paused" as SessionEvent["id"],
+      sessionId: input.target.sessionID,
+      type: SessionEventType.TargetChanged,
+      timestamp: new Date(input.target.time.updated),
+      traceId: "trace-hydration" as SessionEvent["traceId"],
+      sequenceNumber: 0,
+      payload: { action: "status_updated", source: "runtime", target: input.target },
+    });
+  }
   return {
     diagnostics: [...diagnostics.values()],
-    events: resequence(
-      insertAtDurableTurnBoundaries({
-        durableEvents,
-        trailingEvents: supplements,
-        turnPrefixEvents: prefixEventsByTurnId,
-        turnTailEvents: boundaryEventsByTurnId,
-      }),
-    ),
+    events: resequence(events),
     usedDurableTranscript:
       durableMessages.length > 0 || durableGoalEntries.length > 0 || hasPersistedTargetAuthority,
   };
