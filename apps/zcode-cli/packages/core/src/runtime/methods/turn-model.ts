@@ -3,10 +3,13 @@ import {
   SESSION_ENTRY_MODEL_SELECTION,
   type Model,
   type ModelSelection,
+  type SessionEntryInfo,
+  type SessionId,
   type TraceContext,
   type TurnInputIntentMetadata,
 } from "@zcode/contracts";
 import { isHighspeedProviderId } from "@zcode/shared";
+import type { ExecutionEngineSelection } from "@zcode/shared/model-selection";
 import { getCurrentModelInvocationContext } from "../deps.js";
 import type { AgentRuntimeInternal } from "../internal.js";
 import { cloneModelSelection } from "../model-selection.js";
@@ -223,6 +226,46 @@ export async function persistRuntimeModelSelection(
       providerId: selection.providerId,
       status: "failed",
       thoughtLevel: selection.options?.reasoningLevel,
+    });
+  }
+}
+
+export const SESSION_ENTRY_EXECUTION_ENGINE = "runtime/execution_engine";
+
+export function buildExecutionEngineEntry(
+  sessionId: SessionId,
+  selection: ExecutionEngineSelection,
+): SessionEntryInfo {
+  const timestamp = Date.now();
+  return {
+    id: `${sessionId}:execution-engine`,
+    sessionID: sessionId,
+    type: SESSION_ENTRY_EXECUTION_ENGINE,
+    time: { created: timestamp, updated: timestamp },
+    data: selection,
+  };
+}
+
+/**
+ * 首次持久化时补写草稿期已生效的引擎选择（与初始模型选型同构）。
+ * 未持久化的会话切换引擎时只改内存，避免把草稿提前提升为正式任务；
+ * 仍是默认焚诀引擎时不写，恢复路径按「无 entry = zcode」处理。
+ * 写失败与模型选型一致降级为 warn，不阻断首发。
+ */
+export async function persistRuntimeExecutionEngine(
+  runtime: AgentRuntimeInternal,
+): Promise<void> {
+  if (!runtime.sessionStore?.saveSessionEntry) return;
+  const selection = runtime.getExecutionEngine();
+  if (selection.kind === "zcode") return;
+  try {
+    await runtime.sessionStore.saveSessionEntry(buildExecutionEngineEntry(runtime.sessionId, selection));
+  } catch (error) {
+    runtime.logger?.warn("Session execution engine persistence failed", {
+      error: error instanceof Error ? error.message : String(error),
+      event: "session.execution_engine.persist_failed",
+      module: "core.runtime",
+      status: "failed",
     });
   }
 }
