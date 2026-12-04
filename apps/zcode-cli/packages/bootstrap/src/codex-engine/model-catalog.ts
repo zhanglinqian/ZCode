@@ -55,11 +55,23 @@ async function readLive(
           capabilities: { experimentalApi: true },
         });
         server.send({ method: "initialized" });
-        const result: unknown = await server.request("model/list", {});
+        // 随包协议使用 data 分页；旧实现读取 models 会把有效实时目录当成空目录。
+        const entries: unknown[] = [];
+        const seen = new Set<string>();
+        let cursor: string | null = null;
+        do {
+          const response: unknown = await server.request("model/list", cursor ? { cursor } : {});
+          const page = z.object({ data: z.array(z.unknown()), nextCursor: z.string().min(1).nullable() }).safeParse(response);
+          if (!page.success) return null;
+          for (const entry of page.data.data) entries.push(entry);
+          cursor = page.data.nextCursor;
+          if (cursor && seen.has(cursor)) return null;
+          if (cursor) seen.add(cursor);
+        } while (cursor);
         // model/list 条目形如 { id, model: "<slug>", displayName, hidden, isDefault }。
         const parsed = z
           .array(z.object({ id: z.string().min(1), displayName: z.string().optional(), hidden: z.boolean().optional(), supportedReasoningEfforts: z.array(z.object({ reasoningEffort: effortSchema })).optional(), defaultReasoningEffort: effortSchema.optional() }))
-          .safeParse((result as { models?: unknown } | null)?.models ?? []);
+          .safeParse(entries);
         if (!parsed.success) return null;
         return parsed.data
           .filter((entry) => !entry.hidden)

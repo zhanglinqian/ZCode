@@ -9,3 +9,5 @@ Desktop supplies ZCODE_CODEX_BUNDLE_ROOT for its pinned, licensed runtime. Missi
 大工具结果/历史参数超过 30,000 bytes 时用已注入的 ToolArtifactStorePort 保存原件，发送 2,000 字符头尾预览及原件路径；没有路径或落盘失败保留全文。历史投影不改 canonical 数据；实时调用 input 不重复携带 aggregatedOutput。有效的 modelContextWindow 只更新该适配模型实例的容量，未知时保守使用 128,000；Runtime 按模型/mode 复用实例，冷恢复和切换清除观测值。
 
 显式 reasoningEffort 由调用方 executionEngine 选择提供，适配器传入 turn/start.effort；缺省时省略参数，继承 Codex 默认配置。目录保留模型实际支持的档位和默认档位，不从模型名称推断。
+
+实时 model/list 按随包协议读取 data，并沿 nextCursor 取完所有页；重复游标视为无效目录。

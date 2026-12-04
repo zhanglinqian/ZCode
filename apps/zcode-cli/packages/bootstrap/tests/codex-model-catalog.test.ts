@@ -56,7 +56,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     const models = '${live}' === 'empty' ? [] : [
       { id: 'live-visible', model: 'live-visible', displayName: 'Live Visible', hidden: false, supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }, { reasoningEffort: 'max' }, { reasoningEffort: 'ultra' }], defaultReasoningEffort: 'high' },
       { id: 'live-hidden', model: 'live-hidden', displayName: 'Live Hidden', hidden: true },    ];
-    setTimeout(() => send({ id: m.id, result: { models } }), ${options.stallMs ?? 0});
+    setTimeout(() => send({ id: m.id, result: m.params.cursor ? { data: models, nextCursor: null } : { data: [], nextCursor: "second" } }), ${options.stallMs ?? 0});
   }
 });`,
   );
