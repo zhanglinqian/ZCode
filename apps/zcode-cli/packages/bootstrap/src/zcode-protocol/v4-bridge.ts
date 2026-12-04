@@ -47,6 +47,7 @@ import {
   mergeColdConversationEvents,
 } from "../zcode-protocol-v4/cold-event-merge.js";
 import { lookupGlobalCreateSessionCommand } from "../zcode-protocol-v4/create-session-command-fact.js";
+import { createCodexModelCatalog } from "../codex-engine/index.js";
 import type {
   V4CommandCoreHost,
   V4QueuedTurnExecution,
@@ -703,6 +704,8 @@ export function createConversationV4Gateway(
     },
   });
   let nativeExecutor: V4CommandExecutor;
+  // Codex 模型目录的进程内缓存所有者：workspace-config 订阅触发读取，目录模块负责合并与过期。
+  const codexModelCatalog = createCodexModelCatalog();
   const autoDrainRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   // Highspeed 执行材料含临时凭据：只按 session/sourceCommandId 驻留内存，绝不进入
   // TurnSteerQueued、snapshot 或 transcript。CLI 重启后缺失时队列提升自动走原模型。
@@ -1911,6 +1914,7 @@ export function createConversationV4Gateway(
     isDraftSession: (sessionId) => context.sessions.get(sessionId)?.persistence === "deferred",
     // ── workspace-config hook（配置目录订阅种子；live session 快路径，避免临时 app）──
     getWorkspaceConfig: (workspaceId) => buildLiveWorkspaceConfigStateV4(context, workspaceId),
+    getCodexModels: () => codexModelCatalog.get(),
     getStoredSessionSummaries: loadStoredSessionSummaries,
     getWorktreeSessionSummaries: loadWorktreeSessionSummaries,
     refreshLegacySessionSummaries: (workspaceId, legacyTaskIds) =>

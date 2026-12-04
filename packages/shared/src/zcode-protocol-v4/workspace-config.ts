@@ -46,10 +46,22 @@ export const workspaceSlashCommandSchema = z.object({
 });
 export type WorkspaceSlashCommand = z.infer<typeof workspaceSlashCommandSchema>;
 
+// Codex 模型目录：只由目标端 CLI 的 codex-engine 取得（实时 model/list，失败回落内置目录），
+// 经本 topic 下发；当前选择仍在 conversation topic 的 config.executionEngine.modelId。
+// live = 账号实际可用；local = 内置目录兜底。缺省表示尚未取得，界面只显示当前值。
+export const codexModelCatalogSchema = z.object({
+  source: z.enum(["live", "local"]),
+  fetchedAt: z.number().int().nonnegative(),
+  models: z.array(z.object({ id: z.string().min(1), displayName: z.string().optional() }).strict()),
+});
+export type CodexModelCatalog = z.infer<typeof codexModelCatalogSchema>;
+
 // topic 载荷本体：整体替换语义（conflated 最新态，绝不深合并——同一纪律）。
 export const workspaceConfigStateSchema = z.object({
   configOptions: z.array(workspaceConfigOptionSchema),
   slashCommands: z.array(workspaceSlashCommandSchema),
+  // additive：旧发送方不带此字段，接收方按「目录未知」处理。
+  codexModels: codexModelCatalogSchema.optional(),
 });
 export type WorkspaceConfigState = z.infer<typeof workspaceConfigStateSchema>;
 

@@ -5,6 +5,9 @@
  * v4 命令（switchModelConfig 等），本文件不含写路径 hooks。
  */
 import { useShallow } from "zustand/react/shallow";
+import { useEffect } from "react";
+import { useServices } from "@/hooks/useServices.js";
+import type { CodexModelCatalog } from "@zcode/shared/zcode-protocol-v4";
 import { resolveTaskRestorePreloadConfigOptions } from "@/lib/taskModelRecovery.js";
 import {
   getTaskMeta,
@@ -81,4 +84,31 @@ export function useToolbarConfigOptions(
     loading: configOptionsStatus === "loading",
     error: configOptionsStatus === "error",
   };
+}
+
+/**
+ * 订阅当前 workspace 的 Codex 模型目录。
+ * 目录由目标端 CLI 经 workspace-config topic 取得，Host 以 workspace_config_options_update
+ * 下发；这里只把它写进 workspace state，不缓存第二份。旧 CLI 的事件不带该字段，保持 null。
+ */
+export function useWorkspaceCodexModels(
+  workspacePath: string,
+  workspaceIdentity?: string,
+): CodexModelCatalog | null {
+  const setCodexModels = useZCodeSessionStore((state) => state.setCodexModels);
+  const services = useServices();
+  const { zcodeTaskService } = services;
+  useEffect(() => {
+    const subscription = zcodeTaskService.onDynamicWorkspaceEvent({
+      workspacePath,
+      workspaceIdentity,
+    })((event) => {
+      if (event.type !== "workspace_config_options_update" || !event.codexModels) return;
+      setCodexModels(workspacePath, event.codexModels, workspaceIdentity);
+    });
+    return () => subscription.dispose();
+  }, [workspacePath, workspaceIdentity, setCodexModels, zcodeTaskService]);
+  return useZCodeSessionStore(
+    (state) => selectWorkspaceZCodeState(state, workspacePath, workspaceIdentity).codexModels,
+  );
 }

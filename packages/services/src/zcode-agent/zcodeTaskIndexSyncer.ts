@@ -1176,9 +1176,11 @@ export function createZCodeTaskIndexSyncer(
       frame.payload.kind === "snapshot"
         ? frame.payload.snapshot.config
         : frame.payload.deltas.at(-1)?.config;
-    if (!config || config.configOptions.length === 0) {
+    if (!config || (config.configOptions.length === 0 && !config.codexModels)) {
       // 空目录（无 live session 的订阅种子）不下发：下游 useZCodeConfig 收到空
       // configOptions 会把聊天工具栏的模型目录清掉。
+      // 例外：Codex 模型目录与 configOptions 来源不同，会话建立前就可能到达；
+      // 此时仍要下发。当前界面侧该事件的唯一消费方只读 codexModels，不读 configOptions。
       completeConfigRecoveryFrame(state, deliveryKind);
       return;
     }
@@ -1192,6 +1194,8 @@ export function createZCodeTaskIndexSyncer(
       workspacePath: state.target.workspacePath,
       workspaceIdentity: state.target.workspaceIdentity,
       configOptions: config.configOptions,
+      // Codex 模型目录与 configOptions 同帧下发；旧 CLI 不带该字段时保持缺省。
+      ...(config.codexModels ? { codexModels: config.codexModels } : {}),
     });
     completeConfigRecoveryFrame(state, deliveryKind);
   }

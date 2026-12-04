@@ -36,6 +36,20 @@ Desktop Main 为 Host/CLI 注入 ZCODE_CODEX_BUNDLE_ROOT：打包态 resources/t
 
 资源工程回归 3 项、CLI 协议/运行时回归 6 项、打包与签名工程回归 23 项通过，Windows 单独复验运行时选择 2 项通过。根 pnpm typecheck / pnpm lint、bootstrap 类型检查、适配器专项 Lint 与 architecture:check --changed 通过。CLI 全量 typecheck 仍在未改动的 packages/cli/src/protocol-lifecycle.ts 三处 TS2349 失败；CLI 独立 lint 入口仍因没有选中文件后的输出解析失败。affected engineering 自动选择全部工程套件而跳过，本次显式运行上述 23 项，不视为全量通过。未在本次生成、签署或发布新的正式安装包。
 
+## 模型目录（2026-12-03）
+
+codex-engine 模块新增只读目录查询，产品规则见根目录 `documents/方案设计/Codex会话内双向切换方案.md`「Codex 模型下拉框」。
+
+- `resolveCodexRuntime` 复用同一入口解析与 PATH 注入，不在别处读取 `ZCODE_CODEX_BIN` / bundle。
+- 实时：`codex app-server` → `initialize` → `model/list`，只保留未隐藏条目；6 秒超时。进程结束沿用 AppServer 的清理方式（Windows 结束进程树）。
+- 兜底：`codex debug models` 的标准输出是 JSON（`models` 数组，`slug`/`display_name`/`visibility`），同样过滤 `hide`。该子命令不联网、不要求登录。
+- 实时为空、超时、非零退出、输出不可解析一律视为未取得；两者都未取得返回 `null`。
+- 缓存归进程所有：键为可执行路径 + `CODEX_HOME`，有效期 10 分钟，进行中的请求合并。返回值带 `source: "live" | "local"` 与 `fetchedAt`，供界面与验收区分。
+- 目录经 workspace-config topic 的可选字段 `codexModels` 下发：订阅种子先用缓存，取到后由 gateway 以 `{...state, codexModels}` 重新发布。gateway 是重新发布的唯一调用方，目录模块不持有订阅状态。
+- stderr 可能含本机配置与路径，不进入日志。
+
+验证：`tests/codex-model-catalog.test.ts` 用假入口覆盖实时、兜底、双失败、缓存与并发。
+
 ## 附件跨引擎迁移（2026-12-03）
 
 范围是现有会话全部附件的迁移、原件可达与恢复，不承诺所有模型具有相同的多模态理解能力。图片通过 Codex image/input_image 输入；PDF、视频、音频和其他文件保留原件及类型，协议没有原生入口或目标模型能力未验收时使用显式文件引用和已有提取文本，由 Codex 工具读取，不能标为已解析、不能静默删除。资源链接保留原始 URI，工具引用保留名称；assistant 推理签名不跨供应商伪造。

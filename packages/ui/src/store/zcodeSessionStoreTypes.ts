@@ -27,7 +27,11 @@ import {
   type SessionCreateSource,
   type ManagedWorktreeCreation,
 } from "@zcode/shared";
-import type { SessionConfigState, SubmissionMode } from "@zcode/shared/zcode-protocol-v4";
+import type {
+  CodexModelCatalog,
+  SessionConfigState,
+  SubmissionMode,
+} from "@zcode/shared/zcode-protocol-v4";
 import type { ZCodeUiError } from "@/lib/zcodeUiError.js";
 import type {
   AutomationsNavigationTab,
@@ -224,6 +228,11 @@ export interface WorkspaceZCodeUIState {
   configOptionsStatus: ConfigOptionsStatus;
   /** 可用的 slash commands */
   slashCommands: ZCodeSlashCommand[];
+  /**
+   * 目标端 CLI 取得的 Codex 模型目录；null 表示尚未取得。
+   * 只是候选集合，当前选择以会话 config.executionEngine.modelId 为准。
+   */
+  codexModels: CodexModelCatalog | null;
   /** 任务列表版本号，每次创建/删除任务时自增，驱动 TaskList 刷新 */
   taskListVersion: number;
   /** 缓存已拉取的任务列表，避免组件 remount 时闪烁 */
@@ -473,6 +482,11 @@ export interface ZCodeSessionStoreState {
     commands: ZCodeSlashCommand[],
     workspaceIdentity?: string,
   ) => void;
+  setCodexModels: (
+    workspacePath: string,
+    catalog: CodexModelCatalog,
+    workspaceIdentity?: string,
+  ) => void;
   setCurrentModeId: (
     workspacePath: string,
     modeId: string | null,
@@ -583,6 +597,7 @@ export function createDefaultWorkspaceState(
     configOptions: null,
     configOptionsStatus: "idle",
     slashCommands: [],
+    codexModels: null,
     taskListVersion: 0,
     taskListCache: null,
     draftFocusVersion: 0,

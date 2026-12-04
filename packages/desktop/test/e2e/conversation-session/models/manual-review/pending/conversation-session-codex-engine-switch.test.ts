@@ -59,6 +59,50 @@ describe("CX01 Codex engine switch projection and recovery", () => {
       async () => (await picker().getValue()) === "codex" && (await picker().isEnabled()),
       { timeout: 20000, timeoutMsg: "CX01 Codex projection missing" },
     );
+    // 模型是下拉框而不是手填：选中值必须等于会话配置里的权威 modelId（data-authoritative-model）。
+    const modelPicker = () => $('[data-testid="execution-engine-model"]');
+    const authoritativeModel = async () =>
+      (await modelPicker().getAttribute("data-authoritative-model")) ?? "";
+    await browser.waitUntil(async () => (await authoritativeModel()).length > 0, {
+      timeout: 20000,
+      timeoutMsg: "CX01 Codex engine config missing",
+    });
+    const currentCodexModel = await authoritativeModel();
+    expect(await modelPicker().getTagName()).toBe("select");
+    expect(String(await modelPicker().getValue())).toBe(currentCodexModel);
+    expect(((await modelPicker().getAttribute("data-model-ids")) ?? "").split(",")).toContain(
+      currentCodexModel,
+    );
+    if (process.env.FENJUE_E2E_CODEX_REAL === "1") {
+      // 真实 Codex 可用时目录会异步到达：出现当前值以外的选项后选一个，权威投影必须跟着变。
+      const alternatives = async () =>
+        ((await modelPicker().getAttribute("data-model-ids")) ?? "")
+          .split(",")
+          .filter((value) => value && value !== currentCodexModel);
+      await browser
+        .waitUntil(async () => (await alternatives()).length > 0, {
+          timeout: 45000,
+          timeoutMsg: "CX01 Codex model catalog missing",
+        })
+        .catch(async (error: unknown) => {
+          throw new Error(
+            `${error instanceof Error ? error.message : String(error)}; ids=${(await modelPicker().getAttribute("data-model-ids")) ?? ""}`,
+          );
+        });
+      await modelPicker().waitForEnabled({ timeout: 20000 });
+      const alternative = (await alternatives())[0]!;
+      const selectModel = async (modelId: string) => {
+        await modelPicker().waitForEnabled({ timeout: 20000 });
+        await modelPicker().selectByAttribute("value", modelId);
+        await browser.waitUntil(async () => (await authoritativeModel()) === modelId, {
+          timeout: 20000,
+          timeoutMsg: `CX01 Codex model ${modelId} not applied`,
+        });
+      };
+      await selectModel(alternative);
+      // 后续审批与续聊段沿用原模型。
+      await selectModel(currentCodexModel);
+    }
     await browser.refresh();
     await waitForDefaultWorkspaceReady(30000);
     await selectV4TaskById(sessionId);

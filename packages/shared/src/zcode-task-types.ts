@@ -202,6 +202,11 @@ export interface ZCodeWorkspaceConfigOptionsUpdate {
    */
   workspaceIdentity?: string;
   configOptions: ZCodeConfigOption[];
+  /**
+   * 目标端 CLI 取得的 Codex 模型目录（随 workspace-config topic 一起下发）。
+   * 缺省表示尚未取得或来源不支持，界面按「目录未知」处理，不清空已有下拉选项以外的状态。
+   */
+  codexModels?: import("./zcode-protocol-v4/workspace-config.js").CodexModelCatalog;
 }
 
 export interface ZCodeWorkspaceTaskListChanged {

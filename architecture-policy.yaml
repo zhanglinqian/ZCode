@@ -2125,7 +2125,7 @@ modules:
     roots:
       - apps/zcode-cli/packages/bootstrap/src/codex-engine
     managed: true
-    requires: [ zcode-cli ]
+    requires: [ shared, zcode-cli ]
     publicEntrypoints:
       - apps/zcode-cli/packages/bootstrap/src/codex-engine/index.ts
       - apps/zcode-cli/packages/bootstrap/src/codex-engine/contract.ts

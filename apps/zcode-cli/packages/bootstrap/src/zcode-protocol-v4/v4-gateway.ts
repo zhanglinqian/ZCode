@@ -77,6 +77,7 @@ import type {
   V4ConversationWorkflowRunEventsResult,
   V4ConversationWorkflowRunsResult,
   V4ConversationRowsRangeResult,
+  CodexModelCatalog,
   WorkspaceConfigState,
   WorkspaceConfigTopicFrame,
   ConversationTelemetryFact,
@@ -339,6 +340,12 @@ export interface V4GatewayHost {
   getWorkspaceConfig?(
     workspaceId: string,
   ): Promise<WorkspaceConfigState | null> | WorkspaceConfigState | null;
+  /**
+   * Codex 模型目录：由 CLI 的 codex-engine 取得并缓存（实时 model/list，未取得回落内置目录）。
+   * 只在 workspace-config 订阅/重订阅时触发，未阻塞订阅应答。
+   * 未实现（旧宿主 / 测试桩）→ workspace-config 不带 codexModels。
+   */
+  getCodexModels?(): Promise<CodexModelCatalog | null> | CodexModelCatalog | null;
   readBackgroundBashOutput?(sessionId: string, workId: string): Promise<BackgroundBashOutputResult>;
   /** 执行 accepted 命令的副作用；返回值进 ACK.result（fork/createSession 带 sessionId）。 */
   executeCommand(
@@ -632,6 +639,10 @@ export class ConversationV4Gateway {
   private readonly indexPublishers = new SessionsIndexPublisherRegistry();
   /** workspace-config：workspaceId → 配置目录 publisher（conflated 整体替换态）。 */
   private readonly configPublishers = new Map<string, WorkspaceConfigPublisher>();
+  /** 各 workspace 已取得的 Codex 模型目录；宿主重发配置时由 gateway 并回，宿主不必携带。 */
+  private readonly codexModelCatalogs = new Map<string, CodexModelCatalog>();
+  /** 正在刷新 Codex 模型目录的 workspace（同一 workspace 只保留一次刷新）。 */
+  private readonly codexModelRefreshes = new Set<string>();
   /** 已完成首次 hydration 的 session（避免重复重建 / 双计，见 hydratePublisher）。 */
   private readonly hydratedSessions = new Set<string>();
   /** 首次 hydration 按 session 单飞；并发 pane 共享同一份重建结果。 */
@@ -1536,6 +1547,10 @@ export class ConversationV4Gateway {
    */
   publishWorkspaceConfig(workspaceId: string, state: WorkspaceConfigState): void {
     if (this.disposed) return;
+    // 目录与 configOptions 的来源不同：宿主构建的配置不带它，这里并回已取得的最新目录，
+    // 避免一次配置重发把下拉框选项清空。
+    const codexModels = state.codexModels ?? this.codexModelCatalogs.get(workspaceId);
+    if (codexModels) state = { ...state, codexModels };
     let publisher = this.configPublishers.get(workspaceId);
     if (!publisher) {
       publisher = new WorkspaceConfigPublisher(
@@ -1557,10 +1572,52 @@ export class ConversationV4Gateway {
     return (await this.host.getWorkspaceConfig(workspaceId)) ?? null;
   }
 
-  /** 建/取某 workspace 的 config publisher；建时经宿主钩子拉取当前目录作种子。 */
+  /**
+   * 刷新某 workspace 的 Codex 模型目录并在取得后重新发布。宿主钩子自带缓存与并发合并：
+   * 缓存新鲜时立即返回，过期则在后台重取；订阅应答从不等待它。
+   * 刷新期间 workspace 被重新订阅只复用同一次刷新；dispose 后到达的结果丢弃。
+   */
+  private refreshCodexModels(workspaceId: string): void {
+    if (this.disposed || !this.host.getCodexModels || this.codexModelRefreshes.has(workspaceId))
+      return;
+    this.codexModelRefreshes.add(workspaceId);
+    let pending: Promise<CodexModelCatalog | null>;
+    try {
+      pending = Promise.resolve(this.host.getCodexModels());
+    } catch {
+      this.codexModelRefreshes.delete(workspaceId);
+      return;
+    }
+    void pending
+      .then((catalog) => {
+        if (this.disposed || !catalog) return;
+        const previous = this.codexModelCatalogs.get(workspaceId);
+        if (
+          previous &&
+          previous.source === catalog.source &&
+          previous.fetchedAt === catalog.fetchedAt &&
+          JSON.stringify(previous.models) === JSON.stringify(catalog.models)
+        )
+          return;
+        this.codexModelCatalogs.set(workspaceId, catalog);
+        const publisher = this.configPublishers.get(workspaceId);
+        // 订阅可能已被注销：只留目录，下次订阅的种子里再带出去。
+        if (publisher) this.publishWorkspaceConfig(workspaceId, publisher.getState());
+      })
+      .catch((error) => this.host.onError?.("v4.workspaceConfig.codexModels", error))
+      .finally(() => this.codexModelRefreshes.delete(workspaceId));
+  }
+
+  /**
+   * 建/取某 workspace 的 config publisher；建时经宿主钩子拉取当前目录作种子。
+   * 种子立即带出已缓存的 Codex 模型目录，并在后台按需刷新（不阻塞订阅）。
+   */
   private async ensureConfigPublisher(workspaceId: string): Promise<WorkspaceConfigPublisher> {
     const existing = this.configPublishers.get(workspaceId);
-    if (existing) return existing;
+    if (existing) {
+      this.refreshCodexModels(workspaceId);
+      return existing;
+    }
     const publisher = new WorkspaceConfigPublisher(
       workspaceId,
       this.createLogEpoch(`workspace-config/${workspaceId}`),
@@ -1570,11 +1627,13 @@ export class ConversationV4Gateway {
       this.host.onError?.("v4.workspaceConfig.seed", error);
       return null;
     });
-    if (seed) publisher.publish(seed);
+    const catalog = this.codexModelCatalogs.get(workspaceId);
+    if (seed) publisher.publish(catalog ? { ...seed, codexModels: catalog } : seed);
     // await 期间的并发订阅可能已注册同 workspace publisher → 以先注册者为准。
     const raced = this.configPublishers.get(workspaceId);
     if (raced) return raced;
     this.configPublishers.set(workspaceId, publisher);
+    this.refreshCodexModels(workspaceId);
     return publisher;
   }
 
@@ -3193,6 +3252,8 @@ export class ConversationV4Gateway {
     this.projectionFaultedSessions.clear();
     this.indexPublishers.dispose();
     this.configPublishers.clear();
+    this.codexModelCatalogs.clear();
+    this.codexModelRefreshes.clear();
     this.pausedConnections.clear();
   }
 

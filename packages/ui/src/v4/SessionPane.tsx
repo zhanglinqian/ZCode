@@ -1,6 +1,7 @@
 import { GitBranchActionsHost } from "@/GitBranchSwitcher.js";
 import { completeNewModelSelection } from "@zcode/provider";
 import { useSubagents } from "@/hooks/useSubagents.js";
+import { useWorkspaceCodexModels } from "@/hooks/useZCodeConfig.js";
 import { ToolPresentationCapabilitiesProvider } from "@/ToolCallBlocks/presentationCapabilities.js";
 import { V4_PRIMARY_PANE_ID } from "@/v4/paneLayoutStore.js";
 import { useConfirmDialog } from "@/hooks/useConfirmDialog.js";
@@ -5034,21 +5035,34 @@ export function SessionPane({
   useEffect(() => {
     setCodexModelId(currentCodexModel);
   }, [sessionId, currentCodexModel]);
+  const codexModelCatalog = useWorkspaceCodexModels(workspacePath, workspaceIdentity);
+  const codexModelOptions = useMemo(() => {
+    // 目录只是候选；会话当前在用的 ID 必须始终可选，老会话不因换控件丢配置。
+    const labels = new Map<string, string>();
+    for (const model of codexModelCatalog?.models ?? [])
+      labels.set(model.id, model.displayName ?? model.id);
+    if (!labels.has(codexModelId)) labels.set(codexModelId, codexModelId);
+    return [...labels];
+  }, [codexModelCatalog, codexModelId]);
   const switchExecutionEngine = useCallback(
-    async (kind: "zcode" | "codex") => {
-      if (!sessionId || engineFlightsRef.current.has(sessionId)) return;
+    async (kind: "zcode" | "codex", modelId = codexModelId): Promise<boolean> => {
+      if (!sessionId || engineFlightsRef.current.has(sessionId)) return false;
       const targetSessionId = sessionId;
       engineFlightsRef.current.add(targetSessionId);
       refreshEngineFlights((value) => value + 1);
       try {
-        const selection = kind === "codex" ? { kind, modelId: codexModelId.trim() } : { kind };
+        // Bug 原因：下拉框 onChange 里先 setState 再调用本函数，闭包里仍是上一次的模型，
+        // 发出去的等于没切。选中值必须由调用方直接传入，不能依赖 state 闭包。
+        const selection = kind === "codex" ? { kind, modelId: modelId.trim() } : { kind };
         const ack = await configCommandBarrier.enqueue(() =>
           dispatchConfigCas("switchExecutionEngine", { selection }, { targetSessionId }),
         );
         if (!ack || !["accepted", "noop", "duplicate"].includes(ack.status))
           throw new Error("Execution engine switch failed");
+        return true;
       } catch {
         toast(intl.formatMessage({ id: "chat.engine.switchFailed" }), { variant: "warning" });
+        return false;
       } finally {
         engineFlightsRef.current.delete(targetSessionId);
         refreshEngineFlights((value) => value + 1);
@@ -6804,8 +6818,12 @@ export function SessionPane({
               <option value="zcode">{intl.formatMessage({ id: "chat.engine.native" })}</option>
               <option value="codex">Codex CLI</option>
             </select>
-            <input
+            <select
               data-testid="execution-engine-model"
+              data-model-ids={codexModelOptions.map(([id]) => id).join(",")}
+              data-authoritative-model={
+                currentEngine?.kind === "codex" ? currentEngine.modelId : ""
+              }
               aria-label={intl.formatMessage({ id: "chat.engine.codexModel" })}
               className="min-w-0 max-w-48 rounded-md border border-input-border bg-input px-2 py-1 text-ui-sm"
               value={codexModelId}
@@ -6813,21 +6831,26 @@ export function SessionPane({
                 !runtimeReady ||
                 !remoteAvailable ||
                 isRunning ||
+                // 目录到达前只有当前值一个选项，没有可切换的内容。
+                codexModelOptions.length <= 1 ||
                 engineFlightsRef.current.has(sessionId)
               }
-              onChange={(event) => setCodexModelId(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && currentEngine?.kind === "codex")
-                  void switchExecutionEngine("codex");
+              onChange={(event) => {
+                const next = event.target.value;
+                setCodexModelId(next);
+                if (currentEngine?.kind !== "codex") return;
+                // 下拉框已先显示新值；切换未被接受时还原为权威值，界面不能停在未生效的选择上。
+                void switchExecutionEngine("codex", next).then((applied) => {
+                  if (!applied) setCodexModelId(currentEngine.modelId);
+                });
               }}
-              onBlur={() => {
-                if (
-                  currentEngine?.kind === "codex" &&
-                  codexModelId.trim() !== currentEngine.modelId
-                )
-                  void switchExecutionEngine("codex");
-              }}
-            />
+            >
+              {codexModelOptions.map(([id, label]) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
+              ))}
+            </select>
           </div>
         ) : null}
         {effectiveDropTargetController?.active ? (

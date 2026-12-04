@@ -1,5 +1,6 @@
 import type { DraftPluginUiOpenRequest } from "@/plugin-ui/contract.js";
 import type { ManagedWorktreeCreation, SessionCreateSource } from "@zcode/shared";
+import type { CodexModelCatalog } from "@zcode/shared/zcode-protocol-v4";
 /* eslint-disable max-lines -- workspace 级状态动作集中在同一 slice，先保持收口便于维护。 */
 import {
   buildNativeSupplierKey,
@@ -905,6 +906,26 @@ export function createWorkspaceSlice(set: SetFn) {
             ...current,
             slashCommands: commands,
           }),
+          workspaceIdentity,
+        ),
+      );
+    },
+
+    setCodexModels: (
+      workspacePath: string,
+      catalog: CodexModelCatalog,
+      workspaceIdentity?: string,
+    ) => {
+      set((state) =>
+        updateWorkspaceState(
+          state,
+          workspacePath,
+          (current) =>
+            // 目录未变不产生新的 workspace 级通知，避免订阅方反复重渲染。
+            current.codexModels?.fetchedAt === catalog.fetchedAt &&
+            current.codexModels.source === catalog.source
+              ? current
+              : { ...current, codexModels: catalog },
           workspaceIdentity,
         ),
       );

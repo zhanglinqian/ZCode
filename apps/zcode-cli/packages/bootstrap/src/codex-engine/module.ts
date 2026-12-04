@@ -4,7 +4,7 @@
  */
 export const cliCodexEngineModule = {
   id: "cli-codex-engine",
-  requires: ["zcode-cli"],
+  requires: ["shared", "zcode-cli"],
   provides: ["cli-codex-engine"],
   publicEntrypoints: ["index.ts", "contract.ts"],
 } as const;
