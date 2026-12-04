@@ -56,7 +56,30 @@ Codex 自行执行工具，结果标记 providerExecuted，焚诀不能二次执
 
 ## 桌面交互
 
-会话顶部提供执行引擎选择和 Codex 模型 ID；仅已建立的可写会话展示。使用 V4 switchExecutionEngine CAS 命令及既有 config barrier，配置以权威投影为准；失败显示提示，不乐观切换。data-testid：execution-engine-select、execution-engine-model。
+会话顶部提供执行引擎选择和 Codex 模型下拉框；仅已建立的可写会话展示。使用 V4 switchExecutionEngine CAS 命令及既有 config barrier，配置以权威投影为准；失败显示提示，不乐观切换。data-testid：execution-engine-select、execution-engine-model。
+
+### Codex 模型下拉框（2026-12-03）
+
+- **只能选，不能手填**。`execution-engine-model` 是原生 `<select>`，选项来自 Codex 模型目录；界面不再接受自由文本。提交的仍是模型 ID 字符串，切换规则与之前相同。
+- **当前选择的所有者是会话配置** `config.executionEngine.modelId`。目录只是候选集合；两者不一致时以会话配置为准，并把当前 ID 强制并入选项，已有会话不因换控件而丢失配置。
+- **目录来源**（只在 CLI 的 codex-engine 模块内取得，沿既有 workspace-config topic 的可选字段 `codexModels` 下发，不新开请求通道）：
+  1. **实时**：启动一次 `codex app-server`，调用 `model/list`，取未隐藏的模型。反映账号实际可用情况；需要目标端联网，超时或失败按未取得处理。
+  2. **本地目录兜底**：实时未取得时，用 `codex debug models` 输出的内置目录里未隐藏的模型。离线、未登录均可用。
+  3. 两者都取不到：`codexModels` 缺省，界面下拉框只显示当前值并禁用。
+- **时序与缓存**：
+  ```text
+  UI 订阅 workspace-config
+    → CLI 用已有缓存应答（无缓存则本帧不带 codexModels）
+    → CLI 异步取目录：实时(≤6s) 失败/为空 → 本地目录
+    → CLI 以新目录重新发布 config.updated（conflated，整体替换）
+    → Host 同步器随 workspace_config_options_update 下发 → UI store → 下拉框展开选项
+  ```
+  缓存归 CLI 进程所有，有效期 10 分钟；并发请求合并为一次；每次新建订阅时若缓存过期则后台刷新。目录到达前界面不阻塞、不轮询。
+- **Host 同步器的空目录过滤**：`workspace_config_options_update` 原本在 `configOptions` 为空时整帧不下发（防止清空工具栏模型目录）。带 `codexModels` 的帧不受此过滤：目录可能先于 live session 到达。界面侧该事件当前只有模型下拉框一个消费方，且只读 `codexModels`。
+- **过滤**：隐藏条目不进入目录。下拉框显示展示名，缺失时显示 ID。
+- **投递边界不变**：桌面 `desktop-continuous` 直播，手机 `web-remote-replayable` 走 snapshot + gap repair，与同一 owner、同一 seq。
+- **验收**：CX01 候选改为断言 `execution-engine-model` 是下拉框、选项含当前模型 ID、切换后权威投影更新；CLI 回归用假 Codex 入口覆盖「实时成功」「实时失败回落本地目录」「两者皆失败返回空」「并发合并与缓存」。真实运行时场景：本机已安装包的内置 Codex 在无代理环境实时超时，应回落到本地目录并可完成切换。
+- **不做**：不在 UI 或 Host 另存第二份模型目录；不校验所选 ID 是否在账号可用集合内（Codex 会在回合内报错，界面照常显示失败）。
 
 CX01 候选维护在 conversation-session/models/manual-review/pending；验收同一 session 双向选择、历史不变、renderer 重开恢复。模型真实语义由独立 CLI 探针补足。
 
