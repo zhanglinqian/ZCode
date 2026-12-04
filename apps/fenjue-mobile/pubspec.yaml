@@ -107,6 +107,9 @@ flutter:
 
 
 
+
+
+
   # BEGIN GENERATED WEB ASSETS
   assets:
     - assets/web/

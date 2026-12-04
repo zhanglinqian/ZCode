@@ -24,6 +24,7 @@ const localCatalogSchema = z.object({
 });
 
 export interface CodexModelCatalogOptions {
+  onLiveFailure?: (event: { stage: string; reason: string; elapsedMs: number; stageMs: number }) => void;
   ttlMs?: number;
   liveTimeoutMs?: number;
   now?: () => number;
@@ -41,12 +42,18 @@ export interface CodexModelCatalogReader {
 async function readLive(
   runtime: { executable: string; additionalPath?: string },
   timeoutMs: number,
+  onFailure: CodexModelCatalogOptions["onLiveFailure"],
 ): Promise<CodexModelCatalog["models"] | null> {
+  const start = performance.now();
+  let stageStart = start;
+  let stage = "initialize";
+  let reason = "rpc-error";
+  let succeeded = false;
   const server = new AppServer(process.cwd(), runtime);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const timeout = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), timeoutMs);
+      timer = setTimeout(() => { reason = "timeout"; resolve(null); }, timeoutMs);
     });
     const models = await Promise.race([
       (async () => {
@@ -54,6 +61,8 @@ async function readLive(
           clientInfo: { name: "fenjue_model_catalog", version: "1" },
           capabilities: { experimentalApi: true },
         });
+        stage = "model/list";
+        stageStart = performance.now();
         server.send({ method: "initialized" });
         // 随包协议使用 data 分页；旧实现读取 models 会把有效实时目录当成空目录。
         const entries: unknown[] = [];
@@ -62,28 +71,34 @@ async function readLive(
         do {
           const response: unknown = await server.request("model/list", cursor ? { cursor } : {});
           const page = z.object({ data: z.array(z.unknown()), nextCursor: z.string().min(1).nullable() }).safeParse(response);
-          if (!page.success) return null;
+          if (!page.success) { reason = "invalid-page"; return null; }
           for (const entry of page.data.data) entries.push(entry);
           cursor = page.data.nextCursor;
-          if (cursor && seen.has(cursor)) return null;
+          if (cursor && seen.has(cursor)) { reason = "repeated-cursor"; return null; }
           if (cursor) seen.add(cursor);
         } while (cursor);
         // model/list 条目形如 { id, model: "<slug>", displayName, hidden, isDefault }。
         const parsed = z
           .array(z.object({ id: z.string().min(1), displayName: z.string().optional(), hidden: z.boolean().optional(), supportedReasoningEfforts: z.array(z.object({ reasoningEffort: effortSchema })).optional(), defaultReasoningEffort: effortSchema.optional() }))
           .safeParse(entries);
-        if (!parsed.success) return null;
+        if (!parsed.success) { reason = "invalid-model"; return null; }
+        reason = "empty";
         return parsed.data
           .filter((entry) => !entry.hidden)
           .map((entry) => ({ id: entry.id, displayName: entry.displayName, ...(entry.supportedReasoningEfforts ? { reasoningEfforts: entry.supportedReasoningEfforts.map((item) => item.reasoningEffort) } : {}), ...(entry.defaultReasoningEffort ? { defaultReasoningEffort: entry.defaultReasoningEffort } : {}) }));
       })(),
       timeout,
     ]);
+    succeeded = Boolean(models?.length);
     return models && models.length > 0 ? models : null;
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
+    if (!succeeded) {
+      const end = performance.now();
+      onFailure?.({ stage, reason, elapsedMs: Math.round(end - start), stageMs: Math.round(end - stageStart) });
+    }
     await server.close().catch(() => undefined);
   }
 }
@@ -141,7 +156,7 @@ export function createCodexModelCatalog(options: CodexModelCatalogOptions = {}):
     const fetchedAt = now();
     try {
       const runtime = await resolveRuntime();
-      const live = await readLive(runtime, liveTimeoutMs);
+      const live = await readLive(runtime, liveTimeoutMs, options.onLiveFailure);
       const entries = live ?? (await readLocal(runtime, liveTimeoutMs));
       // 目录为空与未取得等价：界面不能把「没有任何模型」当成一份有效目录。
       cached =

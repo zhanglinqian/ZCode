@@ -13,3 +13,9 @@ Desktop supplies ZCODE_CODEX_BUNDLE_ROOT for its pinned, licensed runtime. Missi
 实时 model/list 按随包协议读取 data，并沿 nextCursor 取完所有页；重复游标视为无效目录。
 
 实时目录沿用正常 TTL，本地兜底最多缓存 30 秒，两路失败后退避 5 秒。期限自本轮查询完成起算，到期后由下一次 get 触发刷新。
+
+实时目录回退时报告一次失败阶段、原因和耗时，不携带原始响应。
+
+活动回合取消后最多等待一秒进入终态，超期回收该轮进程。
+
+历史投影的大文本原件按会话、媒体类型和内容寻址。并发及冷恢复复用同一完整文件，缺失时原子重建。

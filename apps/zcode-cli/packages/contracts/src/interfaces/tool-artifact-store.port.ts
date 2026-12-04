@@ -13,6 +13,7 @@ export interface ToolArtifactWriteRequest {
   toolCallId: ToolCallId | string;
   toolName: string;
   content: string;
+  contentAddressed?: boolean;
   contentType?: string;
   retention?: ToolArtifactRetention;
   trace?: TraceContext;

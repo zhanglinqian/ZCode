@@ -15,6 +15,24 @@ describe("Node tool artifact store", () => {
     resetStorageFsFaultInjectorForTests();
   });
 
+  it("reuses projected history across concurrent writes and cold recovery", async () => {
+    const rootDir = await mkdtemp(join(tmpdir(), "zcode-history-"));
+    try {
+      const store = createNodeToolArtifactStore({ rootDir, imageCacheRootDir: join(rootDir, "images"), videoCacheRootDir: join(rootDir, "videos") });
+      const input = { sessionId: createSessionId("history"), toolCallId: "call", toolName: "read",
+        content: "x".repeat(100_000), contentAddressed: true };
+      const [a, b] = await Promise.all([store.writeToolResultArtifact(input), store.writeToolResultArtifact(input)]);
+      expect(a.path).toEqual(b.path);
+      expect(await readdir(dirname(a.path!))).toHaveLength(1);
+      await unlink(a.path!);
+      const recovered = await createNodeToolArtifactStore({ rootDir, imageCacheRootDir: join(rootDir, "images"), videoCacheRootDir: join(rootDir, "videos") }).writeToolResultArtifact(input);
+      expect(recovered.uri).toBe(a.uri);
+      expect(await readFile(recovered.path!, "utf8")).toBe(input.content);
+    } finally {
+      await rm(rootDir, { recursive: true, force: true });
+    }
+  });
+
   it("persists tool result artifacts under a session directory", async () => {
     const rootDir = await mkdtemp(join(tmpdir(), "zcode-tool-artifacts-"));
     const store = createNodeToolArtifactStore({

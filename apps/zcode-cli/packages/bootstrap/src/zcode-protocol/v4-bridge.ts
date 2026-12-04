@@ -705,7 +705,9 @@ export function createConversationV4Gateway(
   });
   let nativeExecutor: V4CommandExecutor;
   // Codex 模型目录的进程内缓存所有者：workspace-config 订阅触发读取，目录模块负责合并与过期。
-  const codexModelCatalog = createCodexModelCatalog();
+  const codexModelCatalog = createCodexModelCatalog({
+    onLiveFailure: (event) => context.logger?.warn("Codex live model catalog unavailable", event),
+  });
   const autoDrainRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   // Highspeed 执行材料含临时凭据：只按 session/sourceCommandId 驻留内存，绝不进入
   // TurnSteerQueued、snapshot 或 transcript。CLI 重启后缺失时队列提升自动走原模型。

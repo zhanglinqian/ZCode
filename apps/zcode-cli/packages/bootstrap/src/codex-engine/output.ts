@@ -21,6 +21,7 @@ export async function projectCodexToolOutput(
         toolCallId: `codex-output-${createHash("sha256").update(text).digest("hex")}`,
         toolName,
         content: text,
+        contentAddressed: true,
         contentType: "text/plain",
         retention: "session",
       },

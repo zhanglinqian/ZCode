@@ -65,15 +65,18 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   await chmod(executable, 0o755);
   process.env.ZCODE_CODEX_BIN = executable;
   let now = 1_000_000;
+  const failures: {stage: string; reason: string; elapsedMs: number}[] = [];
   return {
+    failures,
     spawnLog: () =>
       (existsSync(count) ? readFileSync(count, "utf8") : "").split("\n").filter(Boolean),
     advance: (ms: number) => {
       now += ms;
     },
     catalog: createCodexModelCatalog({
+      onLiveFailure: (event) => failures.push(event),
       ttlMs: 60_000,
-      liveTimeoutMs: options.liveTimeoutMs ?? 2_000,
+      liveTimeoutMs: options.liveTimeoutMs,
       now: () => now,
     }),
   };
@@ -83,6 +86,7 @@ describe("Codex model catalog", () => {
   it("prefers the live account list and drops hidden entries", async () => {
     const f = await fixture("ok", "ok");
     const catalog = await f.catalog.get();
+    expect(f.failures).toEqual([]);
     expect(catalog).toEqual({
       source: "live",
       fetchedAt: 1_000_000,
@@ -110,6 +114,7 @@ describe("Codex model catalog", () => {
     const f = await fixture("stall", "ok", { liveTimeoutMs: 1_500 });
     const catalog = await f.catalog.get();
     expect(catalog?.source).toBe("local");
+    expect(f.failures).toEqual([expect.objectContaining({ reason: "timeout" })]);
   });
 
   it("returns null when neither source yields a catalog", async () => {

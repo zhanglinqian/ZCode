@@ -66,17 +66,39 @@ export class NodeToolArtifactStore implements ToolArtifactStorePort {
         : new Error("Tool artifact write cancelled");
     }
 
-    const artifactId = `tool-result-${crypto.randomUUID()}`;
     const contentType = request.contentType ?? "application/json";
+    const digest = request.contentAddressed
+      ? createHash("sha256").update(JSON.stringify([request.sessionId, contentType])).update(request.content).digest("hex")
+      : undefined;
+    const artifactId = `tool-result-${digest ?? randomUUID()}`;
     const extension = extensionForContentType(contentType);
     const sessionDir = join(this.rootDir, sanitizePathSegment(request.sessionId));
-    const fileName = `${sanitizePathSegment(String(request.toolCallId))}-${artifactId}${extension}`;
+    const fileName = digest ? `${artifactId}${extension}` : `${sanitizePathSegment(String(request.toolCallId))}-${artifactId}${extension}`;
     const path = join(sessionDir, fileName);
 
     maybeThrowStorageFsFault({ operation: "mkdir", path: sessionDir });
     await mkdir(sessionDir, { recursive: true });
     maybeThrowStorageFsFault({ operation: "writeFile", path });
-    await writeFile(path, request.content, "utf8");
+    if (digest) {
+      // 先写独立临时文件再发布，读者不会看到并发写入的半份历史。
+      try {
+        const handle = await open(path, "r");
+        await handle.close();
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        const temporaryPath = join(sessionDir, randomUUID());
+        try {
+          await writeFile(temporaryPath, request.content, { signal: options?.signal });
+          await rename(temporaryPath, path);
+        } finally {
+          await unlink(temporaryPath).catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== "ENOENT") throw error;
+          });
+        }
+      }
+    } else {
+      await writeFile(path, request.content, "utf8");
+    }
 
     return {
       id: artifactId,

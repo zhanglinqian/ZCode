@@ -102,11 +102,14 @@ async function* stream(
   const server = new AppServer(options.workspacePath, runtime);
   let threadId: string | undefined;
   let turnId: string | undefined;
+  let interruptDeadline: ReturnType<typeof setTimeout> | undefined;
   const abort = () => {
     // 活动回合先走 Codex 中断收口并等待命令结束；初始化未回包时关闭执行副本。
-    if (threadId && turnId)
+    if (threadId && turnId) {
+      // 子进程可能确认中断却不发布终态，取消后须有界回收。
+      interruptDeadline ??= setTimeout(() => void server.close().catch(() => {}), 1000);
       void server.request("turn/interrupt", { threadId, turnId }).catch(() => server.close());
-    else void server.close().catch(() => {});
+    } else void server.close().catch(() => {});
   };
   request.abortSignal?.addEventListener("abort", abort, { once: true });
   const opened = new Set<string>();
@@ -239,6 +242,7 @@ async function* stream(
       }
     }
   } finally {
+    clearTimeout(interruptDeadline);
     request.abortSignal?.removeEventListener("abort", abort);
     await server.close();
   }

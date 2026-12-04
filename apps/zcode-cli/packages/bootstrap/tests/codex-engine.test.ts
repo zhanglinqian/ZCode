@@ -28,6 +28,7 @@ async function fixture(
   overrides: Partial<CodexEngineOptions> = {},
   contextWindow?: unknown,
   commandOutput = "synthetic-output",
+  stallAfterDelta = false,
 ) {
   directory = await mkdtemp(join(tmpdir(), "fenjue-codex-test-"));
   const script = join(directory, "codex.cjs");
@@ -60,6 +61,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
    send({method:'item/started',params:{item:{...item,status:'inProgress'}}});
    send({method:'item/completed',params:{item}});
    send({method:'item/agentMessage/delta',params:{delta:'synthetic-answer'}});
+   if (${stallAfterDelta}) return;
    send({method:'thread/tokenUsage/updated',params:{tokenUsage:{modelContextWindow:${JSON.stringify(contextWindow) ?? "undefined"},last:{inputTokens:5,outputTokens:2,totalTokens:7}}}});
    send({method:'turn/completed',params:{turn:{status:'completed'}}});
    };
@@ -170,6 +172,16 @@ describe("Codex execution protocol", () => {
     });
     expect(events.at(-1)).toMatchObject({ type: "finish", usage: { totalTokens: 7 } });
     await expect(model.generateText(request)).rejects.toThrow("requires streaming");
+  });
+  it("reclaims an active process that ignores interruption", async () => {
+    const model = await fixture(false, false, {}, undefined, undefined, true);
+    const controller = new AbortController();
+    const consume = async () => {
+      for await (const event of model.streamText({ ...request, abortSignal: controller.signal })) {
+        if (event.type === "text_delta") controller.abort();
+      }
+    };
+    await expect(consume()).rejects.toThrow();
   });
   it("cancels stalled initialization and closes its process", async () => {
     const model = await fixture(true);
