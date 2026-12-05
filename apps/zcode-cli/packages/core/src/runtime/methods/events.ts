@@ -23,7 +23,7 @@ import { titleFromInput, slugify, projectIdFromDirectory } from "../helpers/inde
 import type { AgentRuntimeInternal } from "../internal.js";
 import { buildPersistedConversationInputIntent } from "./input-intent-persistence.js";
 import { recordToolUsageFromEvent } from "./usage-observability.js";
-import { persistRuntimeModelSelection } from "./turn-model.js";
+import { persistRuntimeExecutionEngine, persistRuntimeModelSelection } from "./turn-model.js";
 import { writeDynamicWorkflowActivationEntryIfActivated } from "./dynamic-workflow-activation.js";
 import { writeSessionFeaturesEntryAfterFirstPersist } from "../session-features/contract.js";
 import {
@@ -649,6 +649,10 @@ async function persistSession(
     phase = "session_model_selection";
     const initialSelection = this.getSessionModelSelection();
     if (initialSelection) await persistRuntimeModelSelection(this, initialSelection);
+    // 草稿期（未持久化）切换的执行引擎只存在于 runtime 内存，这里随首发补写一次；
+    // 默认焚诀引擎不写，冷恢复按「无 entry = zcode」处理。
+    phase = "session_execution_engine";
+    await persistRuntimeExecutionEngine(this);
     phase = "session_execution_state";
     await this.sessionStore.saveSessionEntry?.(
       buildExecutionStateEntry(this.sessionId, readRuntimeExecutionState(this)),

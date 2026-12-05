@@ -68,6 +68,32 @@ Composer 底栏提供执行引擎选择器，位置紧邻模型选择器左侧�
 - **验收**：CX01 断言引擎选择器位于底栏并在模型选择器左侧；`zcode` 时显示原生模型控件及原生选中值，切到 `codex` 后显示 Codex 下拉框、选中值等于会话权威 `modelId`，目录到达后可选模型且权威值更新；切回 `zcode` 恢复原生模型选择；renderer 重开恢复权威引擎与相应模型显示，历史不变。失败切换不得让 UI 停留在目标引擎。
 - **新任务草稿**：草稿态引擎选择由同一个 `V4ComposerDraft` 持久化（含 Codex modelId），不另建 React/store 状态；原生模型仍由 draft 的 `modelSelection` 所有。遵循现有草稿规则，只有含非空正文的草稿写入 localStorage；空白草稿在当前 pane 生命周期内保留选择。prewarm 只提供 runtime，不拥有用户选择。提交前冻结配置顺序为 Root Draft → `createSession.config.executionEngine` 与 modelSelection → 首条 Submission；若会话创建失败，草稿选择保留；成功后读取 SessionStore 投影。CX01 在发送首条消息前分别切到 Codex 并确认控件联动，再发送，断言首个会话配置/运行引擎为 Codex；切回焚诀后通过现有模型菜单选择原生模型并验证首发沿用该选择。带正文的草稿关闭/重开恢复选择；existing-session CAS 行为保持不变。
 
+### 草稿态引擎切换与持久化时序（2026-12-05）
+
+- **触发场景**：新任务草稿选择 Codex 后首发。UI 在绑定预热会话后、首条输入前先发 `switchExecutionEngine` CAS 把草稿引擎同步到 runtime（`ensureDraftPrewarmConfigBeforeSend`），此时预热会话尚未落过任何输入，`isSessionPersisted()` 为假。
+- **根因**：`setExecutionEngine` 曾把「会话已持久化」当作硬前置，草稿首发必然得到 `Execution engine switch requires a persisted session`，Gateway 归一为 `fault.command.executionFailed`，整轮发送失败。
+- **规则**：`runtime.executionEngine`（内存）是引擎选择的唯一所有者。会话未持久化时切换只改内存，不写 session entry——引擎切换不得把草稿提前提升为正式任务，draft 判定事实源不变。已持久化会话仍立即覆盖写 `runtime/execution_engine`。
+- **落盘时机**：与初始原生模型选型同构。首次 `persistSession` 在会话创建后、首条输入前补写一次 `runtime/execution_engine`（当前引擎非默认 `zcode` 时），冷恢复沿用 `restoreExecutionEngine` 读取，不新增恢复路径。
+- **不变量**：idle / 无排队输入 / 无后台任务守卫、Codex 可用性守卫、独占 foreground promotion lease 全部保留，草稿态不放宽。
+- **可诊断性**：UI 的首发前配置收敛错误必须带上 ACK 的 `message`，不得只显示 `status + reasonCode`。
+
+```mermaid
+sequenceDiagram
+ participant UI as Composer
+ participant Runtime as 预热 AgentRuntime（未持久化）
+ participant Store as SessionStore
+ UI->>Runtime: switchExecutionEngine(codex)
+ Runtime->>Runtime: idle / lease 校验通过，仅更新内存
+ Runtime-->>UI: ModelSelected + accepted
+ UI->>Runtime: sendText
+ Runtime->>Store: createSession + 模型选型
+ Runtime->>Store: 补写 runtime/execution_engine
+ Runtime->>Store: 首条输入
+ Note over Runtime,Store: 之后冷恢复由 restoreExecutionEngine 读回
+```
+
+- **验收**：CLI 回归覆盖「未持久化切换不拒绝且不写 entry → 首发持久化补写 → 冷恢复仍为 Codex」「已持久化会话切换立即写 entry」「默认引擎首发不产生 entry」「Codex 运行时不可用仍拒绝」「entry 写失败只告警不阻断首发」；运行中拒绝切换的守卫代码未改动，沿用既有行为；桌面 CX01 的草稿选 Codex 后首发保持通过。
+
 ### Codex 模型下拉框（2026-12-03）
 
 - **只能选，不能手填**。`execution-engine-model` 是 Composer 底栏的模型菜单按钮，选项来自 Codex 模型目录。草稿和正式会话复用应用菜单的主题、悬停高亮和选中勾选，支持方向键、Enter 选择和 Escape 关闭，长列表在菜单内滚动。CX01 验证菜单按钮及当前项标记，并通过菜单点选验证权威值更新。提交的仍是模型 ID 字符串，切换规则与之前相同。

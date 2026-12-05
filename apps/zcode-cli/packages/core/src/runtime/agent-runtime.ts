@@ -105,6 +105,10 @@ import {
   resolveInitialDynamicWorkflowToolsActivated,
   type DynamicWorkflowActivationSource,
 } from "./methods/dynamic-workflow-activation.js";
+import {
+  buildExecutionEngineEntry,
+  SESSION_ENTRY_EXECUTION_ENGINE,
+} from "./methods/turn-model.js";
 import type {
   ActiveTurnInfo,
   ActiveForegroundExecutionState,
@@ -189,7 +193,7 @@ export class AgentRuntime {
     return this.executionEngineModel.model;
   }
   async restoreExecutionEngine(): Promise<void> {
-    const entries = await this.sessionStore?.sessionEntries?.({ sessionID: this.sessionId, type: "runtime/execution_engine" });
+    const entries = await this.sessionStore?.sessionEntries?.({ sessionID: this.sessionId, type: SESSION_ENTRY_EXECUTION_ENGINE });
     const stored = entries?.at(-1)?.data;
     const value = stored === undefined ? undefined : executionEngineSelectionSchema.parse(stored);
     this.executionEngineModel = undefined;
@@ -205,16 +209,15 @@ export class AgentRuntime {
       throw new Error("Execution engine switch requires a stopped, idle session");
     if (selection.kind === "codex" && (!selection.modelId.trim() || !this.executionEngineModelFactory))
       throw new Error("Codex execution engine is unavailable");
-    if (!this.sessionStore?.saveSessionEntry || !this.isSessionPersisted()) throw new Error("Execution engine switch requires a persisted session");
     const leaseId = `engine-switch:${crypto.randomUUID()}`;
     const lease = this.acquireForegroundPromotionLease({ leaseId, mode: "idle-only", promotedInputId: leaseId });
     if (lease.kind !== "acquired") throw new Error("Execution engine switch conflicts with another operation");
     try {
-    const now = Date.now();
-    await this.sessionStore.saveSessionEntry({
-      id: `${this.sessionId}:execution-engine`, sessionID: this.sessionId, type: "runtime/execution_engine",
-      time: { created: now, updated: now }, data: selection,
-    });
+    // Bug 原因：草稿选 Codex 后首发时，UI 会先对尚未落过输入的预热会话切换引擎，旧守卫要求
+    // 会话已持久化，首发必然失败。未持久化的会话只改内存——写 entry 会把草稿提前提升为正式任务；
+    // 该选择由首次 persistSession 随模型选型一并补写，冷恢复路径不变。
+    if (this.isSessionPersisted() && this.sessionStore?.saveSessionEntry)
+      await this.sessionStore.saveSessionEntry(buildExecutionEngineEntry(this.sessionId, selection));
     this.executionEngine = { ...selection };
     this.executionEngineModel = undefined;
     } finally { this.releaseForegroundPromotionLease(leaseId); }

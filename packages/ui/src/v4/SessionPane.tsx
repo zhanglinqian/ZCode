@@ -5298,7 +5298,10 @@ export function SessionPane({
           return;
         }
         throw new Error(
-          `${type} 未在首发前收敛: ${ack?.status ?? "missing-ack"} ${ack?.reasonCode ?? ""}`,
+          `${type} 未在首发前收敛: ${ack?.status ?? "missing-ack"} ${ack?.reasonCode ?? ""}${
+            // ACK 的 message 才是 handler 的真实原因；归一后的 executionFailed 无法定位问题。
+            ack?.message ? ` ${ack.message}` : ""
+          }`,
         );
       };
 
