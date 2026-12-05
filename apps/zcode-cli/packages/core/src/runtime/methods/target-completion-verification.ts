@@ -261,15 +261,16 @@ async function verifyTargetCompletion(
       await this.pauseActiveTargetForCancellation(modelTraceContext);
       throw error;
     }
-    this.logger?.warn("Goal completion verification failed open", {
+    this.logger?.warn("Goal completion verification request failed", {
       ...traceContextToLogContext(modelTraceContext),
       errorMessage: error instanceof Error ? error.message : String(error),
-      event: "target.completion_verification.failed_open",
+      event: "target.completion_verification.failed_closed",
       module: "core.runtime",
       status: "failed",
       targetId: input.target.targetID,
     });
-    const verification = failOpenGoalCompletionVerification(
+    // 请求失败（例如额度耗尽）没有验收结论，保留 active 以便后续重新验收。
+    const verification = failedGoalCompletionVerification(
       error instanceof Error
         ? `Completion verifier request failed: ${error.message}`
         : "The completion verifier could not confirm that every goal requirement is complete.",

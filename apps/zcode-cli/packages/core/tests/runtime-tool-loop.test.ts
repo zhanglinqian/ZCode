@@ -6615,8 +6615,8 @@ describe("AgentRuntime tool loop", () => {
     }
   });
 
-  it("completes the goal when post-turn completion verification fails open", async () => {
-    const sessionId = createSessionId("runtime-target-verify-error-fail-open");
+  it("keeps the goal active when post-turn verification hits a provider quota limit", async () => {
+    const sessionId = createSessionId("runtime-target-verify-quota-error");
     const eventStore = createTestSessionEventStore();
     const sessionStore = new RecordingSessionStore();
     let modelCallCount = 0;
@@ -6645,7 +6645,15 @@ describe("AgentRuntime tool loop", () => {
                 usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
               };
             }
-            throw createProviderBusyError(providerId);
+            if (modelCallCount === 2) {
+              throw new Error("[1308] Provider usage limit reached");
+            }
+            return {
+              finishReason: "stop",
+              providerMetadata: undefined,
+              text: JSON.stringify({ passed: true, reason: "Target is complete." }),
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            };
           },
         } as never),
         sessionStore,
@@ -6672,19 +6680,26 @@ describe("AgentRuntime tool loop", () => {
 
     expect(result).toBeNull();
     expect(modelCallCount).toBe(2);
-    expect(stored?.status).toBe("complete");
+    expect(stored?.status).toBe("active");
     expect(failedVerification?.payload).toMatchObject({
       goalIteration: 1,
       status: "failed_closed",
       verification: {
-        passed: true,
-        reason: "Completion verifier request failed: model admission concurrency limit exceeded",
+        passed: false,
+        reason: "Completion verifier request failed: [1308] Provider usage limit reached",
       },
     });
     expect(
       ((failedVerification?.payload as any)?.verification as { nextAction?: string } | undefined)
         ?.nextAction,
     ).toBeUndefined();
+
+    await runtime.continueActiveTargetIfIdle({ verifyBeforeContinue: true });
+    expect(modelCallCount).toBe(3);
+    expect(await sessionStore.readTarget({ sessionID: sessionId })).toMatchObject({
+      status: "complete",
+      targetID: stored?.targetID,
+    });
   });
 
   it("projects historical media capability and budget before target completion verification", async () => {
