@@ -12,4 +12,6 @@ ProtectHome=yes
 ProtectSystem=strict
 # 封存要把冻结目录改名进正式目录，切换入口要原子替换 current 下的清单；两者都在站点根内，
 # 且必须与暂存区位于同一文件系统才能原子改名。正式目录须归 fenjue-publisher 所有，公网 Nginx 只读。
-ReadWritePaths=/var/lib/fenjue-publisher /var/www/fenjue-releases
+# 暂存区 Root(/var/www/fenjue-staging) 与正式目录同在 /var/www：systemd 的 ReadWritePaths
+# 对每个路径做独立 bind mount，跨路径 rename 会 EXDEV，封存的原子改名必须在同一挂载内。
+ReadWritePaths=/var/lib/fenjue-publisher /var/www

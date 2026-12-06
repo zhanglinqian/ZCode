@@ -218,7 +218,9 @@ func buildManifest(platform, version string, dir string, handoff bool, includes 
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if handoff && (!matchesAny(rel, includes) || isSignedArtifact(platform, rel)) {
+		// 交接候选只收录顶层文件：Windows 的 filepath.Match 会跨 "/" 匹配，
+		// 宽泛模式会把 win-unpacked 等构建中间目录里的内部 exe 一并带入。
+		if handoff && (strings.Contains(rel, "/") || !matchesAny(filepath.Base(rel), includes) || isSignedArtifact(platform, rel)) {
 			return nil
 		}
 		f, err := os.Open(path)

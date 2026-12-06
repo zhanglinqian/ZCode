@@ -1,5 +1,5 @@
 {
-  "Root": "/var/lib/fenjue-publisher",
+  "Root": "/var/www/fenjue-staging",
   "Web": "/var/www/fenjue-releases",
   "Key": "<base64 of the Ed25519 release manifest public key>",
   "Identities": {

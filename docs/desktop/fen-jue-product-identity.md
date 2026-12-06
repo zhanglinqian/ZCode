@@ -78,7 +78,7 @@ Fen Jue 复用官方增量更新链路（`ManifestUpdateProvider` → blockmap �
 manifest 走 HTTP 无 TLS，sha512 只保证传输完整；mac 自更新会执行任意代码，
 故**发布物（mac zip）必须带 Ed25519 签名**（`zip.sig`，对 zip 原始字节纯消息签名），
 公钥编进 `macSelfUpdate.ts`，验签失败绝不进入安装。私钥在发布方
-`~/.workbuddy/secrets/fenjue-update-ed25519.md`（不入仓库/服务器；泄露 =
+`~/.fenjue-release/secrets/fenjue-update-ed25519.md`（不入仓库/服务器；泄露 =
 可向所有 Fen Jue 客户端推送任意代码）。签名工具
 `packages/desktop/scripts/sign-fenjue-update.mjs <更新zip>`。
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Fen Jue 自更新发布物签名工具：对 mac 更新 zip 计算 sha512 并产 Ed25519 签名（.sig）。
-// 私钥在发布方 ~/.workbuddy/secrets/fenjue-update-ed25519.md（不入仓库/服务器）；
+// 私钥在发布方 ~/.fenjue-release/secrets/fenjue-update-ed25519.md（不入仓库/服务器；2026-12-06 自 ~/.workbuddy 迁出）；
 // 对应公钥编进客户端 packages/desktop/src/main/macSelfUpdate.ts。
 // 用法：node packages/desktop/scripts/sign-fenjue-update.mjs <更新zip路径> [私钥pem路径]
 import { createHash, createPrivateKey, sign as cryptoSign } from "node:crypto";
@@ -15,7 +15,7 @@ if (!zipPath) {
   process.exit(1);
 }
 const keyPath =
-  process.argv[3] ?? resolve(homedir(), ".workbuddy/secrets/fenjue-update-ed25519.md");
+  process.argv[3] ?? resolve(homedir(), ".fenjue-release/secrets/fenjue-update-ed25519.md");
 
 const zipBytes = await readFile(zipPath);
 const digest = createHash("sha512").update(zipBytes).digest("hex");

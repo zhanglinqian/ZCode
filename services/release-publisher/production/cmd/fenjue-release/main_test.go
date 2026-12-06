@@ -178,9 +178,10 @@ func TestBuildManifestRejectsLinks(t *testing.T) {
 	if m.Files[0].SHA256 != hex.EncodeToString(h[:]) || m.Files[0].Size != 3 {
 		t.Fatal("digest or size mismatch")
 	}
-	// 交接模式即使模式再宽，也不会带入签名与入口清单。
+	// 交接模式即使模式再宽，也不会带入签名、入口清单或子目录里的文件。
 	writeFile(t, filepath.Join(dir, "nested", "app.zip.sig"), []byte("sig"))
 	writeFile(t, filepath.Join(dir, "nested", "latest-mac.yml"), []byte("entry"))
+	writeFile(t, filepath.Join(dir, "nested", "inner.exe"), []byte("inner"))
 	handoff, err := buildManifest("macos-arm64", "1", dir, true, []string{"*"})
 	if err != nil || len(handoff.Files) != 1 || handoff.Files[0].Path != "app.zip" || !handoff.Handoff {
 		t.Fatalf("unexpected handoff manifest %#v %v", handoff, err)
