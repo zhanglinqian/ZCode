@@ -25,7 +25,14 @@ cfg = {
 }
 open("/etc/fenjue-publisher/config.json", "w").write(json.dumps(cfg, indent=1))
 PY
-chmod 600 config.json; chown root:root config.json
+chmod 640 config.json; chown root:fenjue-publisher config.json
+# 服务账户要能读到 config（无密钥，仅公钥与序列号）；tls/ 含服务器私钥，保持 700 root。
+# 2026-12-06 实测：目录 700 root 会让服务读不到 config（permission denied）。
+chmod 755 /etc/fenjue-publisher
+
+# 模板缺失或命名不一致时的自愈：upload.conf.in 随二进制一起安装；nginx 模板引用 client-ca.pem。
+[ -f /opt/fenjue-publisher/upload.conf.in ] || { echo "upload.conf.in missing in /opt/fenjue-publisher" >&2; exit 1; }
+[ -f tls/client-ca.pem ] || cp tls/ca.pem tls/client-ca.pem
 
 sed "s/@WG_IPV4@/$wg_ip/" /opt/fenjue-publisher/upload.conf.in > /etc/nginx/sites-available/fenjue-publisher-upload
 ln -sf /etc/nginx/sites-available/fenjue-publisher-upload /etc/nginx/sites-enabled/fenjue-publisher-upload
