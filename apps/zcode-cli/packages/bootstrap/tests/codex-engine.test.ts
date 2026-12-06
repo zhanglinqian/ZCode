@@ -2,7 +2,7 @@ import { mkdtemp, writeFile, readFile, chmod, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createSessionId, createRootTraceContext, type ModelRequest } from "@zcode/contracts";
+import { createSessionId, createRootTraceContext, runWithModelInvocationContext, type ModelRequest } from "@zcode/contracts";
 import { createNodeToolArtifactStore } from "@zcode/adapters";
 import { createCodexEngineModel } from "../src/codex-engine/index.js";
 import type { CodexEngineOptions } from "../src/codex-engine/contract.js";
@@ -29,6 +29,7 @@ async function fixture(
   contextWindow?: unknown,
   commandOutput = "synthetic-output",
   stallAfterDelta = false,
+  textOnly = false,
 ) {
   directory = await mkdtemp(join(tmpdir(), "fenjue-codex-test-"));
   const script = join(directory, "codex.cjs");
@@ -46,7 +47,10 @@ readline.createInterface({input:process.stdin}).on('line', line => {
  if(m.id===900 && m.result) {completeApproval();return;}
  if (${stall}) return;
  if (m.method==='initialize') send({id:m.id,result:{}});
- if (m.method==='thread/start') send({id:m.id,result:{thread:{id:'thread'}}});
+ if (m.method==='thread/start') {
+   fs.writeFileSync(${JSON.stringify(join(directory!, 'thread.json'))}, JSON.stringify(m.params));
+   send({id:m.id,result:{thread:{id:'thread'}}});
+ }
  if (m.method==='thread/inject_items') {
    const call=m.params.items.find(x=>x.type==='function_call');
    const result=m.params.items.find(x=>x.type==='function_call_output');
@@ -58,8 +62,10 @@ readline.createInterface({input:process.stdin}).on('line', line => {
    send({id:m.id,result:{turn:{id:'turn'}}});
    const finish=()=>{
    const item={id:'command-1',type:'commandExecution',command:'printf synthetic',status:'completed',aggregatedOutput:${JSON.stringify(commandOutput)}};
-   send({method:'item/started',params:{item:{...item,status:'inProgress'}}});
-   send({method:'item/completed',params:{item}});
+   if (!${textOnly}) {
+     send({method:'item/started',params:{item:{...item,status:'inProgress'}}});
+     send({method:'item/completed',params:{item}});
+   }
    send({method:'item/agentMessage/delta',params:{delta:'synthetic-answer'}});
    if (${stallAfterDelta}) return;
    send({method:'thread/tokenUsage/updated',params:{tokenUsage:{modelContextWindow:${JSON.stringify(contextWindow) ?? "undefined"},last:{inputTokens:5,outputTokens:2,totalTokens:7}}}});
@@ -98,6 +104,30 @@ const request: ModelRequest = {
   ],
 };
 describe("Codex execution protocol", () => {
+  it("collects goal verification text in an ephemeral read-only thread", async () => {
+    const model = await fixture(false, false, { mode: "yolo" }, undefined, undefined, false, true);
+    const result = await runWithModelInvocationContext(
+      { modelCall: { operation: "goal_completion_verification" } },
+      () => model.generateText(request),
+    );
+    expect(result.text).toBe("synthetic-answer");
+    expect(result.usage.totalTokens).toBe(7);
+    expect(JSON.parse(await readFile(join(directory!, "thread.json"), "utf8"))).toMatchObject({
+      ephemeral: true,
+      approvalPolicy: "never",
+      sandbox: "read-only",
+      model: "synthetic",
+    });
+  });
+
+  it("rejects tool activity during Codex goal verification", async () => {
+    const model = await fixture(false, false, { mode: "yolo" });
+    await expect(runWithModelInvocationContext(
+      { modelCall: { operation: "goal_completion_verification" } },
+      () => model.generateText(request),
+    )).rejects.toThrow("Codex goal verifier attempted to use a tool");
+  });
+
   it.each([undefined, "low", "xhigh", "max", "ultra"] as const)("passes explicit effort %s without inventing defaults", async (reasoningEffort) => {
     const model = await fixture(false, false, { reasoningEffort });
     for await (const _event of model.streamText(request)) { /* consume */ }

@@ -277,3 +277,11 @@ calls retain their own existing policy.
 - Command center parses `/goal` commands locally, then starts goal continuation for set/resume when available.
 - Headless `--target ...` reuses `/goal ...` command semantics and rejects silent replacement without `--target-replace`.
 - Active-turn pause coverage asserts that all completed/cancelled sibling tool results persist before `goal_state_change`, the reminder persists before `TurnComplete(cancelled)`, and a subsequent request retains append-only pause/resume reminders.
+
+### 目标验收的执行引擎
+
+Runtime 在轮次结束验收时读取当前执行引擎。Codex 会话用当前 Codex 模型和登录，在独立临时线程中进行只读验收，禁止审批提权。验收请求不读取或回退到原生模型配置。原生会话沿用原生验收链路。
+
+`轮次结束 → Runtime 读取执行引擎 → 验收请求 → Runtime 持久化通过结论或保留活动目标`
+
+CLI 回归覆盖原生模型请求会报额度错误时 Codex 验收仍能完成，以及 Codex 验收报错后保留同一活动目标供重试。

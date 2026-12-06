@@ -99,8 +99,12 @@ async function verifyTargetCompletion(
 ): Promise<GoalCompletionVerificationOutput> {
   // 目标验证期间也允许切换 session 默认模型；请求、重试和 usage 必须共用
   // 验证开始时的模型快照，不能在 provider 返回后重新读取 Session Selection。
-  const requestedModelSelection = this.getSessionModelSelection();
-  const model = createRuntimeModel(this, { selection: requestedModelSelection });
+  // Codex 会话保留的原生模型仅用于切回原生引擎，目标验收不能消耗它的额度。
+  const engine = this.getExecutionEngine();
+  const model = engine.kind === "codex"
+    ? this.getExecutionEngineModel()
+    : createRuntimeModel(this, { selection: this.getSessionModelSelection() });
+  if (!model) throw new Error("Codex execution engine is unavailable");
   const modelTraceContext = createChildTraceContext(input.traceContext, {
     attributes: {
       model: `${model.providerId}/${model.modelId}`,
@@ -171,10 +175,17 @@ async function verifyTargetCompletion(
       events: input.events,
       request: { ...prepared.request, messages },
       model,
+      useNativeHeaders: engine.kind === "zcode",
       traceContext: modelTraceContext,
     });
     throwIfTurnAborted(input.abortSignal);
     const toolCalls = this.extractToolCallsFromResult(result);
+    const verification =
+      toolCalls.length > 0
+        ? failOpenGoalCompletionVerification(
+            "The completion verifier attempted to call tools instead of returning a verification result.",
+          )
+        : parseGoalCompletionVerificationText(result.text, { requireVerdict: engine.kind === "codex" });
     const modelCompleteEvent = this.createEvent(
       SessionEventType.ModelComplete,
       {
@@ -199,12 +210,6 @@ async function verifyTargetCompletion(
       toolCallCount: toolCalls.length,
       traceContext: modelTraceContext,
     });
-    const verification =
-      toolCalls.length > 0
-        ? failOpenGoalCompletionVerification(
-            "The completion verifier attempted to call tools instead of returning a verification result.",
-          )
-        : parseGoalCompletionVerificationText(result.text);
     await this.appendEvent(
       this.createEvent(
         SessionEventType.TargetCompletionVerification,
@@ -314,6 +319,7 @@ async function generateTargetCompletionVerificationText(
     events: SessionEvent[];
     request: ReturnType<typeof prepareRuntimeProviderRequest>["request"];
     model: Model;
+    useNativeHeaders: boolean;
     traceContext: TraceContext;
   },
 ) {
@@ -328,10 +334,12 @@ async function generateTargetCompletionVerificationText(
         },
         statusSink,
         traceContext: input.traceContext,
-        refreshRuntimeHeadersBeforeAttempt: createRefreshRuntimeHeadersBeforeModelAttempt(this, {
-          abortSignal: input.abortSignal,
-          model: input.model,
-          traceContext: input.traceContext,
+        ...(input.useNativeHeaders && {
+          refreshRuntimeHeadersBeforeAttempt: createRefreshRuntimeHeadersBeforeModelAttempt(this, {
+            abortSignal: input.abortSignal,
+            model: input.model,
+            traceContext: input.traceContext,
+          }),
         }),
       };
       return await runWithModelInvocationContext(invocationContext, () =>

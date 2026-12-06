@@ -6615,6 +6615,49 @@ describe("AgentRuntime tool loop", () => {
     }
   });
 
+  it("uses Codex for goal verification even when the native provider is quota limited", async () => {
+    const sessionId = createSessionId("runtime-codex-goal-verification");
+    const sessionStore = new RecordingSessionStore();
+    const nativeRequest = vi.fn(async () => {
+      throw new Error("[1308] Provider usage limit reached");
+    });
+    const codexRequest = vi.fn()
+      .mockRejectedValueOnce(new Error("Codex verification unavailable"))
+      .mockResolvedValueOnce({
+        finishReason: "stop",
+        text: JSON.stringify({ passed: true, reason: "Target is complete." }),
+        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      });
+    const runtime = createTestAgentRuntime(sessionId, { systemPrompt: "synthetic" }, {
+      eventStore: createTestSessionEventStore(),
+      sessionStore,
+      modelFactory: createTestModelFactory({ generateText: nativeRequest }),
+      executionEngineModelFactory: (selection) => createTestRuntimeModel({
+        modelId: selection.modelId,
+        providerId: "codex-engine",
+        generateText: codexRequest,
+      }),
+    });
+    await runtime.setExecutionEngine({ kind: "codex", modelId: "codex-test" });
+    await runtime.ensureSessionPersistedForExternalActivity("/goal Verify through Codex");
+    const target = await sessionStore.setTarget({ objective: "Verify through Codex", sessionID: sessionId });
+
+    await runtime.continueActiveTargetIfIdle({ verifyBeforeContinue: true });
+    expect(codexRequest).toHaveBeenCalledTimes(1);
+    expect(await sessionStore.readTarget({ sessionID: sessionId })).toMatchObject({
+      status: "active",
+      targetID: target.targetID,
+    });
+
+    await runtime.continueActiveTargetIfIdle({ verifyBeforeContinue: true });
+    expect(codexRequest).toHaveBeenCalledTimes(2);
+    expect(nativeRequest).not.toHaveBeenCalled();
+    expect(await sessionStore.readTarget({ sessionID: sessionId })).toMatchObject({
+      status: "complete",
+      targetID: target.targetID,
+    });
+  });
+
   it("keeps the goal active when post-turn verification hits a provider quota limit", async () => {
     const sessionId = createSessionId("runtime-target-verify-quota-error");
     const eventStore = createTestSessionEventStore();

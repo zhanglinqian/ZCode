@@ -288,8 +288,12 @@ export function escapeGoalPromptText(input: string): string {
 
 export function parseGoalCompletionVerificationText(
   text: string,
+  options: { requireVerdict?: boolean } = {},
 ): GoalCompletionVerificationOutput {
   const parsed = parseJsonObject(text);
+  if (options.requireVerdict && typeof parsed?.passed !== "boolean") {
+    throw new Error("The completion verifier did not return a valid verdict.");
+  }
   if (!parsed) {
     // verifier 是 goal 完成闸门，但 provider 偶发坏 JSON 属于裁判链路故障；
     // 按产品语义 fail-open，避免已经交付的 goal 被格式错误卡在继续迭代。

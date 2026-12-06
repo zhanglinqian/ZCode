@@ -95,6 +95,8 @@ async function* stream(
   request: ModelRequest,
   observeContextWindow: (value: unknown) => void,
 ): AsyncIterable<ModelEvent> {
+  const verifyingGoal =
+    getCurrentModelInvocationContext()?.modelCall?.operation === "goal_completion_verification";
   const history = await createCodexHistory(request, options);
   request.abortSignal?.throwIfAborted();
   const runtime = await resolveCodexRuntime();
@@ -124,8 +126,9 @@ async function* stream(
     const thread = await server.request("thread/start", {
       cwd: options.workspacePath,
       model: options.modelId,
-      approvalPolicy: options.mode === "yolo" ? "never" : "on-request",
-      sandbox: options.mode === "yolo" ? "danger-full-access" : "read-only",
+      ...(verifyingGoal ? { ephemeral: true } : {}),
+      approvalPolicy: verifyingGoal || options.mode === "yolo" ? "never" : "on-request",
+      sandbox: !verifyingGoal && options.mode === "yolo" ? "danger-full-access" : "read-only",
     });
     threadId = thread.thread.id;
     if (history.items.length)
@@ -150,7 +153,9 @@ async function* stream(
         )
           server.send({
             id: message.id,
-            result: await approval(options, message, request.abortSignal),
+            result: verifyingGoal
+              ? { decision: "decline" }
+              : await approval(options, message, request.abortSignal),
           });
         else
           server.send({
@@ -284,9 +289,19 @@ export function createCodexEngineModel(options: CodexEngineOptions): Model {
           model.properties.contextWindow = value;
       });
     },
-    async generateText() {
-      // 工具由 Codex 执行，只能通过流事件持久化；不能执行后丢弃工具结果。
-      throw new Error("Codex execution engine requires streaming execution");
+    async generateText(request) {
+      if (getCurrentModelInvocationContext()?.modelCall?.operation !== "goal_completion_verification")
+        throw new Error("Codex execution engine requires streaming execution");
+
+      let text = "";
+      for await (const event of model.streamText(request)) {
+        if (event.type === "text_delta") text += event.text;
+        if (event.type === "tool_call")
+          throw new Error("Codex goal verifier attempted to use a tool");
+        if (event.type === "finish")
+          return { text, finishReason: event.finishReason, usage: event.usage };
+      }
+      throw new Error("Codex goal verification ended without a result");
     },
   };
   return model;
