@@ -1,0 +1,121 @@
+package publisher
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+)
+
+var entries = map[string]string{"macos-arm64": "latest-mac.yml", "android-arm64": "latest.json", "windows-x64": "latest.yml"}
+
+type transition struct{ Platform, Version, Expected, Digest, Operation, Actor string }
+
+func hashBytes(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
+func syncDir(path string) error {
+	d, e := os.Open(path)
+	if e != nil {
+		return e
+	}
+	defer d.Close()
+	return d.Sync()
+}
+func atomicFile(path string, b []byte, mode os.FileMode) error {
+	dir := filepath.Dir(path)
+	if e := os.MkdirAll(dir, 0755); e != nil {
+		return e
+	}
+	f, e := os.CreateTemp(dir, ".pending-")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	if _, e = f.Write(b); e == nil {
+		e = f.Chmod(mode)
+	}
+	if e == nil {
+		e = f.Sync()
+	}
+	c := f.Close()
+	if e != nil {
+		return e
+	}
+	if c != nil {
+		return c
+	}
+	if e = os.Rename(f.Name(), path); e != nil {
+		return e
+	}
+	return syncDir(dir)
+}
+func (s *Service) apply(t transition, replay bool) error {
+	entry := entries[t.Platform]
+	if entry == "" || !versionName.MatchString(t.Version) {
+		return errors.New("invalid switch target")
+	}
+	source := filepath.Join(s.Web, t.Version, t.Platform)
+	data, e := os.ReadFile(filepath.Join(source, entry))
+	if e != nil {
+		return e
+	}
+	if hashBytes(data) != t.Digest {
+		return errors.New("target digest changed")
+	}
+	current := filepath.Join(s.Web, "current", t.Platform, entry)
+	old, e := os.ReadFile(current)
+	actual := ""
+	if e == nil {
+		actual = hashBytes(old)
+	} else if !os.IsNotExist(e) {
+		return e
+	}
+	if actual != t.Expected && !(replay && actual == t.Digest) {
+		return errors.New("current digest conflict")
+	}
+	record, e := json.Marshal(t)
+	if e != nil {
+		return e
+	}
+	intent := filepath.Join(s.Root, "pending-switch.json")
+	if !replay {
+		if e = atomicFile(intent, record, 0600); e != nil {
+			return e
+		}
+	}
+	if t.Platform == "android-arm64" {
+		rel := filepath.Join("signatures", t.Digest+".sig")
+		sig, e := os.ReadFile(filepath.Join(source, rel))
+		if e != nil {
+			return e
+		}
+		if e = atomicFile(filepath.Join(filepath.Dir(current), rel), sig, 0644); e != nil {
+			return e
+		}
+	}
+	if e = atomicFile(current, data, 0644); e != nil {
+		return e
+	}
+	if e = atomicFile(filepath.Join(s.Root, "audit", hashBytes(record)+".json"), record, 0600); e != nil {
+		return e
+	}
+	if e = os.Remove(intent); e != nil {
+		return e
+	}
+	return syncDir(s.Root)
+}
+func (s *Service) Recover() error {
+	data, e := os.ReadFile(filepath.Join(s.Root, "pending-switch.json"))
+	if os.IsNotExist(e) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	var t transition
+	if e = json.Unmarshal(data, &t); e != nil {
+		return e
+	}
+	return s.apply(t, true)
+}

@@ -1,0 +1,21 @@
+[Unit]
+Description=Fen Jue private release publisher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=fenjue-publisher
+Group=fenjue-publisher
+WorkingDirectory=/opt/fenjue-publisher
+ExecStart=/opt/fenjue-publisher/bin/node /opt/fenjue-publisher/server.mjs /etc/fenjue-publisher/server.json
+Restart=on-failure
+RestartSec=5
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

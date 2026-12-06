@@ -1,0 +1,25 @@
+{
+  "host": "<WireGuard interface IP>",
+  "reserveBytes": 1073741824,
+  "port": 8443,
+  "ca": "/etc/fenjue-publisher/client-ca.pem",
+  "cert": "/etc/fenjue-publisher/server.pem",
+  "key": "/etc/fenjue-publisher/server.key",
+  "root": "/var/www/.fenjue-publisher",
+  "webRoot": "/var/www/fenjue-releases",
+  "downloadBase": "https://updates.example.invalid/",
+  "publicKey": "/etc/fenjue-publisher/update-public.pem",
+  "apkCertSha256": "<trusted APK signing certificate SHA256 in lowercase hex>",
+  "apksigner": "/opt/android-build-tools/apksigner",
+  "identities": {
+    "<Mac uploader fingerprint256>": ["macos-arm64", "android-arm64"],
+    "<ROG-9 uploader fingerprint256>": ["windows-x64"]
+  },
+  "signers": ["<Mac signer fingerprint256>"],
+  "operators": {
+    "<operator fingerprint256>": {
+      "promote": ["macos-arm64", "android-arm64", "windows-x64"],
+      "rollback": ["macos-arm64", "android-arm64", "windows-x64"]
+    }
+  }
+}

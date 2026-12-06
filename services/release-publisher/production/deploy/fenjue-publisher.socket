@@ -1,0 +1,12 @@
+[Unit]
+Description=Fen Jue release publisher socket
+
+[Socket]
+ListenStream=/run/fenjue-publisher.sock
+SocketUser=root
+SocketGroup=www-data
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

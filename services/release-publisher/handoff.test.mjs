@@ -1,0 +1,31 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync, verify } from "node:crypto";
+import { mkdtemp,mkdir,writeFile,rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { handoff, signTask } from "./handoff.mjs";
+
+test("Windows owner collects a signature bound to independently approved bytes",async t=>{
+  const root=await mkdtemp(join(tmpdir(),"handoff-"));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const id="a".repeat(64), bytes=Buffer.from("installer fixture");
+  const sha256=createHash("sha256").update(bytes).digest("hex");
+  const file={path:"update.exe",size:bytes.length,sha256,chunks:[sha256]};
+  await mkdir(join(root,id,"chunks"),{recursive:true});
+  await writeFile(join(root,id,"chunks",sha256),bytes);
+  await writeFile(join(root,id,"stage.json"),JSON.stringify({owner:"windows",candidate:{platform:"windows-x64",version:"1",files:[file]}}));
+  const keys=generateKeyPairSync("ed25519");
+  const config={root,identities:{windows:["windows-x64"]},signers:["mac"],publicKey:join(root,"public")};
+  await writeFile(config.publicKey,keys.publicKey.export({type:"spki",format:"pem"}));
+  const keyPath=join(root,"private");
+  await writeFile(keyPath,keys.privateKey.export({type:"pkcs8",format:"pem"}));
+  const request=(method,path,data)=>handoff(config,"mac",method,path,data && JSON.parse(data));
+  const approval={id,version:"1",filename:file.path,size:file.size,sha256};
+  await assert.rejects(signTask(request,id,{...approval,version:"2"},keyPath),/approval/);
+  await signTask(request,id,approval,keyPath);
+  const path="/handoff/"+id+"/signature";
+  await assert.rejects(handoff(config,"other","GET",path));
+  const result=await handoff(config,"windows","GET",path);
+  assert.ok(verify(null,bytes,keys.publicKey,Buffer.from(result.signature,"base64")));
+});

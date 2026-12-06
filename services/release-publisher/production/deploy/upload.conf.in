@@ -1,0 +1,16 @@
+server {
+    listen @WG_IPV4@:8443 ssl;
+    server_name _;
+    ssl_certificate /etc/fenjue-publisher/tls/server.pem;
+    ssl_certificate_key /etc/fenjue-publisher/tls/server.key;
+    ssl_client_certificate /etc/fenjue-publisher/tls/client-ca.pem;
+    ssl_verify_client on;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    client_max_body_size 4m;
+    location / {
+        proxy_http_version 1.1;
+        proxy_request_buffering off;
+        proxy_set_header X-Publisher-Identity $ssl_client_serial;
+        proxy_pass http://unix:/run/fenjue-publisher.sock;
+    }
+}
