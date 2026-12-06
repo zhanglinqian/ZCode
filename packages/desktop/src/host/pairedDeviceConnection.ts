@@ -36,6 +36,12 @@ import {
 const HANDSHAKE_TIMEOUT_MS = 15_000;
 /** 局域网直连的建连时限：对端不在同一网段时很快失败，然后回退到中继。 */
 const LAN_CONNECT_TIMEOUT_MS = 1_500;
+/**
+ * 局域网直连的握手里限：连接建好后必须在这段时间内收到对端 hello 才算直连可用。
+ * 本地虚拟网卡（如 Clash TUN）会就地应答连接请求，连接成功不代表对端可达，所以可用
+ * 与否只能以握手结果为准。真局域网内握手毫秒级完成；假连接要数秒后才被代理关闭。
+ */
+const LAN_HANDSHAKE_TIMEOUT_MS = LAN_CONNECT_TIMEOUT_MS;
 
 /**
  * 重试结果恒定的连接失败（docs/paired-devices §7.3「永久错误不重试」）：
@@ -89,38 +95,46 @@ async function getHostRelayClient(): Promise<RelayClient> {
 }
 
 /**
- * 打开一条到配对设备的字节流：同一局域网时直连（快、不过服务器），
- * 直连不了或该设备只能经中继到达时走中枢殿。两种承载对上层完全相同。
+ * 建立一条到对端入站端口的局域网 TCP 连接（快、不过服务器）。
+ * 只负责连接阶段；这条连接是否真的通到对端，由调用方用握手结果判断。
  */
-async function openPairedDeviceStream(
-  paired: { deviceId: PairedDeviceId; host: string; port: number },
-  signal?: AbortSignal,
-): Promise<ByteStream> {
-  if (paired.host !== "relay") {
-    try {
-      const socket = await new Promise<Socket>((resolve, reject) => {
-        const attempt = connect({ host: paired.host, port: paired.port });
-        const timer = setTimeout(() => {
-          attempt.destroy();
-          reject(new Error("paired-device.lan.timeout"));
-        }, LAN_CONNECT_TIMEOUT_MS);
-        attempt.once("connect", () => {
-          clearTimeout(timer);
-          resolve(attempt);
-        });
-        attempt.once("error", (error) => {
-          clearTimeout(timer);
-          reject(error);
-        });
-      });
-      return socket;
-    } catch (error) {
-      const relay = await getHostRelayClient().catch(() => undefined);
-      if (!relay) throw error;
-    }
+async function connectLan(host: string, port: number): Promise<Socket> {
+  return new Promise<Socket>((resolve, reject) => {
+    const attempt = connect({ host, port });
+    const timer = setTimeout(() => {
+      attempt.destroy();
+      reject(new Error("paired-device.lan.timeout"));
+    }, LAN_CONNECT_TIMEOUT_MS);
+    attempt.once("connect", () => {
+      clearTimeout(timer);
+      resolve(attempt);
+    });
+    attempt.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+}
+
+/** 等一个结果，超过时限先执行 onExpire 再以 timeout 失败；正常落定时清掉计时器。 */
+async function settleWithin<T>(
+  result: Promise<T>,
+  timeoutMs: number,
+  onExpire: () => void,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      onExpire();
+      reject(new Error("paired-device.lan.handshake.timeout"));
+    }, timeoutMs);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([result, deadline]);
+  } finally {
+    clearTimeout(timer);
   }
-  signal?.throwIfAborted();
-  return (await getHostRelayClient()).openStream(paired.deviceId);
 }
 
 /**
@@ -173,172 +187,211 @@ export async function connectPairedDevice(
   if (peer.clientRole === "controller")
     throw new Error("paired-device.controllerTarget");
 
-  const socket = await openPairedDeviceStream(paired, options.signal);
-  socket.setNoDelay();
-  const own = createDeviceSessionHandshake({
-    identity,
-    peerDeviceId: paired.deviceId as PairedDeviceId,
-  });
-  let session: PairedDevicePeerSession | undefined;
-  let resolveReady: () => void = () => undefined;
-  let rejectReady: (error: unknown) => void = () => undefined;
-  const ready = new Promise<void>((resolve, reject) => {
-    resolveReady = resolve;
-    rejectReady = reject;
-  });
-  let connectionPublished = false;
-  const handshakeTimer = setTimeout(() => {
-    rejectReady(new Error("paired-device.handshake.timeout"));
-    socket.destroy();
-  }, HANDSHAKE_TIMEOUT_MS);
-  // 握手完成前流就断了（中继拒绝开流、对端立刻关闭）：立即失败并带上原因，不等握手超时。
-  // 握手已成功时 ready 已落定，这里的 reject 是空操作。
-  socket.once("close", () => {
-    clearTimeout(handshakeTimer);
-    rejectReady(new Error("paired-device.stream.closed"));
-    // 失败尝试归调用方现有重试循环处理；尚未发布就通知 onClose 会再启动一条竞争重连。
-    if (connectionPublished) options.onClose?.();
-  });
-
-  // 协议层订阅之前到达的消息必须排队：对端会在回 hello 的同一时刻开始发 RPC 初始化，
-  // 丢弃其中任何一条都会让后续请求永久挂起。
-  const listener: {
-    current: ((event: { data: MessagePortPayload }) => void) | undefined;
-  } = {
-    current: undefined,
-  };
-  const inboundBeforeListener: MessagePortPayload[] = [];
-  let rpcListenerReady = false;
-  const deliver = (data: MessagePortPayload): void => {
-    if (rpcListenerReady && listener.current) listener.current({ data });
-    else inboundBeforeListener.push(data);
-  };
-  const fail = (error: unknown) =>
-    socket.destroy(error instanceof Error ? error : new Error(String(error)));
-
-  const decoder = createFrameDecoder((raw) => {
-    const frame = raw as TransportFrame;
-    try {
-      if (!session) {
-        // 对端 hello 之前只可能出现握手帧；其余帧留到会话就绪后再处理会自然失败，这里直接终止。
-        if (frame.type !== "hello")
-          throw new Error("paired-device.handshake.expectedHello");
-        session = completeDeviceSession({
-          identity,
-          peer: {
-            deviceId: paired.deviceId as PairedDeviceId,
-            publicKey: peer.publicKey,
-          },
-          own,
-          peerHello: frame.hello,
-        });
-        clearTimeout(handshakeTimer);
-        resolveReady();
-        return;
-      }
-      if (frame.type === "control") {
-        deliver({
-          __zcodeRpcControl: "connection-flow-v1",
-          state: frame.state,
-        });
-        return;
-      }
-      if (frame.type !== "data")
-        throw new Error("paired-device.session.expectedFrame");
-      // 解密失败（含重放）只终止这条连接；握手后的任何错误都不回落到明文。
-      deliver(Uint8Array.from(session.open(frame.payload)));
-    } catch (error) {
-      fail(error);
-    }
-  });
-  socket.on("data", (chunk: Buffer) => {
-    try {
-      decoder.push(chunk);
-    } catch (error) {
-      fail(error);
-    }
-  });
-  socket.on("error", (error) => {
-    // 中继以带原因的 destroy 终止被拒的流（如 NOT_PAIRED）；把原因交给等待握手的调用方。
-    rejectReady(error instanceof Error ? error : new Error(String(error)));
-    socket.destroy();
-  });
-  socket.write(encodeFrame({ type: "hello", hello: own.hello }));
-  await ready;
-  // hello 与关流可能在同批中继消息中到达；ready 已 resolve 后 reject 不会再生效。
-  // 不能把目标 Host 尚未就绪时已经关闭的流发布为 online。
-  if (socket.destroyed) throw new Error("paired-device.stream.closed");
-
-  const send = (frame: TransportFrame): void => {
-    if (socket.destroyed || !session) return;
-    socket.write(encodeFrame(frame));
-  };
-  const portLike: MessagePortLike = {
-    addEventListener: (_type, handler) => {
-      listener.current = handler;
-    },
-    removeEventListener: () => {
-      listener.current = undefined;
-    },
-    postMessage: (message) => {
-      if (isFlowControl(message)) {
-        send({ type: "control", state: message.state });
-        return;
-      }
-      // 只有真实字节数据才封装；其它未知对象与对端 Host 的处理一致，直接丢弃。
-      if (message instanceof Uint8Array && session) {
-        send({ type: "data", payload: session.seal(Buffer.from(message)) });
-      }
-    },
-    start: () => undefined,
-    close: () => socket.destroy(),
-  };
-  const protocol = new MessagePortProtocol(portLike);
-  const client = new ChannelClient(protocol);
-  socket.once("close", () => {
-    // 物理连接关闭时同步终结 RPC client：未完成的请求立即拒绝，而不是永久 pending。
-    client.dispose();
-    protocol.disconnect();
-  });
-  // 根因：hello 与 Initialize 同批到达时，端口监听在 Protocol 构造期注册，早于 ChannelClient。
-  // 此时同步清空缓存会丢掉 Initialize，连接虽在线但所有 RPC 永久等待；消费者注册后才交付。
-  rpcListenerReady = true;
-  for (const data of inboundBeforeListener.splice(0)) deliver(data);
-  if (socket.destroyed) {
-    client.dispose();
-    protocol.disconnect();
-    throw new Error("paired-device.stream.closed");
-  }
-  connectionPublished = true;
-
-  const serverInfo: ServerRemoteInfo = {
-    // 与目标端 resolveWorkspace 使用的 authority 完全一致，两端派生出同一 workspace identity。
-    serverId: target.serverId?.trim() || `paired-device-${paired.deviceId}`,
-    version: ZCODE_VERSION,
-    protocolVersion: SERVER_REMOTE_PROTOCOL_VERSION,
-    authRequired: true,
-    workspaces: [],
-    compatibility: ZCODE_COMPATIBILITY_MANIFEST,
-    identity: {
-      osUser: userInfo().username || "unknown",
-      hostname: hostname(),
-    },
-    capabilities: {
-      desktopContinuous: true,
-      websocketRpc: true,
-      virtualProjects: true,
-      processResourceTelemetry: false,
-      remoteConversationTelemetry: false,
-    },
-  };
-  return {
-    serverInfo,
-    services: new RemoteServiceAccess(client),
-    dispose() {
+  // 一条字节流 → 设备签名握手 → 端到端会话 → RPC 通道。局域网与中继两种承载各调用一次，
+  // 对会话层完全相同。返回即代表握手完成且 RPC 通道已就绪。
+  const openSession = async (
+    socket: ByteStream,
+  ): Promise<ServerRemoteConnection> => {
+    socket.setNoDelay();
+    const own = createDeviceSessionHandshake({
+      identity,
+      peerDeviceId: paired.deviceId as PairedDeviceId,
+    });
+    let session: PairedDevicePeerSession | undefined;
+    let resolveReady: () => void = () => undefined;
+    let rejectReady: (error: unknown) => void = () => undefined;
+    const ready = new Promise<void>((resolve, reject) => {
+      resolveReady = resolve;
+      rejectReady = reject;
+    });
+    let connectionPublished = false;
+    const handshakeTimer = setTimeout(() => {
+      rejectReady(new Error("paired-device.handshake.timeout"));
+      socket.destroy();
+    }, HANDSHAKE_TIMEOUT_MS);
+    // 握手完成前流就断了（中继拒绝开流、对端立刻关闭）：立即失败并带上原因，不等握手超时。
+    // 握手已成功时 ready 已落定，这里的 reject 是空操作。
+    socket.once("close", () => {
       clearTimeout(handshakeTimer);
+      rejectReady(new Error("paired-device.stream.closed"));
+      // 失败尝试归调用方现有重试循环处理；尚未发布就通知 onClose 会再启动一条竞争重连。
+      if (connectionPublished) options.onClose?.();
+    });
+
+    // 协议层订阅之前到达的消息必须排队：对端会在回 hello 的同一时刻开始发 RPC 初始化，
+    // 丢弃其中任何一条都会让后续请求永久挂起。
+    const listener: {
+      current: ((event: { data: MessagePortPayload }) => void) | undefined;
+    } = {
+      current: undefined,
+    };
+    const inboundBeforeListener: MessagePortPayload[] = [];
+    let rpcListenerReady = false;
+    const deliver = (data: MessagePortPayload): void => {
+      if (rpcListenerReady && listener.current) listener.current({ data });
+      else inboundBeforeListener.push(data);
+    };
+    const fail = (error: unknown) =>
+      socket.destroy(error instanceof Error ? error : new Error(String(error)));
+
+    const decoder = createFrameDecoder((raw) => {
+      const frame = raw as TransportFrame;
+      try {
+        if (!session) {
+          // 对端 hello 之前只可能出现握手帧；其余帧留到会话就绪后再处理会自然失败，这里直接终止。
+          if (frame.type !== "hello")
+            throw new Error("paired-device.handshake.expectedHello");
+          session = completeDeviceSession({
+            identity,
+            peer: {
+              deviceId: paired.deviceId as PairedDeviceId,
+              publicKey: peer.publicKey,
+            },
+            own,
+            peerHello: frame.hello,
+          });
+          clearTimeout(handshakeTimer);
+          resolveReady();
+          return;
+        }
+        if (frame.type === "control") {
+          deliver({
+            __zcodeRpcControl: "connection-flow-v1",
+            state: frame.state,
+          });
+          return;
+        }
+        if (frame.type !== "data")
+          throw new Error("paired-device.session.expectedFrame");
+        // 解密失败（含重放）只终止这条连接；握手后的任何错误都不回落到明文。
+        deliver(Uint8Array.from(session.open(frame.payload)));
+      } catch (error) {
+        fail(error);
+      }
+    });
+    socket.on("data", (chunk: Buffer) => {
+      try {
+        decoder.push(chunk);
+      } catch (error) {
+        fail(error);
+      }
+    });
+    socket.on("error", (error) => {
+      // 中继以带原因的 destroy 终止被拒的流（如 NOT_PAIRED）；把原因交给等待握手的调用方。
+      rejectReady(error instanceof Error ? error : new Error(String(error)));
+      socket.destroy();
+    });
+    socket.write(encodeFrame({ type: "hello", hello: own.hello }));
+    await ready;
+    // hello 与关流可能在同批中继消息中到达；ready 已 resolve 后 reject 不会再生效。
+    // 不能把目标 Host 尚未就绪时已经关闭的流发布为 online。
+    if (socket.destroyed) throw new Error("paired-device.stream.closed");
+
+    const send = (frame: TransportFrame): void => {
+      if (socket.destroyed || !session) return;
+      socket.write(encodeFrame(frame));
+    };
+    const portLike: MessagePortLike = {
+      addEventListener: (_type, handler) => {
+        listener.current = handler;
+      },
+      removeEventListener: () => {
+        listener.current = undefined;
+      },
+      postMessage: (message) => {
+        if (isFlowControl(message)) {
+          send({ type: "control", state: message.state });
+          return;
+        }
+        // 只有真实字节数据才封装；其它未知对象与对端 Host 的处理一致，直接丢弃。
+        if (message instanceof Uint8Array && session) {
+          send({ type: "data", payload: session.seal(Buffer.from(message)) });
+        }
+      },
+      start: () => undefined,
+      close: () => socket.destroy(),
+    };
+    const protocol = new MessagePortProtocol(portLike);
+    const client = new ChannelClient(protocol);
+    socket.once("close", () => {
+      // 物理连接关闭时同步终结 RPC client：未完成的请求立即拒绝，而不是永久 pending。
       client.dispose();
       protocol.disconnect();
-      socket.destroy();
-    },
+    });
+    // 根因：hello 与 Initialize 同批到达时，端口监听在 Protocol 构造期注册，早于 ChannelClient。
+    // 此时同步清空缓存会丢掉 Initialize，连接虽在线但所有 RPC 永久等待；消费者注册后才交付。
+    rpcListenerReady = true;
+    for (const data of inboundBeforeListener.splice(0)) deliver(data);
+    if (socket.destroyed) {
+      client.dispose();
+      protocol.disconnect();
+      throw new Error("paired-device.stream.closed");
+    }
+    connectionPublished = true;
+
+    const serverInfo: ServerRemoteInfo = {
+      // 与目标端 resolveWorkspace 使用的 authority 完全一致，两端派生出同一 workspace identity。
+      serverId: target.serverId?.trim() || `paired-device-${paired.deviceId}`,
+      version: ZCODE_VERSION,
+      protocolVersion: SERVER_REMOTE_PROTOCOL_VERSION,
+      authRequired: true,
+      workspaces: [],
+      compatibility: ZCODE_COMPATIBILITY_MANIFEST,
+      identity: {
+        osUser: userInfo().username || "unknown",
+        hostname: hostname(),
+      },
+      capabilities: {
+        desktopContinuous: true,
+        websocketRpc: true,
+        virtualProjects: true,
+        processResourceTelemetry: false,
+        remoteConversationTelemetry: false,
+      },
+    };
+    return {
+      serverInfo,
+      services: new RemoteServiceAccess(client),
+      dispose() {
+        clearTimeout(handshakeTimer);
+        client.dispose();
+        protocol.disconnect();
+        socket.destroy();
+      },
+    };
   };
+
+  // Bug 原因（4.0.26 真机）：此前只看「连接阶段是否报错或 1.5 秒超时」来决定要不要回落中继。
+  // 控制端开着 Clash TUN 且不在目标局域网时，TUN 就地应答连接请求，到目标局域网地址的
+  // connect 0 毫秒就成功，旧实现据此认定直连可用、不再回落；随后代理约 5 秒才关闭这条
+  // 假连接，Host 日志每 35 秒一条 paired-device.stream.closed，连续 300 次以上，开流请求
+  // 从未到达中继（中继服务器回环口抓包无任何 stream-open）。
+  // 修复依据：局域网「可用」的判据改为对端握手 hello——真局域网内毫秒级返回，TUN 假连接
+  // 约 5 秒后才关，1.5 秒的握手里限足以区分。握手里限内没有完成（未收到 hello、提前关闭、
+  // 出错、超时）的局域网连接一律销毁并回落中继，不向上报错；握手完成后的断开不在此列，
+  // 仍由调用方的退避重连处理。docs/paired-devices §4「承载选择」。
+  let lanError: unknown;
+  options.signal?.throwIfAborted();
+  if (paired.host !== "relay") {
+    let lan: Socket | undefined;
+    try {
+      lan = await connectLan(paired.host, paired.port);
+    } catch (error) {
+      lanError = error;
+    }
+    if (lan) {
+      try {
+        return await settleWithin(openSession(lan), LAN_HANDSHAKE_TIMEOUT_MS, () =>
+          lan?.destroy(),
+        );
+      } catch {
+        // 尚未发布，onClose 不会被触发；丢掉这条承载，改走中继。
+        options.signal?.throwIfAborted();
+      }
+    }
+  }
+  const relay = await getHostRelayClient().catch(() => undefined);
+  // 中继未配置：沿用原本的行为，把局域网一侧的原因报给调用方。
+  if (!relay) throw lanError ?? new Error("paired-device.relay.notConfigured");
+  return openSession(await relay.openStream(paired.deviceId));
 }
