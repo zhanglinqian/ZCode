@@ -8,6 +8,22 @@ import 'byte_stream.dart';
 import 'session_crypto.dart';
 
 /// 传输加密层；不选择Host角色，不拥有业务重试或已接受命令队列。
+
+/// 握手完成前连接就被对端或中间设备关闭，或以传输错误中断。
+/// 与「收到 hello 但验签失败」区分开：调用方只对这种情况回落中继（docs/paired-devices §4）。
+class HandshakeConnectionClosed implements Exception {
+  const HandshakeConnectionClosed();
+  @override
+  String toString() => '握手完成前设备连接已关闭';
+}
+
+/// 握手时限内没有收到对端 hello。
+class HandshakeTimeout implements Exception {
+  const HandshakeTimeout();
+  @override
+  String toString() => '等待设备握手超时';
+}
+
 class EncryptedDeviceStream {
   final DeviceByteStream stream;
   final StreamController<Uint8List> _input = StreamController();
@@ -32,6 +48,7 @@ class EncryptedDeviceStream {
     required DeviceIdentity identity,
     required String peerId,
     required String peerPublicKey,
+    Duration handshakeTimeout = const Duration(seconds: 15),
   }) async {
     final channel = EncryptedDeviceStream._(stream);
     final own = await DeviceHandshake.create(identity, peerId, mobile: true);
@@ -101,19 +118,37 @@ class EncryptedDeviceStream {
           channel._fail(error);
         }
       },
-      onError: channel._fail,
+      onError: (Object error) {
+        // 握手完成前的传输错误（如连接被重置）与握手前关闭同样处理：对端关闭连接时
+        // 本端收到的是 reset 而不是 EOF，只认 EOF 会漏掉这种断开。
+        channel._fail(
+          channel._ready.isCompleted
+              ? error
+              : const HandshakeConnectionClosed(),
+        );
+      },
       // EOF可能紧跟最后一个加密控制帧，必须先排空解密队列，不能抢先丢弃撤销通知。
+      // 握手完成前就断开用专门类型报告，让调用方能与验签失败区分开、据此回落中继。
       onDone: () {
         unawaited(
           channel._receiveTail.then((_) {
-            channel._fail(StateError('设备连接已断开'));
+            channel._fail(
+              channel._ready.isCompleted
+                  ? StateError('设备连接已断开')
+                  : const HandshakeConnectionClosed(),
+            );
           }),
         );
       },
     );
     try {
       stream.write(encodeFrame({'type': 'hello', 'hello': own.hello}));
-      await channel._ready.future.timeout(const Duration(seconds: 15));
+      // 本地 VPN/TUN 会就地应答连接请求，连接成功不代表对端可达；握手时限内没收到 hello
+      // 以专门类型报告，调用方据此回落中继。
+      await channel._ready.future.timeout(
+        handshakeTimeout,
+        onTimeout: () => throw const HandshakeTimeout(),
+      );
       channel._startHeartbeat();
       return channel;
     } catch (_) {

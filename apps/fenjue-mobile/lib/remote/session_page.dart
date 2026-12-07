@@ -196,18 +196,37 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
       _generation = generation;
       await _closeConnection();
       DeviceByteStream? stream;
+      EncryptedDeviceStream? channel;
       final lan = widget.peer['lanEndpoint'];
       if (lan is Map && lan['host'] is String && lan['port'] is int) {
+        LanByteStream? lanStream;
         try {
-          stream = await LanByteStream.connect(
+          lanStream = await LanByteStream.connect(
             lan['host'] as String,
             lan['port'] as int,
           );
         } catch (_) {
           /* 仅TCP不可达回落中继，验签失败不回落。 */
         }
+        if (lanStream != null) {
+          try {
+            // 连接成功不代表对端可达：本地 VPN/TUN 会就地应答连接请求（docs/paired-devices §4）。
+            // 局域网承载以「1.5 秒内收到对端握手」为可用判据；只对超时和握手前断开回落中继。
+            channel = await EncryptedDeviceStream.connect(
+              stream: lanStream,
+              identity: widget.identity,
+              peerId: widget.peer['deviceId'] as String,
+              peerPublicKey: widget.peer['publicKey'] as String,
+              handshakeTimeout: const Duration(milliseconds: 1500),
+            );
+          } on HandshakeTimeout {
+            /* 回落中继。 */
+          } on HandshakeConnectionClosed {
+            /* 回落中继。 */
+          }
+        }
       }
-      if (stream == null) {
+      if (channel == null) {
         final relay = await RelayTransport.connect(
           endpoint: widget.endpoint,
           identity: widget.identity,
@@ -227,13 +246,13 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
           'targetDeviceId': widget.peer['deviceId'],
         });
         stream = RelayByteStream.open(relay, widget.peer['deviceId'] as String);
+        channel = await EncryptedDeviceStream.connect(
+          stream: stream,
+          identity: widget.identity,
+          peerId: widget.peer['deviceId'] as String,
+          peerPublicKey: widget.peer['publicKey'] as String,
+        );
       }
-      final channel = await EncryptedDeviceStream.connect(
-        stream: stream,
-        identity: widget.identity,
-        peerId: widget.peer['deviceId'] as String,
-        peerPublicKey: widget.peer['publicKey'] as String,
-      );
       if (!mounted) {
         await channel.close();
         await _relay?.close();
