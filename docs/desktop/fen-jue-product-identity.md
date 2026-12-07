@@ -82,6 +82,12 @@ manifest 走 HTTP 无 TLS，sha512 只保证传输完整；mac 自更新会执�
 可向所有 Fen Jue 客户端推送任意代码）。签名工具
 `packages/desktop/scripts/sign-fenjue-update.mjs <更新zip>`。
 
+**Windows 构建机也持有这把私钥**（2026-12-07 起）：私钥副本在 ROG-9 的
+`C:\Users\zhang\.fenjue-release\secrets\fenjue-update-ed25519.md`，Windows 发布因此
+不再需要「Mac 签名 → 回传旁路文件」的交接，改为 ROG-9 本机签名、生成清单、整包上传、
+封存，Mac 只做最后的清单核对与切换上线（见「Windows 产物发布」）。
+这把私钥因此存在两台机器上，两台都要按发布密钥等级对待。
+
 ### 信任边界（明确的取舍）
 
 1. **manifest 源 = 更新信任根**：fenjue 打包态允许自定义 manifest URL（官方包硬编码官方 HTTPS），
@@ -127,10 +133,25 @@ $env:ZCODE_FENJUE_UPDATE_MANIFEST_URL = "http://47.93.185.158/current/windows-x6
 pnpm bundle:desktop -- win x64
 ```
 
-产物发布（从构建机推送，四件套：安装包 + `.blockmap` + **`.sig`（Ed25519 验签，
-客户端下载完成强制校验，无 sig 拒绝安装）** + `latest.yml`）。签名在 mac 签名机
-执行（私钥见 macOS 信任边界节），也可把私钥临时置于 Windows 构建机后用同款
-`node scripts/sign-fenjue-update.mjs` 签名——签完即删，不留存：
+产物发布（四件套：安装包 + `.blockmap` + **`.sig`（Ed25519 验签，
+客户端下载完成强制校验，无 sig 拒绝安装）** + `latest.yml`，另加 `SHA512SUMS`）。
+签名私钥在 Windows 构建机上（见「macOS 额外信任边界」节），由构建机用同款
+`node scripts/sign-fenjue-update.mjs` 自行签名：
+
+```powershell
+$VER = '4.0.27'
+$build = "E:\GitHub\ZCode\build\fenjue-releases\$VER\windows-build"
+$release = "E:\GitHub\ZCode\build\fenjue-releases\$VER\windows-x64"
+# 签名（私钥默认取 %USERPROFILE%\.fenjue-release\secrets\fenjue-update-ed25519.md）
+node scripts\sign-fenjue-update.mjs "$build\Fen Jue-$VER-win-x64.exe"
+# latest.yml 内的相对 url 必须改写为绝对 URL——provider 以 manifest URL 的根为 base
+# 解析相对路径，不改写会落到错误目录；files 列表行有前导空格，正则必须带 ^\s*。
+# SHA512SUMS：每行「小写 sha512 + 两个空格 + 文件名」，覆盖 exe/blockmap/exe.sig/latest.yml。
+```
+
+Windows 侧的完整发布（签名 → 组发布目录 → 登记候选 → 上传 → 封存）由构建机上的
+`release-win.ps1` 一次完成；**切换上线（promote）仍在 Mac 上由操作员执行**，用的是
+发布服务的 operator 证书：
 
 ```bash
 VER=4.0.1; ARCH=windows-x64; BASE=http://47.93.185.158
