@@ -1,6 +1,6 @@
 import { buildStartPlanEntitlementOptions } from "@/lib/startPlanEntitlementOptions.js";
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import type { ProviderSettingsView } from "@zcode/services";
+import type { IUsageStatsService, ProviderSettingsView } from "@zcode/services";
 import {
   getModelProviderFamilySpec,
   type ModelProviderFamilySpec,
@@ -10,9 +10,10 @@ import {
   type ZCodeProviderAccountAccess,
 } from "@zcode/shared";
 import {
-  useUsageEntitlement,
+  useUsageEntitlementWithService,
   type UsageEntitlementRefreshOptions,
 } from "@/hooks/useUsageEntitlement.js";
+import { useOptionalBaseWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
 import type { CodingPlanEntitlementState } from "@/settings/model-provider-section/constants.js";
 import { buildUsageEntitlementCacheKey } from "@/lib/usageEntitlementCache.js";
 import { resolveAccountProviderInspectionAccess } from "@/lib/accountProviderAccess.js";
@@ -53,6 +54,8 @@ function useProviderFamilyEntitlements(params: {
   familySpec: ModelProviderFamilySpec;
   selection: ProviderFamilyConnectionSelection | undefined;
   providerSettingsView: ProviderSettingsView | null;
+  usageStatsService: IUsageStatsService | undefined;
+  cacheKeyScope: string | undefined;
 }) {
   const codingPlanProviderId =
     params.selection?.kind === "team-coding-plan"
@@ -82,7 +85,7 @@ function useProviderFamilyEntitlements(params: {
     : "";
   const codingEnabled = Boolean(codingFingerprint);
   const startEnabled = Boolean(startProviderFingerprint);
-  const coding = useUsageEntitlement({
+  const coding = useUsageEntitlementWithService(params.usageStatsService, {
     enabled: codingEnabled,
     refreshOnMount: false,
     includeSubscription: true,
@@ -95,8 +98,13 @@ function useProviderFamilyEntitlements(params: {
       providerId: codingPlanProviderId,
       providerFingerprint: codingFingerprint,
     }),
+    cacheKeyScope: params.cacheKeyScope,
   });
-  const start = useUsageEntitlement(startOptions);
+  // 起步套餐选项每次渲染都是新对象；这里只并入作用域，其余字段由 hook 内部按值稳定。
+  const start = useUsageEntitlementWithService(params.usageStatsService, {
+    ...startOptions,
+    cacheKeyScope: params.cacheKeyScope,
+  });
 
   return useMemo(
     () => ({
@@ -171,10 +179,15 @@ export function useCodingPlanEntitlements({
   providerSettingsView,
   connectionSelections = {},
   suppressProviderFingerprintAutoRefresh = false,
+  usageStatsService,
+  cacheKeyScope,
 }: {
   providerSettingsView: ProviderSettingsView | null;
   connectionSelections?: ProviderFamilyConnectionSelectionSettings;
   suppressProviderFingerprintAutoRefresh?: boolean;
+  /** 额度由哪个 Host 查询；缺省为控制端 base（docs/paired-devices §3.7）。 */
+  usageStatsService?: IUsageStatsService;
+  cacheKeyScope?: string;
 }): {
   entitlements: Partial<Record<string, CodingPlanEntitlementState>>;
   /** 当前具备 Account Access、能够独立查询权益的 Start Plan Provider。 */
@@ -183,16 +196,23 @@ export function useCodingPlanEntitlements({
 } {
   const skippedProviderFingerprintAutoRefreshRef = useRef("");
   const loading = providerSettingsView === null;
+  // 与 useUsageEntitlement 的缺省来源一致：未指定时仍是控制端 base 的用量服务。
+  const baseUsageStatsService = useOptionalBaseWorkspaceServices()?.usageStatsService;
+  const resolvedUsageStatsService = usageStatsService ?? baseUsageStatsService;
   // React Hook 必须保持固定调用顺序，因此显式调用两个 Family，而不是动态遍历 Spec。
   const zaiFamily = useProviderFamilyEntitlements({
     familySpec: getModelProviderFamilySpec("zai"),
     selection: connectionSelections.zai,
     providerSettingsView,
+    usageStatsService: resolvedUsageStatsService,
+    cacheKeyScope,
   });
   const bigmodelFamily = useProviderFamilyEntitlements({
     familySpec: getModelProviderFamilySpec("bigmodel"),
     selection: connectionSelections.bigmodel,
     providerSettingsView,
+    usageStatsService: resolvedUsageStatsService,
+    cacheKeyScope,
   });
 
   const refresh = useCallback(

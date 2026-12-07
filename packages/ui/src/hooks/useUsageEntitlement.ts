@@ -142,6 +142,8 @@ export interface UseUsageEntitlementOptions {
   requirePreferredProvider?: boolean;
   allowEnvApiKey?: boolean;
   cacheKey?: string;
+  /** 额度归属作用域（如对端设备）。非空时并入缓存键：同一渲染进程里控制端与对端的额度不共用快照。 */
+  cacheKeyScope?: string;
   refreshOnMount?: boolean;
   mountRefreshReason?: "initial" | "access";
 }
@@ -175,8 +177,15 @@ export function useUsageEntitlementWithService(
   const enabled =
     (options.enabled ?? true) && Boolean(usageStatsService) && authScope !== "signed-out";
   const suppliedCacheKey = options.cacheKey?.trim() ?? "";
+  // 原因：对端工作区的额度由对端 Host 查询，供应商与账号指纹可能和控制端相同；不隔离会读到
+  // 控制端落盘的额度快照。作用域并入键后，共享请求与落盘缓存一并隔离。
+  const cacheKeyScope = options.cacheKeyScope?.trim() ?? "";
+  const scopedSuppliedCacheKey =
+    cacheKeyScope && suppliedCacheKey ? `${suppliedCacheKey}:${cacheKeyScope}` : suppliedCacheKey;
   const freshnessCacheKey =
-    authScope === "unscoped" ? suppliedCacheKey : `${suppliedCacheKey}:auth:${authScope}`;
+    authScope === "unscoped"
+      ? scopedSuppliedCacheKey
+      : `${scopedSuppliedCacheKey}:auth:${authScope}`;
   // 保留空 cacheKey 的不落盘合同；账号隔离仍适用于共享请求和快照。
   const cacheKey = suppliedCacheKey ? freshnessCacheKey : "";
   const refreshOnMount = options.refreshOnMount ?? false;

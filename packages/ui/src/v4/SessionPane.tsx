@@ -166,6 +166,10 @@ import {
 } from "@/components/workflow-timeline/workflowRunSettings.js";
 import { useWorkflowRunJournalSummaries } from "@/hooks/useWorkflowRunJournalSummaries.js";
 import { usePlanIdentitySnapshot } from "@/hooks/usePlanIdentitySnapshot.js";
+import {
+  useModelFactsProviderSettingsView,
+  useModelFactsServices,
+} from "@/hooks/useModelFactsServices.js";
 import { useBaseWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
 import { selectGenUiModelContext } from "@zcode/shared/gen-ui";
 import { useWorkspaceHomePath } from "@/hooks/useWorkspaceHomePath.js";
@@ -813,6 +817,10 @@ export function SessionPane({
   const { intl, locale, localeResolved } = useZCodeIntl();
   const slashCommands = useSlashCommands(workspacePath, workspaceIdentity);
   const baseWorkspaceServices = useBaseWorkspaceServices();
+  // Bugfix 原因：对端工作区的额度、套餐身份、账单折扣与供应商域曾固定读控制端 base。任务花的是
+  // 对端额度，显示控制端的数字是错的（docs/paired-devices §3.7）；SSH / Source 远程工作区不变。
+  const modelFacts = useModelFactsServices(workspaceIdentity);
+  const modelFactsProviderSettingsRead = useModelFactsProviderSettingsView(modelFacts);
   const composerClientNamespace = useComposerClientNamespace();
   const composerProjectId = useZCodeSessionStore(
     (store) => store.getWorkspaceState(workspacePath, workspaceIdentity).draftProjectId,
@@ -2194,7 +2202,7 @@ export function SessionPane({
   const codingPlanUpgradeDialog = useOptionalCodingPlanUpgradeDialog();
   const openSettingsTab = useOptionalTabStore((state) => state.openSettingsTab);
   const billingDiscount = useCodingPlanBillingDiscountFromService(
-    baseWorkspaceServices.codingPlanSubscriptionService,
+    modelFacts.services.codingPlanSubscriptionService,
   );
   const projectDirectory = useOptionalProjectDirectoryActions();
   const commitCreatedTask = projectDirectory?.commitCreatedTask;
@@ -2314,12 +2322,19 @@ export function SessionPane({
     ],
   );
   const { settings: sharedSettings } = useSettings();
+  // 套餐身份只取归属方的供应商域与连接方式；消息流等界面偏好仍用上面的控制端设置。
+  const { settings: modelFactsSettings } = useSettings({ services: modelFacts.services });
+  const modelFactsCacheKeyScope = modelFacts.paired ? modelFacts.owner : undefined;
   const readPlanIdentitySnapshot = usePlanIdentitySnapshot(
-    sharedSettings?.providerFamilyDomain,
-    sharedSettings?.providerFamilyDomain
-      ? sharedSettings.providerFamilyConnectionSelections?.[sharedSettings.providerFamilyDomain]
+    modelFactsSettings?.providerFamilyDomain,
+    modelFactsSettings?.providerFamilyDomain
+      ? modelFactsSettings.providerFamilyConnectionSelections?.[
+          modelFactsSettings.providerFamilyDomain
+        ]
       : undefined,
-    baseWorkspaceServices.usageStatsService,
+    modelFacts.services.usageStatsService,
+    modelFactsProviderSettingsRead,
+    modelFactsCacheKeyScope,
   );
   const appFollowupMode = resolveAppFollowupMode(sharedSettings);
   const messageStreamShowReasoning = sharedSettings?.messageStreamShowReasoning ?? true;
@@ -6068,7 +6083,9 @@ export function SessionPane({
     phase: snapshot?.control.phase ?? null,
     providerId: snapshot?.config.provider ?? null,
     modelId: snapshot?.config.model ?? null,
-    usageStatsService: baseWorkspaceServices.usageStatsService,
+    usageStatsService: modelFacts.services.usageStatsService,
+    providerSettingsRead: modelFactsProviderSettingsRead,
+    cacheKeyScope: modelFactsCacheKeyScope,
     mcpUnavailableNotice,
   });
   // Bug 根因：当前显示哪条错误与「关闭」归谁曾在两处分别判断——渲染按「未关闭」状态取横幅，关闭处理却按

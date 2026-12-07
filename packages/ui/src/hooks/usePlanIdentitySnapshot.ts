@@ -10,7 +10,10 @@ import {
 } from "@zcode/shared";
 import type { IUsageStatsService } from "@zcode/services";
 import { useUsageEntitlementWithService } from "@/hooks/useUsageEntitlement.js";
-import { useProviderSettingsView } from "@/hooks/useProviderSettingsView.js";
+import {
+  useProviderSettingsView,
+  type ProviderSettingsRead,
+} from "@/hooks/useProviderSettingsView.js";
 import { resolveEntitledAccountProviderAccessFingerprint } from "@/lib/accountProviderAccess.js";
 import {
   buildUsageEntitlementCacheKey,
@@ -21,9 +24,13 @@ export function usePlanIdentitySnapshot(
   providerFamilyDomain: ProviderFamilyDomain | null | undefined,
   connectionSelection: ProviderFamilyConnectionSelection | null | undefined,
   usageStatsService?: IUsageStatsService,
+  providerSettingsReadOverride?: ProviderSettingsRead,
+  cacheKeyScope?: string,
 ): () => PlanIdentitySnapshot {
   const normalizedDomain = normalizeProviderFamilyDomain(providerFamilyDomain);
-  const providerSettingsRead = useProviderSettingsView();
+  // 供应商设置跟随额度归属：对端工作区由调用方传入对端视图，其余沿用控制端根环境快照。
+  const rootProviderSettingsRead = useProviderSettingsView();
+  const providerSettingsRead = providerSettingsReadOverride ?? rootProviderSettingsRead;
   const providerSettingsView =
     providerSettingsRead.state.status === "ready" ? providerSettingsRead.state.view : null;
   const familySpec = normalizedDomain ? getModelProviderFamilySpec(normalizedDomain) : null;
@@ -62,11 +69,15 @@ export function usePlanIdentitySnapshot(
       providerId: codingPlanProviderId,
       providerFingerprint: codingPlanRefreshFingerprint,
     }),
+    cacheKeyScope,
     refreshOnMount: false,
   });
   const startPlanEntitlement = useUsageEntitlementWithService(
     usageStatsService,
-    buildStartPlanEntitlementOptions(providerSettingsView, startPlanProviderId),
+    {
+      ...buildStartPlanEntitlementOptions(providerSettingsView, startPlanProviderId),
+      cacheKeyScope,
+    },
   );
 
   return useCallback(

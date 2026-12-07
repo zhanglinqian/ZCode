@@ -1,4 +1,7 @@
-import { useProviderSettingsView } from "@/hooks/useProviderSettingsView.js";
+import {
+  useProviderSettingsView,
+  type ProviderSettingsRead,
+} from "@/hooks/useProviderSettingsView.js";
 import { buildStartPlanEntitlementOptions } from "@/lib/startPlanEntitlementOptions.js";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { BUILTIN_MODEL_PROVIDER_IDS, isStartPlanModelProviderId } from "@zcode/shared";
@@ -51,6 +54,9 @@ export function useV4SessionQuotaBanner(params: {
   providerId: string | null;
   modelId: string | null;
   usageStatsService?: IUsageStatsService;
+  /** 供应商设置与额度缓存的作用域跟随额度归属；对端工作区由调用方传入（docs/paired-devices §3.7）。 */
+  providerSettingsRead?: ProviderSettingsRead;
+  cacheKeyScope?: string;
   /**
    * 官方 Server MCP 不可用的事实。由调用方从 conversation rows 解析——它是会话事件的投影，
    * 与 entitlement 服务无关，不放进这个 hook 里取。
@@ -78,12 +84,15 @@ export function useV4SessionQuotaBanner(params: {
   );
   const takesOverError = serverQuotaExhausted || serverConcurrentLimited || serverProviderLimited;
 
-  const settings = useProviderSettingsView();
+  // 供应商设置跟随额度归属：对端工作区由调用方传入对端视图，其余沿用控制端根环境快照。
+  const rootProviderSettingsRead = useProviderSettingsView();
+  const settingsState = (params.providerSettingsRead ?? rootProviderSettingsRead).state;
   const entitlement = useUsageEntitlementWithService(params.usageStatsService, {
     ...buildStartPlanEntitlementOptions(
-      settings.state.status === "ready" ? settings.state.view : null,
+      settingsState.status === "ready" ? settingsState.view : null,
       isStartPlanProvider ? activeProviderId! : "",
     ),
+    cacheKeyScope: params.cacheKeyScope,
   });
   const reminderVersion = useSyncExternalStore(
     startPlanQuotaReminderStore.subscribe,

@@ -86,7 +86,10 @@ import type {
   ModelSelectionState,
   ModelSelectionRefreshResult,
 } from "@/hooks/useModelSelectionView.js";
-import { useProviderSettingsView } from "@/hooks/useProviderSettingsView.js";
+import {
+  useModelFactsProviderSettingsView,
+  useModelFactsServices,
+} from "@/hooks/useModelFactsServices.js";
 import { useBaseWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
 import { useComposerConnectionSwitch } from "@/hooks/useComposerConnectionSwitch.js";
 import {
@@ -501,13 +504,16 @@ function V4ComposerModelControlsImpl({
     null,
     workspaceIdentity,
   );
-  const providerSettingsRead = useProviderSettingsView();
+  // Bugfix 原因：额度、供应商设置与连接方式曾固定读控制端。对端工作区的任务花的是对端额度，
+  // 显示控制端的额度是另一台机器的数字（docs/paired-devices §3.7）；归属统一由 hook 裁决。
+  const modelFacts = useModelFactsServices(workspaceIdentity);
+  const providerSettingsRead = useModelFactsProviderSettingsView(modelFacts);
   const providerSettingsView =
     providerSettingsRead.state.status === "ready" ? providerSettingsRead.state.view : null;
   const providerSourcesLoading = providerSettingsRead.state.status !== "ready";
-  // 配置面存活服务读（过渡归宿 = 配置面 v4 化）：连接方式选中键喂 BigModel Team Plan 门控豁免。
   const baseServices = useBaseWorkspaceServices();
-  const { settings: sharedSettings } = useSettings({ services: baseServices });
+  // 配置面存活服务读（过渡归宿 = 配置面 v4 化）：连接方式选中键喂 BigModel Team Plan 门控豁免。
+  const { settings: sharedSettings } = useSettings({ services: modelFacts.services });
   const {
     entitlements,
     enabledStartPlanProviderIds,
@@ -515,6 +521,8 @@ function V4ComposerModelControlsImpl({
   } = useCodingPlanEntitlements({
     providerSettingsView,
     connectionSelections: sharedSettings?.providerFamilyConnectionSelections,
+    usageStatsService: modelFacts.services.usageStatsService,
+    cacheKeyScope: modelFacts.paired ? modelFacts.owner : undefined,
     // Context 只在用户 hover/open 时刷新，不在 composer 挂载时请求额度。
     suppressProviderFingerprintAutoRefresh: true,
   });

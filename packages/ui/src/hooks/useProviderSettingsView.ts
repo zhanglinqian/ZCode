@@ -35,13 +35,16 @@ export function useProviderSettingsView(): ProviderSettingsRead {
 }
 
 interface OwnedProviderSettingsState {
-  service: IProviderSettingsService;
+  service: IProviderSettingsService | null;
   state: ProviderSettingsState;
 }
 
-/** Settings 编辑器按当前 ServiceProvider 读取目标 Environment，并显式暴露失败与重试。 */
+/**
+ * Settings 编辑器按当前 ServiceProvider 读取目标 Environment，并显式暴露失败与重试。
+ * `service` 为 null 时不读取（保持 loading），供调用方按归属在两套来源间切换而不断 hook 顺序。
+ */
 export function useProviderSettingsServiceView(
-  service: IProviderSettingsService,
+  service: IProviderSettingsService | null,
 ): ProviderSettingsServiceRead {
   const [reloadVersion, reload] = useReducer((value: number) => value + 1, 0);
   const [owned, setOwned] = useState<OwnedProviderSettingsState>({
@@ -60,7 +63,7 @@ export function useProviderSettingsServiceView(
     (view: ProviderSettingsView): boolean => {
       // 远端 workspace attachment 换代时，旧 mutation 可能晚于新 Service 返回。
       // 只允许当前 Service 的最新 revision 提交，避免旧 Environment 回写新页面。
-      if (serviceRef.current !== service || ownedRef.current.service !== service) {
+      if (!service || serviceRef.current !== service || ownedRef.current.service !== service) {
         return false;
       }
       const current = ownedRef.current.state;
@@ -89,6 +92,12 @@ export function useProviderSettingsServiceView(
     setOwned({ service, state: retainedReady ?? { status: "loading" } });
     latestRevisionRef.current = retainedReady?.view.revision ?? -1;
     let hasReadyView = retainedReady !== null;
+    // 未指定服务（如非对端工作区）时不发请求；visibleState 由 owned.service === null 保持 loading。
+    if (!service) {
+      return () => {
+        generationRef.current += 1;
+      };
+    }
     const commit = (view: ProviderSettingsView): void => {
       if (generation !== generationRef.current) return;
       if (commitView(view)) {

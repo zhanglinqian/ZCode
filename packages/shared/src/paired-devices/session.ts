@@ -1,6 +1,7 @@
 /** 配对设备之间（及经中继）的会话 wire：直连配对帧、端到端会话帧、在 RemoteTarget 中的表示。 */
 import { z } from "zod";
 import type { RemoteTarget, ServerConnectOptions } from "../remoteTarget.js";
+import { parseRemoteWorkspaceIdentity } from "../remote-workspace-identity.js";
 import {
   pairedDeviceIdSchema,
   pairedDeviceRecordSchema,
@@ -139,6 +140,7 @@ export type DeviceSessionDataFrame = z.infer<typeof deviceSessionDataFrameSchema
  * URL：`paired-device://<deviceId>@<host>:<port>`；serverId 固定为 `paired-device-<deviceId>`，
  * 同时作为 workspace identity 的 authority（`remote:server:paired-device-<deviceId>:<path>`）。
  */
+export const PAIRED_DEVICE_SERVER_ID_PREFIX = "paired-device-";
 export const PAIRED_DEVICE_URL_SCHEME = "paired-device:";
 /** 配对目标 URL 里用这个主机名表示「经中枢殿中继到达」，不对应任何真实地址。 */
 export const PAIRED_DEVICE_RELAY_HOST = "relay";
@@ -152,7 +154,7 @@ export function buildPairedDeviceServerTarget(options: {
   return {
     kind: "server",
     url: `${PAIRED_DEVICE_URL_SCHEME}//${options.deviceId}@${options.host}:${options.port}`,
-    serverId: `paired-device-${options.deviceId}`,
+    serverId: `${PAIRED_DEVICE_SERVER_ID_PREFIX}${options.deviceId}`,
     ...(options.name ? { name: options.name } : {}),
   };
 }
@@ -179,4 +181,19 @@ export function parsePairedDeviceServerTarget(
 /** 该远程目标是否是配对设备。配对设备的模型配置归它自己，控制端不向它下发 Provider Provisioning。 */
 export function isPairedDeviceServerTarget(target: RemoteTarget | undefined): boolean {
   return target?.kind === "server" && parsePairedDeviceServerTarget(target) !== null;
+}
+
+/**
+ * 该 workspace identity 是否属于配对设备。对端工作区里模型目录、额度、套餐身份都以对端为准
+ * （docs/paired-devices §3.7），控制端不得回落读本机；authority 只经统一身份模块解析。
+ */
+export function isPairedDeviceWorkspaceIdentity(
+  identity: string | null | undefined,
+): boolean {
+  if (!identity?.trim()) return false;
+  const parsed = parseRemoteWorkspaceIdentity(identity);
+  return (
+    parsed?.kind === "server" &&
+    parsed.sourceServerId?.startsWith(PAIRED_DEVICE_SERVER_ID_PREFIX) === true
+  );
 }
