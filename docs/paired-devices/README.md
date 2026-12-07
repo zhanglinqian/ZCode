@@ -54,6 +54,7 @@
 | 选中对端时「新建任务」落在对端 | 侧栏 `start()` 在未显式指定 hostId 时带上所选设备的 hostId；`useRootWorkspaceActions` 已支持按 `hostId` 路由 |
 | 所选设备离线/连接中时列表区显示状态而不是空白 | `index.tsx` 的 `selectedDeviceNotice`，文案带设备名 |
 | 设备目录与连接状态的**单一写入方是切换器**，侧栏与弹窗只读 | store 的 `devices` / `connectionStatus` |
+| 对端工作区内模型目录、档位、默认模型、额度与套餐身份**一律以对端为准** | §3.7；`isPairedDeviceWorkspaceIdentity` + `useModelFactsServices` |
 
 配对设备 host 的判定用 `isPairedDeviceServerTarget(host.target)`；hostId 由 `pairedDeviceHostId(device)` 推导（与 Host 侧同一规则）。
 
@@ -75,6 +76,42 @@ flowchart LR
 ```
 
 验收使用隔离浏览器夹具：两台在线设备独立计数、相同路径和 taskId 的不同设备不混算、重复行去重、待确认优先、后台工作、历史 running 不误计、归档/失败排除、未读清除、离线与重连、切换设备、深浅主题、中英文、390px 布局与长名称。沿用 desktop-continuous / web-remote-replayable 的现有目录恢复链路，不变更协议和 owner/lease。
+
+## 3.7 模型、额度与套餐身份的归属（2026-12-07，未发版）
+
+对端工作区里，凡是「任务实际用谁的模型、花谁的额度」的事实一律以对端为准；界面偏好与账号操作仍归控制端。
+
+| 事实 | 归属 | 说明 |
+| --- | --- | --- |
+| 模型目录、供应商分组、思考强度档位 | 对端 | 一直如此：工作区级 `modelSelectionService` 取自配对连接，`useModelSelectionServiceView` 没有回落本机的路径 |
+| 新建任务默认模型 | 按对端目录解析 | 控制端保存的「最近提交」偏好先经对端目录校验；不在目录里或档位失效时改用对端首选模型 |
+| 剩余额度（5 小时 / 工具调用）、套餐身份、账单折扣、供应商域与连接方式选择 | 对端 | 本次改动起；此前读控制端（`SessionPane` 写死 `baseWorkspaceServices` 与应用级 `useSettings()`，供应商设置读的是控制端根环境快照） |
+| 对端离线或读取失败 | 显示不可用或报错，**不回落本机** | 回落会让界面静默显示错误的额度 |
+| 登录、购买/升级弹窗、设置页、消息流显示偏好 | 控制端 | 不变 |
+| 侧栏底部用量摘要 | 控制端 | 它是控制端自己的账号用量，不在对端工作区内 |
+
+只对配对设备生效。远程 SSH / Source 工作区保持现状（额度权益归控制端账号，base host 才是权威），本次不改。
+
+```mermaid
+sequenceDiagram
+    participant UI as 对端工作区的会话面板
+    participant CH as 控制端 Host
+    participant TH as 对端 Host
+    UI->>CH: usage-stats / provider-settings / setting.get（经配对通道）
+    CH->>TH: 转发
+    TH->>TH: 用对端自己的账号与供应商配置查询额度
+    TH-->>CH: 对端额度、对端供应商设置
+    CH-->>UI: 结果
+    Note over UI,TH: 对端不可达 → 工作区服务是断连代理，读取报错即显示不可用，不读本机
+```
+
+所有者与边界：
+
+- 判定：`isPairedDeviceWorkspaceIdentity(identity)`（`packages/shared/src/paired-devices/session.ts`），身份的 authority 以 `paired-device-` 开头即为对端工作区。
+- 服务归属只有一个出口：`useModelFactsServices(workspaceIdentity)`（`packages/ui/src/hooks/useModelFactsServices.ts`）。对端工作区返回工作区级服务（即 `ServiceProvider` 上下文里的对端代理，未就绪时是断连代理），否则返回 `baseWorkspaceServices`。归属变化时打一条 info 日志 `[model-facts] 服务归属`。
+- 取用方：`SessionPane` 的账单折扣、套餐身份快照、额度横幅；`V4ComposerToolbar` 的模型弹层额度；`useV4SessionQuotaBanner` 的供应商设置。供应商设置在对端工作区改用 `useProviderSettingsServiceView(对端 providerSettingsService)`，不再读控制端根环境快照。
+- 额度缓存键带上对端作用域：同一渲染进程里本机与对端的额度快照不共用落盘缓存与共享请求。
+- 对端的 API Key 不出对端：控制端只拿对端 Host 算好的结果（现有通道已拒绝凭据读取）。
 
 ## 4. 连接时序
 
@@ -98,6 +135,7 @@ flowchart LR
 - 同一目标设备同时只允许一个控制端，新连接到来时旧连接被关闭。
 - **承载选择**：控制端连接时先尝试局域网直连（连接阶段 1.5 秒），失败或设备标记为只能经中继时走中枢殿。两种承载对会话层完全相同（`ByteStream`：TCP 是 `net.Socket`，中继是 `RelayStream`）。
 - **局域网「可用」的判据是对端握手，不是 TCP 连接成功**（2026-12-06）：Clash TUN 一类的本地虚拟网卡会就地应答连接请求，对端不可达时 `connect` 仍然成功，之后代理才关闭连接。所以局域网连接建好后，必须在 1.5 秒内收到对端握手 `hello` 才认定直连可用；在此之前关闭、出错或超时，一律销毁该连接并回落中继，不向上报错。中继也不可用时抛中继一侧的错误。握手完成后的断开不走这条回落，仍按 §7.3 的退避重连处理。
+- **手机端（`apps/fenjue-mobile`）同一判据，但回落范围更窄**（2026-12-06）：手机开着 Clash 一类 VPN（TUN 模式）且不在目标局域网时会遇到同样的假连接。局域网连接建好后 1.5 秒内没收到对端握手 `hello`（超时），或握手完成前连接被关闭，才回落中继；收到 `hello` 但验签失败、首帧不是握手等一律直接报错，不回落（沿用原有「验签失败不回落」）。局域网配对同理：申请发出后一个字节都没收到连接就断开，视为局域网不可达，回落中继配对；收到过字节之后的断开仍按配对失败处理。
 - 目标端必须有运行中的主窗口（Host 随窗口存在）；关窗后不可控。
 
 ### 4.1 v4 握手在配对连接上的归属（`trusted-host-relay`）
@@ -163,6 +201,8 @@ server-core 的 WS role header 同一信任层级。local renderer 的连接不�
 | `packages/desktop/src/host/pairedDeviceConnection.ts` | 控制端连接：握手 + RPC 通道，合成 `serverInfo` |
 | `packages/desktop/src/host/pairedDeviceWorkspaceIdentity.ts` | 目标端 attachment：identity 映射、`resolveWorkspace`、凭据与下发通道拒绝 |
 | `packages/ui/src/paired-devices/` | 侧栏入口、设置页设备管理、入站配对裁决 |
+| `packages/shared/src/paired-devices/session.ts` 的 `isPairedDeviceWorkspaceIdentity` | 身份是否属于对端工作区（§3.7） |
+| `packages/ui/src/hooks/useModelFactsServices.ts` | 模型与额度事实的服务归属唯一出口（§3.7） |
 
 ## 6.1 设置页管理与统一配对码（2026-11-30）
 
@@ -409,6 +449,21 @@ hello 已接收但连接尚未返回给 owner 的阶段，流仍可能关闭（�
 
 ## 8. 验证状态
 
+### 2026-12-07：对端工作区的额度与套餐身份以对端为准
+
+- 现象：切到对端任务后，模型弹层里的剩余额度是对端任务却显示控制端的额度。起初还怀疑模型列表也是控制端的。
+- 定位结论（两端日志 + 两端供应商配置比对，2026-12-06 23:42 那次打开对端任务）：
+  - 模型列表、档位、默认模型**已经来自对端**。控制端 Host 记录 3 次 `model-selection.getView`（104 / 108 / 109 毫秒），对端同刻一一对应应答（1.5 / 2.6 / 29.6 毫秒）；同一时刻控制端的 `usage-stats.getCodingPlanResetStatus`（128 毫秒）在对端没有对应记录。两端供应商配置几乎相同（都是 ptteng、MiniMax、DeepSeek、BigModel 与登录账号的「BigModel 个人」），所以列表肉眼分不出是谁的。
+  - 读控制端的是：额度、套餐身份、账单折扣、供应商域（§3.7）。
+- 修复：见 §3.7 的所有者与边界。
+- 验收场景：
+  1. 两端登录不同账号（或额度不同），切到对端任务，模型弹层的剩余额度与对端本机应用一致、与控制端不同。
+  2. 对端任务触发额度不足类错误时，额度横幅按对端额度显示。
+  3. 关掉对端焚诀：额度显示不可用或报错，不显示控制端的额度；恢复后自动回来。
+  4. 回归：本机工作区、远程 SSH 工作区的额度、套餐身份显示不变；侧栏底部用量摘要仍是控制端的。
+  5. 日志：切到对端任务时控制端出现 `[model-facts] 服务归属` 为 `paired-device`，回本机时为 `controller`；对端日志出现 `usage-stats.*` 应答。
+- 验证结果：门禁通过（`pnpm typecheck`；`pnpm lint` 0 error 且改动行无诊断；`pnpm architecture:check --changed`）。五个场景**均未验证**（改动未构建、未装机）。
+
 ### 2026-12-06：局域网假连接回落中继
 
 - 已确认原因：控制端所在 Mac 开着 Clash TUN 且不在目标局域网时，到目标 `192.168.2.110:47310` 的 `connect` 0 毫秒「成功」，写入握手后约 5 秒被代理关闭，Host 日志每 35 秒一条 `paired device connect failed, retrying {"error":"paired-device.stream.closed"}`（连续 300 次以上）。旧实现只在连接阶段报错或超时才回落中继，所以每轮重试都走不到中继。
@@ -419,7 +474,21 @@ hello 已接收但连接尚未返回给 owner 的阶段，流仍可能关闭（�
   2. 同上但中继地址被清空——返回明确错误，不挂起。
   3. 控制端在目标局域网内——仍走直连，握手时限内完成。
   4. 目标端更新后反向连接控制端——同样恢复。
-- 验证结果：**待填**（4.0.26 装机后按上面四个场景记录；场景 3 需要回到办公室局域网）。
+- 验证结果（2026-12-06 23:12）：
+  - 构建：macOS 与 Windows 4.0.26 均在各自主源码目录从提交 `1d0e4e79` 构建，两端 `app.asar` 均能查到新错误码 `paired-device.lan.handshake.timeout`。
+  - 发布：两端已经内网 HTTPS 发包通道上线，公网 `current` 入口均为 4.0.26；按清单 URL 整包下载的 SHA512 与清单一致、Range 206、签名用 App 内置公钥验签通过。
+  - 运行时场景 1（2026-12-07 按日志补记，部分验证）：控制端 Mac 4.0.26 自 23:00 前运行，升级前日志里 `paired device connect failed, retrying {"error":"paired-device.stream.closed"}` 每小时约 100 条，最后一条在 23:00:29，此后两小时内一条没有；23:42–23:50 在对端任务上的读取（文件树、任务、模型目录）均由对端应答。**「约 2 秒内接通」的耗时与「确实经中继」没有直接证据**（日志里没有找到接通用时记录）。
+  - 运行时场景 2：**未验证**（需要清空中继地址）。
+  - 运行时场景 3：**未验证**（需要回到办公室局域网）。
+  - 运行时场景 4：**未验证**（需要目标端装上 4.0.26 后反向连接）。
+
+### 2026-12-06：手机端局域网假连接回落中继
+
+- 问题与桌面端同因：`apps/fenjue-mobile` 的 `session_page.dart` 只在 `LanByteStream.connect` 抛错时回落中继；`lan_pairing.dart` 连上后等 65 秒「批准配对」，假连接下表现为卡 65 秒后配对失败。
+- 修复（§4 手机端条目）：`EncryptedDeviceStream.connect` 新增 `handshakeTimeout`，握手里限内没收到 hello 抛 `HandshakeTimeout`，握手完成前连接关闭或传输出错抛 `HandshakeConnectionClosed`；`session_page.dart` 对局域网承载用 1.5 秒握手里限，且只对这两个类型回落中继。`requestLanPairing` 在申请发出后一个字节都没收到就断开（关闭或重置）时返回 `null`，由 `main.dart` 原有逻辑回落中继配对。
+- 验证结果（临时 `flutter test`，跑完已删，未留测试文件）：握手前连接被关闭 → `HandshakeConnectionClosed`；连上但对端不回话 → 约 1.5 秒 `HandshakeTimeout`；正常握手约 230 毫秒完成；身份不匹配与首帧非握手 → `FormatException`（不回落）；配对未收到字节即断开 → `null`；配对收到字节后断开 → 抛错。`flutter analyze` 改动文件无诊断。
+- **未验证**：`session_page.dart` 里「捕获后改走中继」的接线没有测试覆盖（需要真实中继）；手机开着 VPN 的真机场景未验。已作为 Android **0.1.12+17** 于 2026-12-07 00:51 经内网 HTTPS 发包通道上线（公网入口 0.1.12，清单签名、整包 SHA256、Range 206 均通过；新包 Dart 产物含 `HandshakeTimeout` / `HandshakeConnectionClosed`）。
+- 测试过程中顺带确认：对端以 `destroy()` 断开时本端收到的是连接重置（`onError`）而不是 EOF，所以握手前的传输错误也归入回落类型。
 
 ### 2026-11-30：局域网发现修复
 
