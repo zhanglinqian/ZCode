@@ -767,6 +767,8 @@ export interface TargetCompletionVerificationPayload {
   foregroundExecutionId?: string;
   /** sendQueuedNow 抢占 verifier 时只暂停 goal，不暂停 future queue。 */
   preserveQueueAutoDrainOnCancel?: boolean;
+  /** 验收等待期间目标已改变，保留时间线事实但不更新当前目标。 */
+  superseded?: boolean;
   verification?: GoalCompletionVerificationOutput;
   goalIteration?: number;
   anchorAssistantMessageId?: MessageId;

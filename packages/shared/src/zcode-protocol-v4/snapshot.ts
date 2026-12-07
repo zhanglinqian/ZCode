@@ -481,6 +481,7 @@ export const goalStateSchema = z.object({
   targetId: z.string().default(""),
   objective: z.string(),
   summaryTitle: z.string().nullable().default(null),
+  pauseReason: z.string().min(1).optional(),
   timeUsedSeconds: z.number().int().nonnegative().default(0),
   activeRunStartedAtMs: z.number().int().nonnegative().nullable().default(null),
   // paused：stop 作用于任何 foreground work 时 target 强制进入（stopPausesActiveGoalTarget）。

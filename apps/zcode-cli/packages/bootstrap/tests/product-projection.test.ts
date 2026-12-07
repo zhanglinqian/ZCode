@@ -5774,7 +5774,7 @@ describe("goal 状态机", () => {
     });
   });
 
-  it("goal verifier 被 Stop 时暂停已有 future queue", () => {
+  it.each([false, true])("goal verifier Stop（已过期=%s）只暂停当前目标的 future queue", (superseded) => {
     const log = new EventLog();
     log.push(SessionEventType.SessionCreated, {
       mode: "default",
@@ -5803,9 +5803,17 @@ describe("goal 状态机", () => {
       queueLength: 1,
       delivery: "queue",
     });
+    if (superseded) {
+      log.push(SessionEventType.TargetChanged, {
+        action: "status_updated",
+        source: "command",
+        target: goalTarget("active"),
+      });
+    }
     log.push(SessionEventType.TargetCompletionVerification, {
       targetId: "target-1",
       status: "cancelled",
+      superseded,
       verificationId: "verify-stop",
       foregroundExecutionId: "foreground-stop",
       goalIteration: 1,
@@ -5813,6 +5821,14 @@ describe("goal 状态机", () => {
 
     const { projection } = runAll(log.events);
     const snapshot = projection.getSnapshot();
+    if (superseded) {
+      expect(snapshot.goal?.status).not.toBe("paused");
+      expect(snapshot.queue).toMatchObject({
+        autoDrain: true,
+        items: [expect.objectContaining({ queueItemId: "queue-after-verifier" })],
+      });
+      return;
+    }
     expect(snapshot.goal?.status).toBe("paused");
     expect(snapshot.queue).toMatchObject({
       autoDrain: false,

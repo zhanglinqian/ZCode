@@ -1109,4 +1109,14 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
     // 追加迁移而不修改已发布 SQL，保留现有数据及 checksum。
     sql: `create index if not exists dwf_run_parent_session_idx on dwf_run(parent_session_id);`,
   },
+  {
+    id: "0027_goal_continuation_allowance",
+    appVersion: "0.17.3",
+    touchedTables: ["session_target"],
+    sql: `
+      alter table session_target add column continuation_count integer not null default 0;
+      alter table session_target add column continuation_revision integer not null default 0;
+      alter table session_target add column pause_reason text;
+    `,
+  },
 ];

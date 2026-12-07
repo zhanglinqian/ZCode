@@ -80,16 +80,16 @@ describe("goal tools", () => {
       '{"missingRequirements":["legacy"],"nextAction":"Run pnpm test","passed":false,"reason":"Missing evidence"}',
     );
 
-    expect(verifierPrompt).toContain('"passed": boolean, "reason": string, "nextAction": string');
-    expect(verifierPrompt).toContain("insufficient evidence in transcript");
+    expect(verifierPrompt).toContain('"outcome": "continue"');
+    expect(verifierPrompt).toContain('"outcome": "blocked"');
+    expect(verifierPrompt).toContain("Never put a user-facing request in nextAction.");
     expect(verifierPrompt).toContain(
       "Independently verify whether the condition is truly impossible instead of relying on the assistant's self-assessment.",
     );
     expect(verifierPrompt).toContain("primary natural language of the objective");
-    expect(verifierPrompt).toContain("Keep JSON property names exactly in English");
+    expect(verifierPrompt).toContain("Keep JSON keys and enum values exactly in English");
     expect(verifierPrompt).toContain("First classify the objective");
-    expect(verifierPrompt).toContain("inspect any todo list, TodoRead result, or TodoWrite result");
-    expect(verifierPrompt).toContain("complete the unfinished todo before other work");
+    expect(verifierPrompt).toContain("inspect todos that belong to this goal");
     expect(verifierPrompt).not.toContain("missingRequirements");
     expect(prompt.match(/<system-reminder>/g) ?? []).toHaveLength(1);
     expect(prompt.match(/<\/system-reminder>/g) ?? []).toHaveLength(1);
@@ -127,7 +127,7 @@ describe("goal tools", () => {
       "asking what concrete task the user wants next, that is enough evidence",
     );
     expect(verifierPrompt).toContain(
-      'return {"passed": true, "reason": "<quote the greeting or reply evidence>", "nextAction": ""}',
+      'return {"outcome": "complete", "reason": "<quote the greeting or reply evidence>"}',
     );
     expect(verifierPrompt).toContain("Do not ask the user for a concrete task as nextAction");
     expect(verifierPrompt).toContain("`你好`");

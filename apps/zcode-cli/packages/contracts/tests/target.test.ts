@@ -27,6 +27,23 @@ describe("goal target contracts", () => {
     });
   });
 
+  it("normalizes the blocked decision without promoting a user action to work", () => {
+    expect(parseGoalCompletionVerificationText(
+      '{"outcome":"blocked","requiredFrom":"external","reason":"Device offline","nextAction":"Repeat the check"}',
+      { requireVerdict: true },
+    )).toEqual({ passed: false, reason: "Device offline", blockedBy: "external" });
+  });
+
+  it.each([
+    "done",
+    '{"outcome":"continue","reason":"Tests missing"}',
+    '{"outcome":"blocked","reason":"Device offline"}',
+    '{"outcome":"complete","reason":""}',
+  ])("rejects invalid live verdicts: %s", (text) => {
+    expect(() => parseGoalCompletionVerificationText(text, { requireVerdict: true }))
+      .toThrow("The completion verifier did not return a valid verdict.");
+  });
+
   it("treats malformed verifier json as passed fail-open", () => {
     expect(
       parseGoalCompletionVerificationText(

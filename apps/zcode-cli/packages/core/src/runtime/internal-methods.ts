@@ -395,6 +395,6 @@ export interface AgentRuntimeCoreMethods {
     status?: "paused";
     traceContext: TraceContext;
   }): Promise<SessionGoal | null>;
-  pauseActiveTargetForCancellation(traceContext: TraceContext): Promise<void>;
+  pauseActiveTargetForCancellation(traceContext: TraceContext, expectedTarget?: SessionGoal): Promise<void>;
   activatePausedTargetAfterResume(traceContext: TraceContext): Promise<SessionGoal | null>;
 }

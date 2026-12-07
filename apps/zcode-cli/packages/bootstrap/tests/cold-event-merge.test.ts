@@ -582,6 +582,7 @@ describe("cold conversation three-source merge", () => {
       objective: "ship the fix",
       summaryTitle: null,
       status: "paused",
+      pauseReason: "Unlock the paired device.",
       tokenBudget: null,
       tokensUsed: 7,
       timeUsedSeconds: 3,
@@ -623,6 +624,7 @@ describe("cold conversation three-source merge", () => {
     expect(snapshot.goal).toMatchObject({
       objective: "ship the fix",
       status: "paused",
+      pauseReason: "Unlock the paired device.",
     });
     expect(merged.usedDurableTranscript).toBe(true);
   });

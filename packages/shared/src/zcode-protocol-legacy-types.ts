@@ -111,6 +111,7 @@ export const zcodeSessionGoalSchema = z
     // 协议读取历史 snapshot 时补 null，避免老会话恢复失败。
     summaryTitle: z.string().min(1).nullable().default(null),
     status: z.enum(["active", "paused", "budget_limited", "complete"]),
+    pauseReason: nonEmptyString.optional(),
     tokenBudget: z.number().int().positive().nullable(),
     tokensUsed: z.number().int().nonnegative(),
     timeUsedSeconds: z.number().int().nonnegative(),
@@ -124,6 +125,7 @@ export const zcodeSessionGoalSchema = z
 export const zcodeSessionGoalVerificationSchema = z
   .object({
     nextAction: z.string().nullable().optional(),
+    blockedBy: z.enum(["user", "external"]).optional(),
     passed: z.boolean(),
     reason: z.string(),
   })

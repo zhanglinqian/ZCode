@@ -45,7 +45,7 @@ Goal status values are:
 - `budget_limited`: the goal reached its configured token budget and should not start new substantive continuation work.
 - `complete`: the goal has been achieved and should not drive continuation.
 
-Only user-facing control surfaces can set, pause, resume, replace, or clear a goal. The initial surfaces are TUI `/goal ...` and headless CLI `--target ...` for set/replace. Model tools may read the active goal but cannot create, update, or complete it. Runtime may set `paused` on user cancellation, `budget_limited` when goal accounting reaches the configured budget, and `complete` only after the completion verifier passes.
+Only user-facing control surfaces can set, pause, resume, replace, or clear a goal. The initial surfaces are TUI `/goal ...` and headless CLI `--target ...` for set/replace. Model tools may read the active goal but cannot create, update, or complete it. Runtime may set `paused` on user cancellation, verifier blockage, or exhaustion of the continuation allowance, `budget_limited` when goal accounting reaches the configured budget, and `complete` only after the completion verifier passes.
 
 ## Continuation
 
@@ -55,14 +55,36 @@ When an active goal exists and the session has running background tasks, goal co
 
 A plan, proposed plan, todo/checklist update, completed planning phase, elapsed effort, or plausible final response is not completion evidence by itself. These signals only support completion when the user objective was explicitly to produce that plan/checklist, or when they are backed by concrete artifacts, command output, test results, PR state, user confirmation, or other evidence that covers every objective requirement. Before passing, the verifier must inspect todo evidence in the conversation context; if any todo remains pending or in progress, it fails verification and prioritizes completing that unfinished todo.
 
-The verifier returns a structured pass/fail result:
+The verifier returns a JSON decision with a non-empty `reason`:
+- `complete`: verified evidence covers the goal. Persist `complete`.
+- `continue`: `nextAction` names work the assistant can do now. The runtime can admit another turn.
+- `blocked`: `requiredFrom` is `user` or `external`. The reason describes the dependency and how to unblock it. Persist `paused` with the reason and end automatic dispatch.
+- Invalid output, a tool attempt, and verifier errors are failed verification. Keep the goal incomplete and stop the current automatic loop. Historical verifier entries remain readable. Valid legacy `passed` responses remain compatible.
 
-- pass: runtime updates the goal to `complete` and skips further continuation;
-- fail with a usable `nextAction`: keep the goal `active` and inject `Continue working toward the active session goal. <nextAction>` into the next model-only continuation turn.
-- invalid verifier JSON: treat the verification as passed, update the goal to `complete`, and skip further continuation.
-- verifier request/system error (including provider quota exhaustion): emit `failed_closed` with the error reason, keep the goal `active`, and end the current continuation loop without generating a new turn. A later continuation can retry verification on the same goal.
+The runtime admits up to eight goal continuation turns per activation, including when verification is disabled. It may still verify the eighth turn and complete the goal. If another turn would exceed the cap, the runtime persists `paused` with a reason. Normal user turns and background notifications do not consume or reset this allowance. Re-entry after a queued command, notifications, and cold restart share the persisted count. A goal set/replacement or explicit transition back to active starts a fresh allowance. The existing token budget applies independently.
 
-The verifier JSON shape is `{"passed": boolean, "reason": string, "nextAction": string}`. The parser accepts a raw JSON object and tolerates model responses that wrap that object in a Markdown fenced code block with a `json` language marker. If the verifier emits malformed JSON, the runtime treats that verifier output as a pass because there is no trustworthy continuation condition to drive another goal iteration. If the verifier concludes the goal cannot be satisfied in the current session, it still returns `passed: false`, explains the blocker in `reason`, and puts the smallest useful user-facing unblock step in `nextAction`. `nextAction` is also projected to the ZCode app runtime snapshot so the summary panel can replace the next iteration title. The verifier result is runtime projection data, not goal business state. A dynamic switch can disable the verifier by setting the compatibility config key `targetCompletionVerification.enabled` to `false`; when disabled, runtime skips the verifier and continues the active goal until another control surface pauses, clears, or replaces it.
+The runtime owns admission. SQLite conditions each verifier decision and continuation reservation on the session, target ID, active status, and revision read before verification. Explicit goal status changes and reservations advance the revision. A stale verdict cannot complete, pause, or dispatch work for a changed activation. The existing goal-state event sends the reason to desktop continuous and mobile replayable clients. Cold hydration uses persisted pause state after replaying verifier history.
+
+```mermaid
+sequenceDiagram
+  participant R as Goal runtime
+  participant S as Session store
+  participant V as Verifier
+  participant E as Execution engine
+  R->>S: Read active target and revision
+  R->>V: Verify goal evidence
+  V-->>R: complete / continue / blocked / failure
+  alt complete, blocked, or allowance exhausted
+    R->>S: Conditional status transition
+    S-->>R: Publish accepted goal state
+  else continue or verifier disabled
+    R->>S: Conditionally reserve a continuation
+    S-->>R: Accepted reservation
+    R->>E: Dispatch one work turn
+  end
+```
+
+Regression coverage includes blocked without work dispatch, repeated executable actions with a bounded allowance, final-turn completion, verifier disabled, pause/resume and replacement races, and persisted pause/resume across restart.
 
 Continuation is skipped when:
 
@@ -156,14 +178,14 @@ When completion verification is enabled, the runtime issues a separate no-tool v
 
 ## Goal Iterations
 
-Goal iterations are bounded only by completion verifier lifecycle. User prompts, manual continue actions, TodoWrite calls, assistant message boundaries, and model-only `goal-continuation` turns do not create goal iterations by themselves.
+Goal iteration numbering uses completion verifier lifecycle boundaries. User prompts, manual continue actions, TodoWrite calls, assistant message boundaries, and model-only `goal-continuation` turns do not create goal iterations by themselves.
 
 Iteration ownership rules:
 
 - Before the first completion verifier runs, all active-goal work belongs to iteration 1.
 - Completion verifier N closes iteration N.
 - If verifier N passes, the goal becomes `complete` and no iteration N+1 is opened.
-- If verifier N fails, is cancelled, or fails closed with a usable continuation action, subsequent active-goal work belongs to iteration N+1 until verifier N+1 closes it.
+- After an unsuccessful verifier, any later admitted goal work belongs to iteration N+1 until verifier N+1 closes it.
 - If a user sends one or more visible prompts between verifier boundaries, those prompts and the resulting assistant/tool work stay in the currently open goal iteration.
 - Creating or replacing a goal resets iteration ownership for the new `targetId`; old verifier and todo ownership must not leak across target replacement.
 
@@ -198,7 +220,7 @@ Persisted verifier lifecycle records must include:
 - lifecycle status: `started`, `completed`, `failed_closed`, or `cancelled`
 - `goalIteration`
 - `startedAt` and `updatedAt`
-- optional verifier result: `passed`, `reason`, and `nextAction`
+- optional verifier result: `passed`, `reason`, and either `nextAction` or `blockedBy`
 
 Snapshot builders must reconstruct `goalVerificationTimeline` from persisted verifier lifecycle records on cold resume. Live event-store projection may remain an optimization, but it cannot be the only source of truth.
 
@@ -255,8 +277,8 @@ calls retain their own existing policy.
 - Empty objective is rejected before storage mutation.
 - Objective over the configured limit is rejected before storage mutation.
 - Model-visible `GoalCreate` and `GoalUpdate` tools are not registered.
-- When completion verification is enabled and the verifier fails, runtime keeps the goal active and injects the verifier `nextAction` into the next continuation turn.
-- If completion verification is disabled, runtime skips the verifier and continues the active goal.
+- When the verifier returns `continue`, runtime injects the verifier `nextAction` only after admitting another continuation turn.
+- If completion verification is disabled, runtime skips the verifier and continues the active goal within the same allowance.
 - Active goals are paused when a turn is cancelled.
 - Active-turn pause reminders are materialized after cancelled tool results and before the turn terminal event; idle goal reminders remain immediate.
 - Budget-limited goals do not start new continuation turns.
@@ -270,7 +292,7 @@ calls retain their own existing policy.
 - Goal prompts escape user-provided objectives before embedding them in system-reminder XML and explicitly say that plans, todos, checklists, proxy signals, and elapsed effort are not completion evidence by themselves. The verifier prompt also requires unfinished todos to be completed before the goal can pass.
 - Successful goal mutations emit `target_changed`; projection updates `SessionProjection.target`; ZCode app-server forwards the event through `_meta.zcode.target`.
 - Runtime verifies post-turn goal completion through a separate no-tool model request; tests cover verifier pass, verifier fail continuation, disabled verifier, and prompt/query source projection.
-- Verifier malformed JSON is treated as pass so an unparseable verifier response cannot leave an otherwise finished goal active without a continuation condition.
+- Malformed verifier JSON ends the current loop with the goal incomplete.
 - Resume injects goal state into model history.
 - Runtime accounts goal usage for turns that started with an active goal.
 - Runtime generates goal summary titles with the title sidecar and emits `summary_updated` without blocking goal continuation.

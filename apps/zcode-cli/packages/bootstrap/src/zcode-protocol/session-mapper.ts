@@ -695,6 +695,7 @@ function mapGoalVerifications(
 ): ZCodeSessionGoalVerification[] {
   return (verifications ?? []).map((verification) => ({
     nextAction: verification.nextAction ?? null,
+    ...(verification.blockedBy ? { blockedBy: verification.blockedBy } : {}),
     passed: verification.passed,
     reason: verification.reason,
   }));
@@ -720,6 +721,7 @@ function mapGoalVerificationTimeline(
       ? {
           verification: {
             nextAction: item.verification.nextAction ?? null,
+            ...(item.verification.blockedBy ? { blockedBy: item.verification.blockedBy } : {}),
             passed: item.verification.passed,
             reason: item.verification.reason,
           },
@@ -1077,6 +1079,7 @@ function mapSessionGoal(goal: SessionGoal | null | undefined): ZCodeSessionGoal 
     objective: goal.objective,
     sessionId: String(goal.sessionID),
     status: goal.status,
+    ...(goal.pauseReason ? { pauseReason: goal.pauseReason } : {}),
     summaryTitle: goal.summaryTitle,
     targetId: goal.targetID,
     timeUsedSeconds: goal.timeUsedSeconds ?? 0,

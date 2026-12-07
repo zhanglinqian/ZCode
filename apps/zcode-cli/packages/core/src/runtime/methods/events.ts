@@ -478,6 +478,7 @@ async function persistDurableSessionEvent(
       finish: payload.status,
       timeline: {
         timelineType: "goal_verification",
+        ...(payload.superseded ? { superseded: true } : {}),
         display: "separator",
         status: payload.status,
         anchorMessageId: payload.anchorAssistantMessageId,

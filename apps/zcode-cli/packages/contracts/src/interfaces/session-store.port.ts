@@ -648,6 +648,7 @@ export interface ContextCompactionTimelinePart extends TimelinePartBase {
 
 export interface GoalVerificationTimelinePart extends TimelinePartBase {
   timelineType: "goal_verification";
+  superseded?: boolean;
   targetId: string;
   verificationId: string;
   goalIteration?: number;
@@ -1392,6 +1393,9 @@ export interface SessionStorePort {
   updateTargetStatus(input: {
     sessionID: SessionId;
     status: GoalStatus;
+    expectedActive?: { targetID: string; continuationRevision: number };
+    countContinuation?: true;
+    pauseReason?: string;
   }): Promise<SessionGoal | null>;
   startTargetRun?(input: {
     sessionID: SessionId;

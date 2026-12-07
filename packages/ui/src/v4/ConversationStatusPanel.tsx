@@ -460,6 +460,11 @@ function GoalStatusSection({
   return (
     <section data-status-section="goal" className="min-w-0">
       <div className="px-2 pt-2 text-ui-base break-words">{goal.objective}</div>
+      {isPaused && goal.pauseReason ? (
+        <p className="px-2 pt-1 text-ui-sm break-words text-foreground-subtle">
+          {goal.pauseReason}
+        </p>
+      ) : null}
       <div className="flex min-h-8 items-center justify-between gap-2 px-2 py-2 text-ui-sm text-foreground-subtle">
         <span
           className="tabular-nums"

@@ -2507,6 +2507,63 @@ describe("SQLite session store", () => {
     }
   });
 
+  it("persists the continuation allowance and rejects decisions from an earlier activation", async () => {
+    const tempRoot = await mkdtemp(join(tmpdir(), "zcode-goal-allowance-"));
+    const dbPath = join(tempRoot, "session.sqlite");
+    let store = await createSqliteSessionStore({ dbPath });
+    const sessionID = createSessionId("goal-allowance");
+    try {
+      await store.createSession({
+        id: sessionID,
+        projectID: createProjectId("goal-allowance"),
+        slug: "goal-allowance",
+        directory: tempRoot,
+        title: "Goal allowance",
+        version: "0.1.0",
+        time: { created: 1, updated: 1 },
+      });
+      const target = await store.setTarget({ sessionID, objective: "Verify the paired device" });
+      const expectedActive = { targetID: target.targetID, continuationRevision: 0 };
+      const reservation = { sessionID, status: "active", countContinuation: true, expectedActive } as const;
+      const first = await store.updateTargetStatus(reservation);
+      expect(first).toMatchObject({ continuationCount: 1 });
+      await expect(store.updateTargetStatus(reservation)).resolves.toBeNull();
+
+      store.close();
+      store = await createSqliteSessionStore({ dbPath });
+      await expect(store.readTarget({ sessionID })).resolves.toMatchObject({
+        status: "active", continuationCount: 1,
+      });
+      const afterReservation = { ...expectedActive, continuationRevision: 1 };
+      await store.updateTargetStatus({
+        sessionID, status: "paused", expectedActive: afterReservation, pauseReason: "Unlock the paired device.",
+      });
+      store.close();
+      store = await createSqliteSessionStore({ dbPath });
+      await expect(store.readTarget({ sessionID })).resolves.toMatchObject({
+        status: "paused", continuationCount: 1, pauseReason: "Unlock the paired device.",
+      });
+      const resumed = await store.updateTargetStatus({ sessionID, status: "active" });
+      expect(resumed).toMatchObject({ status: "active", continuationCount: 0 });
+      expect(resumed?.pauseReason).toBeUndefined();
+      await expect(store.updateTargetStatus({
+        sessionID, status: "complete", expectedActive: afterReservation,
+      })).resolves.toBeNull();
+      await store.setTarget({ sessionID, objective: "Replacement goal" });
+      await expect(store.updateTargetStatus({
+        sessionID, status: "paused", expectedActive: {
+          targetID: target.targetID, continuationRevision: resumed?.continuationRevision ?? -1,
+        },
+      })).resolves.toBeNull();
+      await expect(store.readTarget({ sessionID })).resolves.toMatchObject({
+        status: "active", objective: "Replacement goal",
+      });
+    } finally {
+      store.close();
+      await rm(tempRoot, { force: true, recursive: true });
+    }
+  });
+
   it("persists the current session goal with replacement and status updates", async () => {
     const tempRoot = await mkdtemp(join(tmpdir(), "zcode-session-target-"));
     const store = await createSqliteSessionStore({

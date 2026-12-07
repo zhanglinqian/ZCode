@@ -3267,6 +3267,69 @@ describe("AgentRuntime tool loop", () => {
     expect(requestOrder).toEqual(["verifier-fail", "continuation", "verifier-pass"]);
   });
 
+  it.each([
+    ["blocked", true, 0, "paused"],
+    ["continue", true, 8, "paused"],
+    ["continue", false, 8, "paused"],
+    ["complete-at-limit", true, 8, "complete"],
+    ["invalid", true, 0, "active"],
+  ])("handles %s with verification enabled=%s", async (outcome, enabled, expectedTurns, status) => {
+    const sessionId = createSessionId("runtime-bounded-goal");
+    const sessionStore = new RecordingSessionStore();
+    const eventStore = createTestSessionEventStore();
+    let workTurns = 0;
+    const modelRequest = vi.fn(async (request: any) => {
+      const latest = providerContentToText(request.messages.at(-1)?.content);
+      const verifying = latest.includes("Verify whether the active session goal");
+      let text = "checkpoint without completion evidence";
+      if (verifying) {
+        const decision =
+          outcome === "blocked"
+            ? { outcome: "blocked", requiredFrom: "user", reason: "Unlock the paired device." }
+            : outcome === "complete-at-limit" && workTurns === 8 || workTurns > 9
+              ? { outcome: "complete", reason: "Fixture stop." }
+              : { outcome: "continue", nextAction: "Run the regression.", reason: "Tests missing." };
+        text = outcome === "invalid" ? "no structured result" : JSON.stringify(decision);
+      } else if (++workTurns > 10) {
+        await sessionStore.updateTargetStatus({ sessionID: sessionId, status: "paused" });
+      }
+      return { text, finishReason: "stop", usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
+    });
+    const runtime = createTestAgentRuntime(
+      sessionId,
+      { mode: "build", workingDirectory: "/tmp/zcode-runtime-target-loop", targetCompletionVerification: { enabled } },
+      {
+        eventStore,
+        modelFactory: createTestModelFactory({ generateText: modelRequest } as never),
+        executionEngineModelFactory: (selection) => createTestRuntimeModel({
+          modelId: selection.modelId,
+          providerId: "codex-engine",
+          generateText: modelRequest as never,
+        }),
+        sessionStore,
+      },
+    );
+    if (outcome === "blocked") {
+      await runtime.setExecutionEngine({ kind: "codex", modelId: "codex-test" });
+    }
+    await runtime.ensureSessionPersistedForExternalActivity("/goal Bounded continuation");
+    await sessionStore.setTarget({ objective: "Run the regression", sessionID: sessionId });
+
+    await runtime.continueActiveTargetLoop({ trigger: "manual", verifyBeforeFirstContinue: true });
+
+    expect(workTurns).toBe(expectedTurns);
+    const stored = await sessionStore.readTarget({ sessionID: sessionId });
+    expect(stored?.status).toBe(status);
+    if (outcome === "blocked") {
+      expect(stored?.pauseReason).toBe("Unlock the paired device.");
+      expect(modelRequest).toHaveBeenCalledOnce();
+    }
+    if (status === "paused") {
+      await runtime.continueActiveTargetLoop({ trigger: "task-notification", verifyBeforeFirstContinue: true });
+      expect(workTurns).toBe(expectedTurns);
+    }
+  });
+
   it("prompt command can run post-turn active target loop when requested", async () => {
     const sessionId = createSessionId("runtime-target-loop-prompt-opt-in");
     const eventStore = createTestSessionEventStore();
@@ -7195,6 +7258,48 @@ describe("AgentRuntime tool loop", () => {
       status: "paused",
     });
     expect(modelCallCount).toBe(2);
+  });
+
+  it.each([
+    { outcome: "complete", reason: "The old activation is complete." },
+    { outcome: "blocked", requiredFrom: "user", reason: "The old activation needs input." },
+    { outcome: "continue", nextAction: "Run the old action.", reason: "The old activation needs work." },
+  ])("discards a late $outcome verdict after pause and resume", async (decision) => {
+    const sessionId = createSessionId("runtime-stale-verifier");
+    const sessionStore = new RecordingSessionStore();
+    const eventStore = createTestSessionEventStore();
+    const verifierStarted = deferred();
+    const verifierMayFinish = deferred();
+    const generateText = vi.fn(async () => {
+      verifierStarted.resolve();
+      await verifierMayFinish.promise;
+      return {
+        text: JSON.stringify(decision),
+        finishReason: "stop",
+        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      };
+    });
+    const runtime = createTestAgentRuntime(sessionId, { mode: "build" }, {
+      eventStore,
+      modelFactory: createTestModelFactory({ generateText } as never),
+      sessionStore,
+    });
+    await runtime.ensureSessionPersistedForExternalActivity("/goal Pause during review");
+    const target = await sessionStore.setTarget({ sessionID: sessionId, objective: "Verify the current activation" });
+    const pending = runtime.continueActiveTargetIfIdle({ verifyBeforeContinue: true });
+    await verifierStarted.promise;
+    await sessionStore.updateTargetStatus({ sessionID: sessionId, status: "paused" });
+    await sessionStore.updateTargetStatus({ sessionID: sessionId, status: "active" });
+    verifierMayFinish.resolve();
+
+    await expect(pending).resolves.toBeNull();
+    expect(generateText).toHaveBeenCalledOnce();
+    await expect(sessionStore.readTarget({ sessionID: sessionId })).resolves.toMatchObject({
+      targetID: target.targetID, status: "active", continuationCount: 0,
+    });
+    expect((await eventStore.getEvents(sessionId)).findLast(
+      (event) => event.type === SessionEventType.TargetCompletionVerification,
+    )?.payload).toMatchObject({ status: "completed", superseded: true });
   });
 
   it("does not continue the old goal when it is replaced while the verifier is running", async () => {
@@ -16134,14 +16239,23 @@ class RecordingSessionStore implements SessionStorePort {
     return target;
   }
 
-  async updateTargetStatus(input: {
-    sessionID: SessionId;
-    status: GoalStatus;
-  }): Promise<SessionGoal | null> {
+  async updateTargetStatus(
+    input: Parameters<SessionStorePort["updateTargetStatus"]>[0],
+  ): Promise<SessionGoal | null> {
     const current = this.targets.get(input.sessionID);
     if (!current) return null;
+    if (input.expectedActive && (
+      current.status !== "active" ||
+      current.targetID !== input.expectedActive.targetID ||
+      (current.continuationRevision ?? 0) !== input.expectedActive.continuationRevision
+    )) return null;
     const next = {
       ...current,
+      continuationCount: input.status === "active" && current.status !== "active"
+        ? 0
+        : (current.continuationCount ?? 0) + Number(input.countContinuation === true),
+      continuationRevision: (current.continuationRevision ?? 0) + 1,
+      pauseReason: input.status === "paused" ? input.pauseReason ?? current.pauseReason : undefined,
       status: input.status,
       time: { ...current.time, updated: 2 },
     };

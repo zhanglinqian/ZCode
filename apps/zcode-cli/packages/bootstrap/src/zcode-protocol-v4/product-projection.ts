@@ -6074,6 +6074,7 @@ export class ProductProjection {
           targetId: payload.target.targetID,
           objective: payload.target.objective,
           summaryTitle: payload.target.summaryTitle,
+          ...(payload.target.pauseReason ? { pauseReason: payload.target.pauseReason } : {}),
           timeUsedSeconds: payload.target.timeUsedSeconds,
           activeRunStartedAtMs: payload.target.activeRunStartedAtMs ?? null,
           status: mapGoalStatus(payload.target.status),
@@ -6098,6 +6099,7 @@ export class ProductProjection {
           targetId: payload.target.targetID,
           objective: payload.target.objective,
           summaryTitle: payload.target.summaryTitle,
+          pauseReason: payload.target.pauseReason,
           timeUsedSeconds: payload.target.timeUsedSeconds,
           activeRunStartedAtMs: payload.target.activeRunStartedAtMs ?? null,
           status: mapGoalStatus(payload.target.status),
@@ -6106,6 +6108,7 @@ export class ProductProjection {
           nextGoal.targetId === goal.targetId &&
           nextGoal.objective === goal.objective &&
           nextGoal.summaryTitle === goal.summaryTitle &&
+          nextGoal.pauseReason === goal.pauseReason &&
           nextGoal.timeUsedSeconds === goal.timeUsedSeconds &&
           nextGoal.activeRunStartedAtMs === goal.activeRunStartedAtMs &&
           nextGoal.status === goal.status
@@ -6119,7 +6122,11 @@ export class ProductProjection {
 
   private onTargetVerification(event: SessionEvent): ConversationDelta[] {
     const payload = event.payload as TargetCompletionVerificationPayload;
-    const goal = this.snapshot.goal;
+    const currentGoal = this.snapshot.goal;
+    const goal =
+      !payload.superseded && (!currentGoal?.targetId || currentGoal.targetId === payload.targetId)
+        ? currentGoal
+        : null;
     // goal verify boundary 不依赖 goal 状态在场。
     // 冷恢复合成事件流没有 TargetChanged → goal 为 null，旧实现在此整条丢弃
     // verification 事实，刷新后 goalVerify marker 消失。现在 marker
@@ -6252,6 +6259,7 @@ export class ProductProjection {
           : "completedSuccess";
     const heldQueue =
       payload.status === "cancelled" &&
+      !payload.superseded &&
       payload.preserveQueueAutoDrainOnCancel !== true &&
       this.snapshot.queue.items.length > 0
         ? {
@@ -6310,7 +6318,7 @@ export class ProductProjection {
 
     const nextGoal = {
       ...goal,
-      status: goalStatus,
+      status: goal.status === "paused" ? "paused" as const : goalStatus,
       iteration,
       verifications,
     };

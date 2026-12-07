@@ -962,10 +962,9 @@ export class SqliteSessionStore
     return createSessionTarget(this.db, input);
   }
 
-  async updateTargetStatus(input: {
-    sessionID: SessionId;
-    status: GoalStatus;
-  }): Promise<SessionGoal | null> {
+  async updateTargetStatus(
+    input: Parameters<SessionStorePort["updateTargetStatus"]>[0],
+  ): Promise<SessionGoal | null> {
     return updateSessionTargetStatus(this.db, input);
   }
 

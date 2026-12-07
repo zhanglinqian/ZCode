@@ -4357,6 +4357,7 @@ function readTargetCompletionVerificationPayload(
     verificationId,
     status,
     ...(verification ? { verification } : {}),
+    ...(record.superseded === true ? { superseded: true } : {}),
     ...(goalIteration ? { goalIteration } : {}),
     ...(anchorAssistantMessageId
       ? { anchorAssistantMessageId: anchorAssistantMessageId as MessageId }
@@ -4389,6 +4390,9 @@ function asGoalCompletionVerification(
   }
   return {
     nextAction: stringValue(record.nextAction),
+    ...(record.blockedBy === "user" || record.blockedBy === "external"
+      ? { blockedBy: record.blockedBy }
+      : {}),
     passed: record.passed,
     reason,
   };

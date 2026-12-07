@@ -11,6 +11,7 @@ import type {
   SessionGoal,
   TargetChangedPayload,
   TraceContext,
+  SessionStorePort,
 } from "../deps.js";
 import type { TurnResult } from "../types.js";
 import type { AgentRuntimeInternal } from "../internal.js";
@@ -23,6 +24,8 @@ import { hasRunningBackgroundRuntimeTask } from "../../runtime-task/registry.js"
 import { wrapSystemReminderForSource } from "../../system-reminder/source.js";
 import { verifyActiveTargetCompletionForContinuation } from "./target-completion-verification.js";
 import { enqueueCancellableRuntimeCommand } from "./runtime-command-submit.js";
+
+const MAX_GOAL_CONTINUATIONS = 8;
 
 export async function recordTargetChanged(
   this: AgentRuntimeInternal,
@@ -103,50 +106,48 @@ export async function executeTargetContinuationCommand(
         traceContext,
       })
     : null;
-  if (verificationResult?.verification.passed) {
-    this.logger?.info("Goal continuation skipped after completion verifier passed", {
-      ...traceContextToLogContext(traceContext),
-      event: "target.continuation.skipped_complete",
-      module: "core.runtime",
-      status: "completed",
-      targetId: verificationResult.target.targetID,
-    });
+  const verification = verificationResult?.verification;
+  if (options.abortSignal?.aborted) return null;
+
+  if (verification?.passed) {
+    await transitionActiveTarget.call(this, target, { status: "complete" }, traceContext);
     return null;
   }
-  // 没有 nextAction 的失败结果来自 verifier 自身失败或无效输出，
-  // 不是模型确认的下一步工作；继续自动续跑会把内部错误变成无限目标迭代。
-  if (verificationResult && !verificationResult.verification.nextAction?.trim()) {
+  if (verification?.blockedBy) {
+    await transitionActiveTarget.call(this, target, {
+      status: "paused",
+      pauseReason: verification.reason,
+    }, traceContext);
+    return null;
+  }
+  if (verification && !verification.nextAction) {
     this.logger?.warn("Goal continuation skipped after verifier failed without next action", {
       ...traceContextToLogContext(traceContext),
       event: "target.continuation.skipped_no_next_action",
       module: "core.runtime",
-      reason: verificationResult.verification.reason,
-      targetId: verificationResult.target.targetID,
-    });
-    return null;
-  }
-  const latestTarget = await this.readSessionTargetForContext(traceContext);
-  // 目标校验请求可能在用户点击 Stop 后才返回；队列会保持 stopRequested，
-  // 但 verifier 拿到的是校验开始前的 active target。这里必须重读目标状态，避免用旧对象继续续跑。
-  if (
-    !latestTarget ||
-    latestTarget.status !== "active" ||
-    latestTarget.targetID !== target.targetID
-  ) {
-    this.logger?.info("Goal continuation skipped after target changed during verification", {
-      ...traceContextToLogContext(traceContext),
-      currentStatus: latestTarget?.status ?? "missing",
-      currentTargetId: latestTarget?.targetID,
-      event: "target.continuation.skipped_inactive_after_verification",
-      module: "core.runtime",
+      reason: verification.reason,
       targetId: target.targetID,
     });
     return null;
   }
-  const continuationTarget = latestTarget;
+  if ((target.continuationCount ?? 0) >= MAX_GOAL_CONTINUATIONS) {
+    await transitionActiveTarget.call(this, target, {
+      status: "paused",
+      pauseReason: `Automatic continuation reached the ${MAX_GOAL_CONTINUATIONS}-turn limit. Resume the goal to continue.`,
+    }, traceContext);
+    return null;
+  }
+  // 验收异步返回后，必须按原目标和版本原子占用续跑名额，避免暂停后恢复或替换目标时派发旧动作。
+  const continuationTarget = await transitionActiveTarget.call(
+    this,
+    target,
+    { status: "active", countContinuation: true },
+    traceContext,
+  );
+  if (!continuationTarget || options.abortSignal?.aborted) return null;
   const prompt = wrapSystemReminderForSource(
     "target_continuation",
-    formatGoalContinuationPrompt(continuationTarget, verificationResult?.verification),
+    formatGoalContinuationPrompt(continuationTarget, verification),
   );
   const continuationTrace = createChildTraceContext(traceContext, {
     sessionId: this.sessionId,
@@ -176,6 +177,35 @@ export async function executeTargetContinuationCommand(
     targetId: continuationTarget.targetID,
     traceContext: continuationTrace,
   });
+}
+
+async function transitionActiveTarget(
+  this: AgentRuntimeInternal,
+  target: SessionGoal,
+  update: Pick<
+    Parameters<SessionStorePort["updateTargetStatus"]>[0],
+    "status" | "countContinuation" | "pauseReason"
+  >,
+  traceContext: TraceContext,
+): Promise<SessionGoal | null> {
+  const updated = await this.sessionStore?.updateTargetStatus({
+    ...update,
+    sessionID: this.sessionId,
+    expectedActive: {
+      targetID: target.targetID,
+      continuationRevision: target.continuationRevision ?? 0,
+    },
+  });
+  if (updated && !update.countContinuation) {
+    await this.recordTargetChanged({
+      action: "status_updated",
+      previousTarget: target,
+      source: "runtime",
+      target: updated,
+      traceContext,
+    });
+  }
+  return updated ?? null;
 }
 
 export async function targetContinuationCandidate(
@@ -385,26 +415,15 @@ export async function finishTargetTurnAccounting(
 export async function pauseActiveTargetForCancellation(
   this: AgentRuntimeInternal,
   traceContext: TraceContext,
+  expectedTarget?: SessionGoal,
 ): Promise<void> {
   if (!this.sessionStore) return;
 
-  const target = await this.readSessionTargetForContext(traceContext);
+  const target = expectedTarget ?? (await this.readSessionTargetForContext(traceContext));
   if (!target || target.status !== "active") return;
 
   try {
-    const pausedTarget = await this.sessionStore.updateTargetStatus({
-      sessionID: this.sessionId,
-      status: "paused",
-    });
-    if (pausedTarget) {
-      await this.recordTargetChanged({
-        action: "status_updated",
-        previousTarget: target,
-        source: "runtime",
-        target: pausedTarget,
-        traceContext,
-      });
-    }
+    await transitionActiveTarget.call(this, target, { status: "paused" }, traceContext);
   } catch (error) {
     throw createCoreError(
       CoreErrorType.InvalidStateTransition,

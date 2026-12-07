@@ -2,7 +2,6 @@ import {
   SessionEventType,
   GOAL_COMPLETION_VERIFICATION_QUERY_SOURCE,
   createChildTraceContext,
-  failOpenGoalCompletionVerification,
   failedGoalCompletionVerification,
   formatGoalCompletionVerificationPrompt,
   parseGoalCompletionVerificationText,
@@ -59,31 +58,7 @@ export async function verifyActiveTargetCompletionForContinuation(
       traceContext: input.traceContext,
     });
 
-    if (!verification.passed) {
-      return {
-        target: input.target,
-        verification,
-      };
-    }
-
-    const previousTarget = await this.readSessionTargetForContext(input.traceContext);
-    const completedTarget =
-      (await this.sessionStore!.updateTargetStatus({
-        sessionID: this.sessionId,
-        status: "complete",
-      })) ?? input.target;
-    await this.recordTargetChanged({
-      action: "status_updated",
-      previousTarget,
-      source: "runtime",
-      target: completedTarget,
-      traceContext: input.traceContext,
-    });
-
-    return {
-      target: completedTarget,
-      verification,
-    };
+    return { target: input.target, verification };
   };
   return runTargetCompletionVerificationWithTelemetry(this, input, execute);
 }
@@ -169,6 +144,15 @@ async function verifyTargetCompletion(
   const modelStartedAt = Date.now();
   const networkEventStartIndex = input.events.length;
 
+  const superseded = async () => {
+    const current = await this.readSessionTargetForContext(modelTraceContext);
+    return (
+      current?.targetID !== input.target.targetID ||
+      current.status !== "active" ||
+      (current.continuationRevision ?? 0) !== (input.target.continuationRevision ?? 0)
+    );
+  };
+
   try {
     const result = await generateTargetCompletionVerificationText.call(this, {
       abortSignal: input.abortSignal,
@@ -180,12 +164,11 @@ async function verifyTargetCompletion(
     });
     throwIfTurnAborted(input.abortSignal);
     const toolCalls = this.extractToolCallsFromResult(result);
-    const verification =
-      toolCalls.length > 0
-        ? failOpenGoalCompletionVerification(
-            "The completion verifier attempted to call tools instead of returning a verification result.",
-          )
-        : parseGoalCompletionVerificationText(result.text, { requireVerdict: engine.kind === "codex" });
+    // 无效验收必须进入 failed_closed，避免把裁判故障当成完成证据。
+    if (toolCalls.length > 0) {
+      throw new Error("The completion verifier attempted to call tools instead of returning a verification result.");
+    }
+    const verification = parseGoalCompletionVerificationText(result.text, { requireVerdict: true });
     const modelCompleteEvent = this.createEvent(
       SessionEventType.ModelComplete,
       {
@@ -218,6 +201,7 @@ async function verifyTargetCompletion(
           ...(foregroundExecutionId ? { foregroundExecutionId } : {}),
           goalIteration,
           status: "completed",
+          ...(await superseded() ? { superseded: true } : {}),
           targetId: input.target.targetID,
           verification,
           verificationId,
@@ -249,6 +233,7 @@ async function verifyTargetCompletion(
             ...(foregroundExecutionId ? { foregroundExecutionId } : {}),
             goalIteration,
             status: "cancelled",
+            ...(await superseded() ? { superseded: true } : {}),
             targetId: input.target.targetID,
             ...(preserveQueueAutoDrainOnCancel ? { preserveQueueAutoDrainOnCancel: true } : {}),
             verification: failedGoalCompletionVerification(
@@ -263,7 +248,7 @@ async function verifyTargetCompletion(
       // 用户 Stop 或队列“立即发送”打断 goal verifier 时，当前没有普通
       // executeTurn 的取消收口路径会暂停 target。如果仍保持 active，后续
       // resumeSession + sendPrompt 会被 agent 当成 goal continuation，普通用户消息会继续输出 checkpoint。
-      await this.pauseActiveTargetForCancellation(modelTraceContext);
+      await this.pauseActiveTargetForCancellation(modelTraceContext, input.target);
       throw error;
     }
     this.logger?.warn("Goal completion verification request failed", {
@@ -288,6 +273,7 @@ async function verifyTargetCompletion(
           ...(foregroundExecutionId ? { foregroundExecutionId } : {}),
           goalIteration,
           status: "failed_closed",
+          ...(await superseded() ? { superseded: true } : {}),
           targetId: input.target.targetID,
           verification,
           verificationId,

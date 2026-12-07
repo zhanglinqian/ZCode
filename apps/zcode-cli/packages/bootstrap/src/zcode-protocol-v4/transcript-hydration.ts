@@ -1026,6 +1026,7 @@ interface GoalVerificationFact {
   anchorAssistantMessageId?: string;
   anchorTurnId?: string;
   status?: string;
+  superseded?: boolean;
   verification?: unknown;
 }
 
@@ -1045,6 +1046,7 @@ function pushGoalVerificationFact(
       ? { anchorAssistantMessageId: fact.anchorAssistantMessageId }
       : {}),
     ...(fact.anchorTurnId ? { anchorTurnId: fact.anchorTurnId } : {}),
+    ...(fact.superseded ? { superseded: true } : {}),
   };
   push(SessionEventType.TargetCompletionVerification, { ...base, status: "started" }, turnId);
   push(
@@ -1071,6 +1073,7 @@ function goalVerificationFactOfPart(
     ...(part.anchorMessageId ? { anchorAssistantMessageId: String(part.anchorMessageId) } : {}),
     ...(part.anchorTurnId ? { anchorTurnId: String(part.anchorTurnId) } : {}),
     ...(part.status ? { status: part.status } : {}),
+    ...(part.superseded ? { superseded: true } : {}),
     ...(part.verification ? { verification: part.verification } : {}),
   };
 }
@@ -1096,6 +1099,7 @@ export interface HydratedGoalVerificationEntry {
   payload: {
     targetId: string;
     status?: string;
+    superseded?: boolean;
     verificationId: string;
     verification?: unknown;
     goalIteration?: number;
@@ -1130,6 +1134,7 @@ export function goalVerificationEntriesFromSessionEntries(
         targetId,
         verificationId,
         ...(typeof payload.status === "string" ? { status: payload.status } : {}),
+        ...(payload.superseded === true ? { superseded: true } : {}),
         ...(typeof payload.goalIteration === "number"
           ? { goalIteration: payload.goalIteration }
           : {}),
@@ -1166,6 +1171,7 @@ function goalVerificationFactOfEntry(entry: HydratedGoalVerificationEntry): Goal
       : {}),
     ...(payload.anchorTurnId ? { anchorTurnId: payload.anchorTurnId } : {}),
     ...(payload.status ? { status: payload.status } : {}),
+    ...(payload.superseded ? { superseded: true } : {}),
     ...(payload.verification !== undefined ? { verification: payload.verification } : {}),
   };
 }

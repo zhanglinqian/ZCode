@@ -129,6 +129,7 @@ function formatTargetSummary(target: CommandCenterTarget | null): string {
 
 function formatTargetChanged(title: string, target: CommandCenterTarget): string {
   const lines = [title, `Objective: ${target.objective}`];
+  if (target.pauseReason) lines.push(target.pauseReason);
   if (target.tokensUsed !== undefined || target.tokenBudget !== undefined) {
     const budget = target.tokenBudget === null || target.tokenBudget === undefined
       ? "none"

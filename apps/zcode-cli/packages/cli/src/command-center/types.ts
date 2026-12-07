@@ -120,6 +120,7 @@ export type CommandCenterTarget = {
   objective: string;
   sessionID: string;
   status: CommandCenterTargetStatus;
+  pauseReason?: string;
   summaryTitle?: string | null;
   targetID: string;
   tokenBudget?: number | null;

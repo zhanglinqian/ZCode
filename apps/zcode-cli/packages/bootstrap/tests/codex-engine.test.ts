@@ -2,10 +2,11 @@ import { mkdtemp, writeFile, readFile, chmod, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createSessionId, createRootTraceContext, runWithModelInvocationContext, type ModelRequest } from "@zcode/contracts";
-import { createNodeToolArtifactStore } from "@zcode/adapters";
+import { createSessionId, createRootTraceContext, runWithModelInvocationContext, SessionEventType, type ModelRequest } from "@zcode/contracts";
+import { createInMemorySessionEventStore, createNodeToolArtifactStore } from "@zcode/adapters";
 import { createCodexEngineModel } from "../src/codex-engine/index.js";
 import type { CodexEngineOptions } from "../src/codex-engine/contract.js";
+import { createRegistryBackedTestApp } from "./helpers/registry-backed-test-app.js";
 
 let directory: string | undefined;
 const previousBin = process.env.ZCODE_CODEX_BIN;
@@ -30,6 +31,7 @@ async function fixture(
   commandOutput = "synthetic-output",
   stallAfterDelta = false,
   textOnly = false,
+  answer = "synthetic-answer",
 ) {
   directory = await mkdtemp(join(tmpdir(), "fenjue-codex-test-"));
   const script = join(directory, "codex.cjs");
@@ -54,11 +56,12 @@ readline.createInterface({input:process.stdin}).on('line', line => {
  if (m.method==='thread/inject_items') {
    const call=m.params.items.find(x=>x.type==='function_call');
    const result=m.params.items.find(x=>x.type==='function_call_output');
-   if (!call || call.call_id.length>64 || call.call_id!==result.call_id) process.exit(21);
+   if ((call || result) && (!call || !result || call.call_id.length>64 || call.call_id!==result.call_id)) process.exit(21);
    send({id:m.id,result:{}});
  }
  if(m.method==='turn/start') {
    fs.writeFileSync(${JSON.stringify(join(directory!, 'turn.json'))}, JSON.stringify(m.params));
+   fs.appendFileSync(${JSON.stringify(join(directory!, 'turns.txt'))}, 'turn/start\\n');
    send({id:m.id,result:{turn:{id:'turn'}}});
    const finish=()=>{
    const item={id:'command-1',type:'commandExecution',command:'printf synthetic',status:'completed',aggregatedOutput:${JSON.stringify(commandOutput)}};
@@ -66,7 +69,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
      send({method:'item/started',params:{item:{...item,status:'inProgress'}}});
      send({method:'item/completed',params:{item}});
    }
-   send({method:'item/agentMessage/delta',params:{delta:'synthetic-answer'}});
+   send({method:'item/agentMessage/delta',params:{delta:${JSON.stringify(answer)}}});
    if (${stallAfterDelta}) return;
    send({method:'thread/tokenUsage/updated',params:{tokenUsage:{modelContextWindow:${JSON.stringify(contextWindow) ?? "undefined"},last:{inputTokens:5,outputTokens:2,totalTokens:7}}}});
    send({method:'turn/completed',params:{turn:{status:'completed'}}});
@@ -118,6 +121,40 @@ describe("Codex execution protocol", () => {
       sandbox: "read-only",
       model: "synthetic",
     });
+  });
+
+  it("pauses a blocked goal after one Codex verification turn without dispatching work", async () => {
+    const pauseReason = "Unlock the paired device before verification.";
+    await fixture(false, false, {}, undefined, undefined, false, true, JSON.stringify({
+      outcome: "blocked",
+      reason: pauseReason,
+      requiredFrom: "user",
+    }));
+    const eventStore = createInMemorySessionEventStore();
+    const app = await createRegistryBackedTestApp({
+      eventStore,
+      env: { ZCODE_STORAGE_DIR: directory },
+      runtimeConfig: { workingDirectory: directory },
+      skipUserConfig: true,
+    });
+    try {
+      await app.runtime.setExecutionEngine({ kind: "codex", modelId: "synthetic" });
+      await app.setTarget({ objective: "Verify the paired device" });
+      await expect(app.runtime.continueActiveTargetLoop({
+        trigger: "manual",
+        verifyBeforeFirstContinue: true,
+      })).resolves.toBeNull();
+      expect((await eventStore.getEvents(app.sessionId)).findLast(
+        (event) => event.type === SessionEventType.TargetCompletionVerification,
+      )?.payload).toMatchObject({ status: "completed", verification: { blockedBy: "user", reason: pauseReason } });
+      expect(await app.readTarget()).toMatchObject({ status: "paused", pauseReason });
+      expect(await readFile(join(directory!, "turns.txt"), "utf8")).toBe("turn/start\n");
+      expect(JSON.parse(await readFile(join(directory!, "thread.json"), "utf8"))).toMatchObject({
+        ephemeral: true,
+      });
+    } finally {
+      await app.close?.();
+    }
   });
 
   it("rejects tool activity during Codex goal verification", async () => {

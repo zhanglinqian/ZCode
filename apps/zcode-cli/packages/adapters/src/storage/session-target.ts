@@ -4,7 +4,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { SessionId, SessionGoal, GoalStatus } from "@zcode/contracts";
+import type { SessionId, SessionGoal, GoalStatus, SessionStorePort } from "@zcode/contracts";
 
 interface TargetRow {
   session_id: string;
@@ -12,6 +12,9 @@ interface TargetRow {
   objective: string;
   summary_title: string | null;
   status: string;
+  continuation_count: number;
+  continuation_revision: number;
+  pause_reason: string | null;
   token_budget: number | null;
   tokens_used: number;
   time_used_seconds: number;
@@ -56,6 +59,9 @@ export function setSessionTarget(
       token_budget = excluded.token_budget,
       tokens_used = excluded.tokens_used,
       time_used_seconds = excluded.time_used_seconds,
+      continuation_count = 0,
+      continuation_revision = 0,
+      pause_reason = null,
       active_input_id = null,
       active_run_started_at = null,
       active_run_last_seen_at = null,
@@ -113,6 +119,9 @@ export function cloneSessionTargetForFork(
       token_budget = excluded.token_budget,
       tokens_used = excluded.tokens_used,
       time_used_seconds = excluded.time_used_seconds,
+      continuation_count = 0,
+      continuation_revision = 0,
+      pause_reason = null,
       active_input_id = null,
       active_run_started_at = null,
       active_run_last_seen_at = null,
@@ -157,18 +166,39 @@ export function createSessionTarget(
 
 export function updateSessionTargetStatus(
   db: DatabaseSync,
-  input: { sessionID: SessionId; status: GoalStatus },
+  input: Parameters<SessionStorePort["updateTargetStatus"]>[0],
 ): SessionGoal | null {
   const now = Date.now();
+  const { expectedActive } = input;
   const result = db
     .prepare(
       `
       update session_target
-      set status = ?, time_updated = ?
-      where session_id = ?
+      set status = :status,
+        time_updated = max(time_updated, :time),
+        continuation_count = case
+          when :status = 'active' and status <> 'active' then 0
+          else continuation_count + :increment
+        end,
+        continuation_revision = continuation_revision + 1,
+        pause_reason = case
+          when :status = 'paused' and status = 'paused' then coalesce(:reason, pause_reason)
+          when :status = 'paused' then :reason
+          else null
+        end
+      where session_id = :session
+        and (:target is null or (target_id = :target and status = 'active' and continuation_revision = :revision))
       `,
     )
-    .run(input.status, now, input.sessionID);
+    .run({
+      status: input.status,
+      time: now,
+      increment: input.countContinuation ? 1 : 0,
+      reason: input.pauseReason ?? null,
+      session: input.sessionID,
+      target: expectedActive?.targetID ?? null,
+      revision: expectedActive?.continuationRevision ?? null,
+    });
   if (result.changes === 0) return null;
   touchSessionForTarget(db, input.sessionID, now);
   return mustReadTarget(db, input.sessionID);
@@ -435,6 +465,9 @@ function decodeTargetRow(row: TargetRow): SessionGoal {
     objective: row.objective,
     summaryTitle: row.summary_title,
     status: row.status as GoalStatus,
+    continuationCount: row.continuation_count,
+    continuationRevision: row.continuation_revision,
+    ...(row.pause_reason ? { pauseReason: row.pause_reason } : {}),
     tokenBudget: row.token_budget,
     tokensUsed: row.tokens_used,
     timeUsedSeconds: row.time_used_seconds,
