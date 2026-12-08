@@ -154,6 +154,7 @@ type AgentProcessCleanupReason =
   | "manager-dispose-retry"
   | "protocol-close"
   | "request-timeout"
+  | "storage-startup-failed"
   | "workspace-dispose"
   | "workspace-dispose-retry";
 
@@ -1392,6 +1393,16 @@ export class ZCodeAgentProcessManager {
     const client = new ZCodeProtocolClient(transport, {
       requireStorageStartup: effectiveCommand.supportsStorageStartup,
       requestTimeoutMs: this.requestTimeoutMs,
+      // 首帧超时重臂只在此打诊断日志；是否重臂由 client 按 transport 状态自判。
+      storageStartupRetryHooks: {
+        onFirstStatusTimeoutRetry: (attempt, timeoutMs) => {
+          warnLog("ZCode agent storage startup first frame timeout; retry armed", {
+            workspaceKey,
+            attempt,
+            timeoutMs,
+          });
+        },
+      },
     });
     const registerNetworkCapture = () => {
       if (runtimePid) {
@@ -1436,6 +1447,22 @@ export class ZCodeAgentProcessManager {
     this.ownedProcesses.add(managed);
     const publishStorage = () => {
       if (this.processesByWorkspaceKey.get(workspaceKey) !== managed) return;
+      // 存储终态失败后 client 已永久 terminal（含被事件循环阻塞误判后重臂耗尽的场景），
+      // 进程即使存活也无法再服务任何请求；按 request-timeout 同路径回收，
+      // 让下一次 getClient 重新拉起干净的 app-server，避免僵尸组合反复失败。
+      if (client.storageStartup.snapshot?.phase === "failed") {
+        this.processesByWorkspaceKey.delete(workspaceKey);
+        this.reportRuntimeUnavailable(managed);
+        if (this.ownedProcesses.has(managed)) {
+          void this.cleanupManagedProcessWithRetry(
+            managed,
+            "storage-startup-failed",
+            "storage-startup-failed",
+            "storage startup failed",
+          ).catch(() => undefined);
+        }
+        return;
+      }
       if (client.storageStartup.isWaiting) this.clearIdleTimer(managed);
       else if (
         client.storageStartup.snapshot?.phase === "ready" &&

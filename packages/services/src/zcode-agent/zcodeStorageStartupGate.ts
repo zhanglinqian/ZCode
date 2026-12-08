@@ -8,6 +8,19 @@ import {
 
 const FIRST_STATUS_TIMEOUT_MS = 30_000;
 
+/**
+ * 首帧超时重臂上限。重臂应对的是「Host 事件循环被同步阻塞、过期定时器先于
+ * 已排队的 CLI 帧执行」（2026-12-08 事故：阻塞 7.5 分钟内 CLI 的 ready 帧早已
+ * 写入管道，解锁后定时器先跑导致 terminal 误判）；上限防止对真死进程无限等待。
+ */
+const MAX_FIRST_STATUS_TIMEOUT_RETRIES = 3;
+
+/** 首帧超时重臂的注入点：transport 是否仍打开、重臂发生时的诊断回调。 */
+export interface ZCodeStorageStartupGateRetryHooks {
+  shouldRetryFirstStatusTimeout?: () => boolean;
+  onFirstStatusTimeoutRetry?: (attempt: number, timeoutMs: number) => void;
+}
+
 /** 一个 protocol client 对应一个进程代次，状态只来自该连接的合法控制帧。 */
 export class ZCodeStorageStartupGate {
   private current?: ZCodeStorageStartupState;
@@ -16,14 +29,18 @@ export class ZCodeStorageStartupGate {
   private resolve?: () => void;
   private reject?: (error: Error) => void;
   private timer?: ReturnType<typeof setTimeout>;
+  private firstStatusTimeoutRetries = 0;
   private readonly changed = new Emitter<ZCodeStorageStartupState>();
   readonly onDidChange = this.changed.event;
 
-  constructor(required: boolean, firstStatusTimeoutMs = FIRST_STATUS_TIMEOUT_MS) {
+  constructor(
+    required: boolean,
+    private readonly firstStatusTimeoutMs = FIRST_STATUS_TIMEOUT_MS,
+    private readonly retryHooks?: ZCodeStorageStartupGateRetryHooks,
+  ) {
     if (required) {
       this.ensurePending();
-      this.timer = setTimeout(() => this.fail("startup_status_timeout"), firstStatusTimeoutMs);
-      this.timer.unref?.();
+      this.armFirstStatusTimer();
     }
   }
 
@@ -91,6 +108,31 @@ export class ZCodeStorageStartupGate {
     });
     // 尚无业务调用时也可能先收到失败；仍保留 rejected promise 给之后的调用者。
     void this.pending.catch(() => undefined);
+  }
+
+  /**
+   * 首帧预算定时器。到期时若一帧未收、transport 仍打开且未达重臂上限，则重臂而非
+   * terminal：事件循环阻塞场景下排队的 CLI 帧会在解锁后到达，terminal 误判会让
+   * 健康进程永久饥饿（见 spec「首帧超时重臂」节）。
+   */
+  private armFirstStatusTimer(): void {
+    this.timer = setTimeout(() => {
+      if (this.current || this.terminalError) return;
+      if (
+        this.firstStatusTimeoutRetries < MAX_FIRST_STATUS_TIMEOUT_RETRIES &&
+        this.retryHooks?.shouldRetryFirstStatusTimeout?.() !== false
+      ) {
+        this.firstStatusTimeoutRetries += 1;
+        this.retryHooks?.onFirstStatusTimeoutRetry?.(
+          this.firstStatusTimeoutRetries,
+          this.firstStatusTimeoutMs,
+        );
+        this.armFirstStatusTimer();
+        return;
+      }
+      this.fail("startup_status_timeout");
+    }, this.firstStatusTimeoutMs);
+    this.timer.unref?.();
   }
 
   private fail(code: DatabaseStartupErrorCode): void {

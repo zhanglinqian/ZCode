@@ -7,7 +7,7 @@ import {
   sessionLifecycleSnapshotSchema,
   sessionLifecycleResultSchema,
 } from "@zcode/shared";
-import { ZCodeStorageStartupGate } from "#src/zcode-agent/zcodeStorageStartupGate.js";
+import { ZCodeStorageStartupGate, type ZCodeStorageStartupGateRetryHooks } from "#src/zcode-agent/zcodeStorageStartupGate.js";
 import { Emitter } from "@zcode/rpc";
 import { zcodePluginStartupDegradedSchema, zcodeProtocolNotifications } from "@zcode/shared";
 import type { IDisposable } from "@zcode/rpc";
@@ -28,6 +28,11 @@ export type ZCodeProtocolClientMethod = ZCodeProtocolMethod | V4Method;
 interface ZCodeProtocolClientOptions {
   requireStorageStartup?: boolean;
   requestTimeoutMs?: number;
+  /**
+   * 存储启动首帧超时重臂的诊断回调；「transport 是否仍打开」由 client 自身状态
+   * 判定，无需调用方提供。见 spec「首帧超时重臂」节。
+   */
+  storageStartupRetryHooks?: Pick<ZCodeStorageStartupGateRetryHooks, "onFirstStatusTimeoutRetry">;
 }
 
 export interface ZCodeProtocolRequestTimeoutEvent {
@@ -153,6 +158,7 @@ export class ZCodeProtocolClient implements IDisposable {
   private readonly disposables: IDisposable[] = [];
   private nextRequestId = 1;
   private disposed = false;
+  private transportClosed = false;
   private readonly requestTimeoutMs: number;
 
   /**
@@ -188,11 +194,20 @@ export class ZCodeProtocolClient implements IDisposable {
     private readonly transport: ZCodeProtocolTransport,
     options?: ZCodeProtocolClientOptions,
   ) {
-    this.storageStartup = new ZCodeStorageStartupGate(options?.requireStorageStartup ?? false);
+    this.storageStartup = new ZCodeStorageStartupGate(
+      options?.requireStorageStartup ?? false,
+      undefined,
+      {
+        // transport 关闭后重臂只会把超时拖成 transport_closed，直接 terminal。
+        shouldRetryFirstStatusTimeout: () => !this.disposed && !this.transportClosed,
+        onFirstStatusTimeoutRetry: options?.storageStartupRetryHooks?.onFirstStatusTimeoutRetry,
+      },
+    );
     this.requestTimeoutMs = options?.requestTimeoutMs ?? DEFAULT_ZCODE_PROTOCOL_REQUEST_TIMEOUT_MS;
     this.disposables.push(
       transport.onMessage((message) => this.handleMessage(message)),
       transport.onClose((event) => {
+        this.transportClosed = true;
         this.storageStartup.dispose();
         const suffix = event.reason ? `: ${event.reason}` : "";
         this.rejectAll(new Error(`ZCode agent transport closed${suffix}`));

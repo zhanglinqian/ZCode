@@ -2813,3 +2813,9 @@ exceptions:
     paths:
       - packages/ui/src/hooks/useModelFactsServices.ts
     reason: 多设备配对新增模型与额度事实的服务归属出口（useModelFactsServices / useModelFactsProviderSettingsView），供 SessionPane、V4ComposerToolbar 与额度横幅取用；接管 ui/hooks 目录不在本次范围内。
+  # 存储启动首帧超时重臂（docs/desktop/database-migration-startup-gate-plan.md「首帧超时重臂」节）；只登记这一个既有文件，不接管 services 未受管模块。
+  - id: storage-startup-gate-rearm-edit
+    rule: unmanaged-new-file
+    paths:
+      - packages/services/src/zcode-agent/zcodeStorageStartupGate.ts
+    reason: 工作区协议客户端存储门禁本身；2026-12-08 事故修复只调整其首帧超时语义（transport 存活时有限重臂，误判 terminal 会永久饥饿健康 CLI 进程），不新增状态所有者或模块边界，接管整个 services 未受管模块不在本次范围内。

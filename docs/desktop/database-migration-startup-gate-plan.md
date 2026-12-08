@@ -124,3 +124,30 @@ SQLite 拿锁 → 读取起点 → 原迁移/COMMIT 或失败
 - 恢复期间持有备份库读事务，逐表校验后逐行写原库；保留外键关闭、防级联、原库单事务、恢复后行数/哈希/外键检查及失败回滚。未触及表不变。
 - 保留原磁盘候选目录、空间不足处理和最近两份备份规则。数据库内存不足、损坏、校验失败仍按真实错误报告，不伪装成空间不足。
 - 验收使用 CLI 独立回归：受限堆子进程处理总正文超过 V8 单字符串上限的数据，完成迁移备份、关闭重开和恢复；另验证 v1 Unicode/整数/BLOB 兼容、v2 行顺序无关与重复行、备份篡改拒绝和迁移失败回滚。GUI 交互与手机协议未改变。
+
+## 工作区协议客户端存储门禁的首帧超时重臂（2026-12-08）
+
+### 背景（2026-12-08 事故）
+
+用户重启应用后，货东家/gitea 两个工作区的会话页全部报 `SQLite startup failed: startup_status_timeout`，且每 30 秒重试失败（单日 1872 条告警）。取证结论：
+
+- 两个 CLI app-server 进程在启动后 2ms 即完成会话库准备并写出 `startup/storageState` ready 帧（CLI 日志 `phase: ready, elapsedMs: 2`），进程此后健康存活。
+- Host 进程的事件循环在启动后被同步阻塞约 7.5 分钟（`ZCode agent 初始化失败 durationMs=478250`；该时段 Host 零日志输出）。阻塞解除瞬间，libuv 先执行已过期 30 秒的首帧定时器，后处理已在管道中排队的 stdout 帧；`ZCodeStorageStartupGate.fail()` 先于 `accept()` 执行并写入 terminalError，此后到达的 ready 帧被永久拒收。
+- gate 失败不会回收进程：进程与 client 的僵尸组合长期存活，后续所有请求复用同一 terminal gate，反复失败。
+
+### 规则修订
+
+存储就绪是**进程级事实**，CLI 侧帧只发一次；Host 侧 30 秒首帧预算只对「首帧到达」负责，不得把「事件循环阻塞导致的迟到」误判为「存储失败」：
+
+1. **首帧超时重臂**：`ZCodeStorageStartupGate` 的首帧定时器到期时，若尚未收到任何帧、底层 transport 仍然打开、且重臂次数未达上限（3 次），则重臂定时器而非进入 terminal。上限耗尽或 transport 已关闭才 `fail("startup_status_timeout")`。重臂次数计入诊断日志。
+2. **真实失败帧不受影响**：CLI 发出的 `phase: "failed"` 帧仍立即 terminal（sql_failed 等），不走重臂。
+3. **终态失败回收进程**：processManager 订阅所属 client 的 storageStartup 终态；进入 failed 后按 request-timeout 同路径回收进程树（reason `storage-startup-failed`），让下一次 getClient 重新拉起干净的 app-server，消灭「terminal gate + 健康进程」的僵尸组合。recycle 前必须校验 `processesByWorkspaceKey` 仍指向该 managed，防止误杀新代次。
+4. **语义不变部分**：30 秒预算、`startup_status_timeout` 错误码、UI 文案、app 启动页门禁（Host Worker 路径）均不变；本节只调整工作区协议客户端 gate 的超时语义与进程回收。
+
+### 验收场景
+
+- 模拟「首帧迟到但最终到达」：gate 超时重臂后收到 ready 帧 → resolve，无 terminal。
+- 模拟「transport 已关闭」：超时不重臂，直接 terminal（transport_closed 语义不受影响）。
+- 模拟「连续 4 次超时无帧」：第 4 次进入 terminal。
+- CLI 发 `phase: failed` 帧：立即 terminal，不重臂。
+- gate 终态失败后：进程被回收，`processesByWorkspaceKey` 清除，下次 getClient 走全新 spawn。

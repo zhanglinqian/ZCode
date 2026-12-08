@@ -184,5 +184,6 @@
   "scripts/preinstalled-tools/catalog.test.ts",
   "scripts/test/audit-conversation-session-json-out.test.mjs",
   "packages/shared/test/dataRootPaths.test.ts",
-  "packages/shared/test/modelRelay.test.ts"
+  "packages/shared/test/modelRelay.test.ts",
+  "packages/services/test/zcodeStorageStartupGate.test.ts"
 ]
