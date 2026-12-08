@@ -9,7 +9,7 @@ import (
 
 func TestSwitchRecovery(t *testing.T) {
 	s := Service{Root: t.TempDir(), Web: t.TempDir()}
-	v := transition{"windows-x64", "1", "", hashBytes([]byte("one")), "promote", "publisher"}
+	v := transition{"windows-x64", "1", "", hashBytes([]byte("one")), "promote", "publisher", "stable"}
 	p := filepath.Join(s.Web, "1", v.Platform, entries[v.Platform])
 	if e := atomicFile(p, []byte("one"), 0644); e != nil {
 		t.Fatal(e)

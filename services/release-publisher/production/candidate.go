@@ -25,8 +25,23 @@ type releaseManifest struct {
 	Platform string
 	Version  string
 	Files    []artifact
+	// Channel 标记发布通道：stable（缺省，兼容旧清单）落 current/，preview 落 current-preview/。
+	// 写进已签名清单防止通道被未签名参数篡改；未知值由服务端拒绝。
+	Channel string `json:"channel,omitempty"`
 	// Handoff 标记待签交接候选：只承载安装包与 blockmap，冻结后供签名身份读取，不能封存上线。
 	Handoff bool `json:"handoff,omitempty"`
+}
+
+// NormalizeChannel 把清单通道归一为合法值；空值兼容旧清单视为 stable，未知值报错。
+func NormalizeChannel(channel string) (string, error) {
+	switch channel {
+	case "":
+		return "stable", nil
+	case "stable", "preview":
+		return channel, nil
+	default:
+		return "", errors.New("invalid channel")
+	}
 }
 
 // SealCandidate freezes a service-owned upload directory before inspecting its contents.
@@ -88,10 +103,15 @@ func freezeCandidate(root string, key ed25519.PublicKey, raw, sig []byte) (relea
 		return m, "", errors.New("invalid manifest")
 	}
 	switch m.Platform {
-	case "macos-arm64", "android-arm64", "windows-x64":
+	case "macos-arm64", "android-arm64", "windows-x64", "linux-x64":
 	default:
 		return m, "", errors.New("invalid platform")
 	}
+	normalizedChannel, channelErr := NormalizeChannel(m.Channel)
+	if channelErr != nil {
+		return m, "", channelErr
+	}
+	m.Channel = normalizedChannel
 	files := map[string]artifact{}
 	for _, f := range m.Files {
 		if !fs.ValidPath(f.Path) || f.Path == "." || f.Size < 0 {

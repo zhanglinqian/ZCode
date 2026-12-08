@@ -9,9 +9,12 @@ import (
 	"path/filepath"
 )
 
-var entries = map[string]string{"macos-arm64": "latest-mac.yml", "android-arm64": "latest.json", "windows-x64": "latest.yml"}
+var entries = map[string]string{"macos-arm64": "latest-mac.yml", "android-arm64": "latest.json", "windows-x64": "latest.yml", "linux-x64": "latest-linux.yml"}
 
-type transition struct{ Platform, Version, Expected, Digest, Operation, Actor string }
+// channelDirs 把通道映射到入口目录；stable 缺省落 current/（兼容旧客户端），preview 落 current-preview/。
+var channelDirs = map[string]string{"stable": "current", "preview": "current-preview"}
+
+type transition struct{ Platform, Version, Expected, Digest, Operation, Actor, Channel string }
 
 func hashBytes(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 func syncDir(path string) error {
@@ -55,6 +58,10 @@ func (s *Service) apply(t transition, replay bool) error {
 	if entry == "" || !versionName.MatchString(t.Version) {
 		return errors.New("invalid switch target")
 	}
+	channelDir, ok := channelDirs[t.Channel]
+	if !ok {
+		return errors.New("invalid channel")
+	}
 	source := filepath.Join(s.Web, t.Version, t.Platform)
 	data, e := os.ReadFile(filepath.Join(source, entry))
 	if e != nil {
@@ -63,7 +70,7 @@ func (s *Service) apply(t transition, replay bool) error {
 	if hashBytes(data) != t.Digest {
 		return errors.New("target digest changed")
 	}
-	current := filepath.Join(s.Web, "current", t.Platform, entry)
+	current := filepath.Join(s.Web, channelDir, t.Platform, entry)
 	old, e := os.ReadFile(current)
 	actual := ""
 	if e == nil {

@@ -93,6 +93,9 @@ App 业务单测已退役，不新增或恢复 App 业务单测 test/spec 或 `c
 - **Windows 包由 ROG-9 直接上传中枢殿**（`scp` 到 `aliyun-hz`），不要先取回 mac 再从 mac 上传。mac 只负责签 Windows 包：需要签名时把 `.exe` 取回、签完把 `.sig` 传到 ROG-9，随包一起从 ROG-9 上传。
 - mac 包由 mac 构建机直接上传中枢殿。
 - 上传前核对两端产物的 sha512 与清单一致；清单内的相对 url 必须改写为绝对 URL。
+- **预览通道（验证版 OTA，2026-12-08）**：发布器支持 `stable`（落 `current/<platform>/`，兼容旧客户端）与 `preview`（落 `current-preview/<platform>/`）两个通道；通道写在**已签名的发布清单**里（`stage -channel preview`），`promote -expected <旧摘要> <platform> <version>` 自动按清单通道落目录，stable 流程不变。客户端设置「接受提前收到预览版更新」（`receivePreviewUpdates`）打开后更新检查指向 `current-preview/`，关闭指向 `current/`。
+- **验证版版本号策略**：preview 包版本号 = **stable 基线 + 1 的 `-a` 预发布号**（stable 在 4.0.32 时验证版用 `4.0.33-a`）——electron-updater 的 semver 比较要求预发布基线高于正式版才会被识别为更新；验证版转正 = 同一改动升正式号（`4.0.33`）重发 stable 通道，stable 用户不会收到预发布包。
+- **Linux 出包在 rog9-wsl 构建、装到 550w/行渊验证**（2026-12-08 指令）；行渊 SSH 长连接不稳，远端命令用 setsid/systemd-run + 轮询。
 
 ## 日志
 

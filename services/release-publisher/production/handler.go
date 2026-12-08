@@ -92,10 +92,15 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if expected == "none" {
 			expected = ""
 		}
+		channel, channelErr := NormalizeChannel(m.Channel)
+		if channelErr != nil {
+			http.Error(w, channelErr.Error(), 400)
+			return
+		}
 		err = fs.ErrNotExist
 		for _, f := range m.Files {
 			if f.Path == entries[m.Platform] {
-				err = s.apply(transition{m.Platform, m.Version, expected, f.SHA256, r.URL.Path[1:], actor}, false)
+				err = s.apply(transition{m.Platform, m.Version, expected, f.SHA256, r.URL.Path[1:], actor, channel}, false)
 				break
 			}
 		}

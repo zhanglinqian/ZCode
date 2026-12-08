@@ -189,6 +189,67 @@ scp "/tmp/latest-mac-$VER.yml" aliyun-hz:/var/www/fenjue-releases/current/macos-
 注意：**历史版本目录与 blockmap 永不删除**——差分下载要把新文件 URL 里的版本号
 替换成旧版本号去拉旧 blockmap（`Provider.getBlockMapFiles`），删了就静默回退整包。
 
+Linux 侧构建（deb 全量 + AppImage 差分；rpm/pacman 打包存在但不进更新清单）：
+
+```bash
+# 在 Linux 构建机（行渊 ~/GitHub/ZCode）上执行
+ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 \
+  ZCODE_FENJUE_UPDATE_MANIFEST_URL=http://47.93.185.158/current/linux-x64/latest-linux.yml \
+  pnpm bundle:desktop linux x64
+```
+
+Linux 产物发布（deb：全量下载无 blockmap；AppImage：带 `.blockmap` 支持差分；
+两者都附 `.sig`，客户端下载完成强制 Ed25519 验签）：
+
+```bash
+VER=4.0.30; ARCH=linux-x64; BASE=http://47.93.185.158
+cd ~/GitHub/ZCode/packages/desktop/dist
+node ../../scripts/sign-fenjue-update.mjs "Fen Jue-$VER-linux-amd64.deb"   # 产 .sig
+node ../../scripts/sign-fenjue-update.mjs "Fen Jue-$VER-linux-x86_64.AppImage"
+ssh aliyun-hz "mkdir -p /var/www/fenjue-releases/$VER/$ARCH /var/www/fenjue-releases/current/$ARCH"
+scp "Fen Jue-$VER-linux-amd64.deb"{,.sig} "Fen Jue-$VER-linux-x86_64.AppImage"{,.blockmap,.sig} \
+  aliyun-hz:/var/www/fenjue-releases/$VER/$ARCH/
+sed -E "s#^([[:space:]]*- url:[[:space:]]*|path:[[:space:]]*)#\\1$BASE/$VER/$ARCH/#" \
+  latest-linux.yml > "/tmp/latest-linux-$VER.yml"
+scp "/tmp/latest-linux-$VER.yml" aliyun-hz:/var/www/fenjue-releases/current/$ARCH/latest-linux.yml
+```
+
+Linux 的信任边界与 mac/win 相同：Ed25519 公钥编进客户端，`.sig` 是发布来源唯一锚；
+deb 的安装提权由客户端安装前授权弹窗（`confirmLinuxPackageAuthorization`）把关，
+不做静默 `sudo`。服务端平台白名单（`candidate.go`/`switch.go`/CLI `entryFiles`）
+已含 `linux-x64`，入口清单为 `latest-linux.yml`；中枢殿 `/etc/fenjue-publisher/config.json`
+的 Identities/Signers/Operators 授权表已加 `linux-x64`（2026-12-08）。
+
+### 预览通道（验证版 OTA，2026-12-08）
+
+发布器支持两个通道：`stable` 落 `current/<platform>/`（缺省，兼容旧客户端），`preview` 落 `current-preview/<platform>/`。通道写进**已签名的发布清单**（`fenjue-release stage -channel preview`），未被签名的 URL 参数无法篡改；`promote -expected <旧摘要> <platform> <version>` 按清单通道自动落对应目录，stable 发布流程完全不变。中枢殿部署了支持通道的 publisher（旧二进制备份在 `/opt/fenjue-publisher/publisher.bak-preview`）。
+
+客户端设置「接受提前收到预览版更新」（`receivePreviewUpdates`，设置页已有开关）打开后，fenjue 打包态的更新检查把构建期注入的 manifest URL 的 `current/` 段替换为 `current-preview/`（`resolveManifestUrlForChannel`）；关闭则逐字节使用原 URL。设置变化即时生效，无需重启。
+
+**验证版版本号策略**：preview 包版本号 = stable 基线 + 1 的 `-a` 预发布号（stable 在 4.0.32 时用 `4.0.33-a`）——electron-updater 按 semver 判定更新，预发布基线必须高于线上正式版；`normalizeVersionForCompare` 已改为保留 prerelease 的比较，使验证版与转正版可区分。验证版转正 = 同一改动升正式号重发 stable 通道。
+
+### Linux 更新安装的提权交互（2026-12-08 实测）
+
+安装 deb 需要一次系统提权，链路上有两个交互点，缺一都会表现为「点了没反应」：
+
+1. 客户端探测 `sudo -n -v`（`shouldWarnAboutLinuxSudoAuthorization`）。发行版常见
+   配置是「具体命令 NOPASSWD，但 `sudo -v` 刷凭据仍要密码」——此时探测失败，客户端
+   会弹自己的确认框（「更新可能需要管理员权限」）等用户点，没点就静默卡住。
+2. electron-updater 的 `determineSudoCommand` 优先 pkexec，会再弹一次 polkit 图形授权框。
+
+两者都通过后安装才真正执行。已验证 `sudo -n /bin/bash -c "dpkg -i <deb>"` 在此类环境
+可免密完成安装（550w 实测装上 4.0.31）。若要让「sudo 免密」环境完全免交互，需在
+ZCode 侧加 Linux 自研安装层（mac 已有同类实现），属新增行为，须先更新规格再实现。
+
+### 验签 URL 必须指向实际下载的文件（2026-12-08 修复）
+
+Ed25519 验签要拿「实际下载的更新包」去比对对应 `.sig`。此前
+`resolveDownloadedPackageUrl` 按平台扩展名列表顺序在清单里取第一个匹配项；Linux 清单
+同时含 deb 与 AppImage（AppImage 在前），于是拿 AppImage 的 `.sig` 去验 deb 的字节，
+必然失败而界面只表现为「下载完没反应」。现改为优先按下载落盘文件的实际扩展名匹配。
+mac/win 每份清单只有一种格式，未暴露该缺陷。
+
+
 ### 更新验收
 
 1. 未注入 URL 的 fenjue 包：更新器关闭（入口点击无效果、状态恒 idle），与改造前一致。

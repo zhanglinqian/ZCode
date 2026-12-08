@@ -165,12 +165,12 @@ func TestBuildManifestRejectsLinks(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dir, "app.zip"), filepath.Join(dir, "link.zip")); err != nil {
 		t.Skip(err)
 	}
-	if _, err := buildManifest("macos-arm64", "1", dir, false, nil); err == nil {
+	if _, err := buildManifest("macos-arm64", "1", dir, "stable", false, nil); err == nil {
 		t.Fatal("symlink was included in the candidate")
 	}
 	os.Remove(filepath.Join(dir, "link.zip"))
 	writeFile(t, filepath.Join(dir, "nested", "sig", "latest-mac.yml.sig"), []byte("sig"))
-	m, err := buildManifest("macos-arm64", "1", dir, false, nil)
+	m, err := buildManifest("macos-arm64", "1", dir, "stable", false, nil)
 	if err != nil || len(m.Files) != 2 || m.Files[0].Path != "app.zip" || m.Files[1].Path != "nested/sig/latest-mac.yml.sig" {
 		t.Fatalf("unexpected manifest %#v %v", m, err)
 	}
@@ -182,7 +182,7 @@ func TestBuildManifestRejectsLinks(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "nested", "app.zip.sig"), []byte("sig"))
 	writeFile(t, filepath.Join(dir, "nested", "latest-mac.yml"), []byte("entry"))
 	writeFile(t, filepath.Join(dir, "nested", "inner.exe"), []byte("inner"))
-	handoff, err := buildManifest("macos-arm64", "1", dir, true, []string{"*"})
+	handoff, err := buildManifest("macos-arm64", "1", dir, "stable", true, []string{"*"})
 	if err != nil || len(handoff.Files) != 1 || handoff.Files[0].Path != "app.zip" || !handoff.Handoff {
 		t.Fatalf("unexpected handoff manifest %#v %v", handoff, err)
 	}

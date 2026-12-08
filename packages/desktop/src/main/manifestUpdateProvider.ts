@@ -32,6 +32,15 @@ export interface ManifestUpdateProviderOptions extends CustomPublishOptions {
   releaseChannel?: ElectronReleaseChannel;
   resolveEndpointOrigin?: () => string | Promise<string>;
   resolveReleaseChannel?: () => ElectronReleaseChannel | Promise<ElectronReleaseChannel>;
+  /**
+   * 按解析出的通道返回该通道的 manifest URL（可选）。fenjue 打包态的 manifest URL 是
+   * 构建期写死的静态路径（current/<platform>/latest*），静态服务忽略 ?channel= 查询参数，
+   * 预览通道必须换目录段（current-preview/）。未提供时保持单一 URL 行为。
+   */
+  resolveManifestUrlForChannel?: (
+    channel: ElectronReleaseChannel,
+    manifestUrl: string,
+  ) => string | undefined;
   resolveZcodeJwtToken?: () => Promise<string | null | undefined>;
 }
 
@@ -209,9 +218,13 @@ export class ManifestUpdateProvider extends Provider<UpdateInfo> {
   override async getLatestVersion(): Promise<UpdateInfo> {
     const endpointOrigin = await this.resolveEndpointOrigin();
     const releaseChannel = await this.resolveReleaseChannel();
+    const channelManifestUrl = this.options.resolveManifestUrlForChannel?.(
+      releaseChannel,
+      this.options.manifestUrl ?? "",
+    );
     const manifestUrl = buildElectronManifestUrl({
       endpointOrigin,
-      manifestUrl: this.options.manifestUrl,
+      manifestUrl: channelManifestUrl || this.options.manifestUrl,
       platform: this.releasePlatform,
       deviceMid: this.options.deviceMid,
       channel: releaseChannel,

@@ -22,6 +22,7 @@ import {
   type ProviderFamilyConnectionSelection,
   type ZCodeProvider,
 } from "@zcode/shared";
+import { isPairedDeviceWorkspaceIdentity } from "@zcode/shared/paired-devices";
 
 export function useComposerConnectionSwitch({
   workspacePath,
@@ -59,6 +60,10 @@ export function useComposerConnectionSwitch({
     workspaceIdentity,
   );
   const { update, refresh: refreshSettings } = useSettings({ services: base });
+  const pairedDeviceWorkspace = isPairedDeviceWorkspaceIdentity(workspaceIdentity);
+  const connectionSettings = pairedDeviceWorkspace ? target.settingService : base.settingService;
+  const updateConnectionSettings = pairedDeviceWorkspace ? target.settingService.update : update;
+  const refreshConnectionSettings = pairedDeviceWorkspace ? undefined : refreshSettings;
   const { intl } = useZCodeIntl();
   const workspaceKey = workspaceIdentity?.trim() || workspacePath;
   const token = useMemo(() => ({}), [target, base, workspaceKey, scopeId]);
@@ -157,8 +162,10 @@ export function useComposerConnectionSwitch({
         const readModels = async (restoring = false) => {
           if (!restoring && !stillCurrent()) throw new Error("Composer connection owner changed");
           // 配置写入由根 Host 管理；执行候选始终从目标 Host 读取，不向远端伪造本地目录。
-          const baseView = await base.providerSettingsService.refresh("composer-connection");
-          if (target !== base && stillCurrent()) {
+          const identityHost = pairedDeviceWorkspace ? target : base;
+          const baseView =
+            await identityHost.providerSettingsService.refresh("composer-connection");
+          if (target !== base && !pairedDeviceWorkspace && stillCurrent()) {
             // 根因（ZCT-2121942668678008832）：保存设置只让根 Host 异步通知 Main 下发；目标 refresh
             // 只读远端当前文件，不会等仍在路上的下发（lane 忙时本次还排在尾随轮）。远端先被读到就误判
             // “未同步”并回滚，用户重试也一直输。改为先等 lane 的真实执行结果：触发早于本请求经同一
@@ -189,7 +196,7 @@ export function useComposerConnectionSwitch({
         // 目标 refresh 还要等它写完，每次切回 1.5～8 秒。设置身份、目标身份和可用模型都已就绪时
         // 不保存、不等远端同步；任一项不满足仍走下方保存 → 同步 → 核对，远端未同步时由这次保存重新推送。
         const readEffectiveModels = async (selection: ProviderFamilyConnectionSelection) => {
-          const settings = await base.settingService.get();
+          const settings = await connectionSettings.get();
           const saved = settings.providerFamilyConnectionSelections?.[connection.family];
           if (
             settings.providerFamilyDomain !== connection.family ||
@@ -202,8 +209,10 @@ export function useComposerConnectionSwitch({
           // 另一窗口写入时本窗口 Host 收不到通知、不刷新。只比根/目标两份缓存，两份同停在
           // 旧团队也会判为已生效，用旧团队目录选模且不报错。根 Host 先 refresh 取当前身份；
           // 目标 Host 仍只读缓存，不等远端 Provisioning（那才是慢的部分）。
-          const baseView = await base.providerSettingsService.refresh("composer-connection");
-          if (target !== base) {
+          const identityHost = pairedDeviceWorkspace ? target : base;
+          const baseView =
+            await identityHost.providerSettingsService.refresh("composer-connection");
+          if (target !== base && !pairedDeviceWorkspace) {
             const expected = connectionKeyOf(baseView);
             const targetView = await target.providerSettingsService.getView();
             if (!expected || connectionKeyOf(targetView) !== expected) return undefined;
@@ -212,7 +221,7 @@ export function useComposerConnectionSwitch({
           if (!hasModels(view)) return undefined;
           // 原流程靠保存时的 update 刷新 Renderer 共享设置快照；快路径不保存，另一窗口写入后
           // 它仍是旧团队，Composer 勾选和连接标签会停在旧团队。
-          await refreshSettings();
+          await refreshConnectionSettings?.();
           return view;
         };
         const effectiveView = connection.selection
@@ -225,8 +234,8 @@ export function useComposerConnectionSwitch({
             ? await persistProviderFamilyConnection({
                 family: connection.family,
                 selection: connection.selection,
-                read: () => base.settingService.get(),
-                update,
+                read: () => connectionSettings.get(),
+                update: updateConnectionSettings,
                 synchronize: readModels,
               })
             : await target.modelSelectionService.getView());
@@ -300,15 +309,17 @@ export function useComposerConnectionSwitch({
     [
       agentProvider,
       base,
+      pairedDeviceWorkspace,
+      connectionSettings,
       intl,
       normalizedValue,
       currentReasoningLevel,
       onSelectModel,
       onPendingChange,
-      refreshSettings,
+      refreshConnectionSettings,
       rpcReady,
       target,
-      update,
+      updateConnectionSettings,
       workspaceIdentity,
       workspaceKey,
       waitForPresentation,

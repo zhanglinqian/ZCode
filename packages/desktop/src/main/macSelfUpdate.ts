@@ -155,10 +155,17 @@ export async function verifyDownloadedUpdateFile(
     `[fenjue-update] downloaded update file sha512=${digest} size=${updateBytes.length}`,
   );
 
-  const signatureUrl = `${updateFileUrl.replace(/\/+$/, "")}.sig`;
+  // 修复原因（2026-12-08，Linux 通道验收）：清单 url 未编码（文件名含空格），Node fetch
+  // 会自动百分号编码，Electron（Chromium 网络栈）行为不同且失败信息无法从日志分辨。
+  // 这里对整条 URL 显式 encodeURI（空格 → %20，既有 % 序列保持原样），fetch 加超时，
+  // 避免无响应时验签流程永久挂起。
+  const signatureUrl = encodeURI(`${updateFileUrl.replace(/\/+$/, "")}.sig`);
   let response: Response;
   try {
-    response = await fetch(signatureUrl, { cache: "no-store" });
+    response = await fetch(signatureUrl, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(30_000),
+    });
   } catch (error) {
     throw new Error(
       `fenjue update signature fetch failed: ${signatureUrl} (${String(error)})`,
@@ -169,6 +176,11 @@ export async function verifyDownloadedUpdateFile(
   }
   const signatureBase64 = (await response.text()).trim();
   const signature = Buffer.from(signatureBase64, "base64");
+  // 2026-12-08 Linux 通道验收：本地 Node 复现 verify=true 但 Electron 内 false 且无
+  // 其他差异，先落签名 URL 与签名内容摘要定位实际拿到的 .sig 是哪一个。
+  logger.info(
+    `[fenjue-update] verify inputs url=${signatureUrl} sigLen=${signature.length} sigHead=${signatureBase64.slice(0, 16)}`,
+  );
 
   const publicKey = createPublicKey(FENJUE_UPDATE_SIGNING_PUBLIC_KEY);
   // Ed25519 是纯消息签名（无预摘要），算法参数必须传 null；sha512 仅另行作记录校验。

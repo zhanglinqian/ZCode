@@ -1,8 +1,10 @@
 #!/usr/bin/env node
-// Fen Jue 自更新发布物签名工具：对 mac 更新 zip 计算 sha512 并产 Ed25519 签名（.sig）。
+// Fen Jue 自更新发布物签名工具：对更新包原始字节计算 sha512 并产 Ed25519 签名（.sig）。
+// 平台无关：mac zip、Windows exe、Linux deb/AppImage 都是同一约定（客户端
+// verifyDownloadedUpdateFile 按 <文件URL>.sig 下载验证）。
 // 私钥在发布方 ~/.fenjue-release/secrets/fenjue-update-ed25519.md（不入仓库/服务器；2026-12-06 自 ~/.workbuddy 迁出）；
 // 对应公钥编进客户端 packages/desktop/src/main/macSelfUpdate.ts。
-// 用法：node packages/desktop/scripts/sign-fenjue-update.mjs <更新zip路径> [私钥pem路径]
+// 用法：node packages/desktop/scripts/sign-fenjue-update.mjs <更新包路径> [私钥pem路径]
 import { createHash, createPrivateKey, sign as cryptoSign } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -32,8 +34,8 @@ const signature = cryptoSign(null, zipBytes, { key: privateKey });
 
 const sigPath = `${zipPath}.sig`;
 await writeFile(sigPath, signature.toString("base64"));
-console.log(`zip: ${zipPath}`);
+console.log(`package: ${zipPath}`);
 console.log(`sha512: ${digest}`);
 console.log(`signature: ${sigPath} (${signature.length} bytes)`);
-console.log(`# 发布时把 zip/.blockmap/.sig/latest-mac.yml 一起传到版本目录；`);
-console.log(`# latest-mac.yml 内相对 url 改写为绝对 URL 后再传 current/macos-arm64/。`);
+console.log(`# 发布时把更新包/.blockmap/.sig/latest-*.yml 一起传到版本目录；`);
+console.log(`# 清单内相对 url 改写为绝对 URL 后再传 current/<platform-arch>/。`);

@@ -4,6 +4,7 @@ import { registerImageComposerTarget } from "@/image-preview-editor/index.js";
 import { toast } from "@/components/ui/toast.js";
 import { nanoid } from "nanoid";
 import type { AttachmentRef } from "@zcode/shared/zcode-protocol-v4";
+import { isPairedDeviceWorkspaceIdentity } from "@zcode/shared/paired-devices";
 import { WORKSPACE_FILE_DRAG_MIME } from "@/lib/workspaceFileDrag.js";
 import {
   MAX_CHAT_ATTACHMENTS,
@@ -254,6 +255,19 @@ function isRemoteAttachmentTarget(
   return Boolean(target.remoteSessionId?.trim() || target.workspaceIdentity?.trim());
 }
 
+/**
+ * 配对设备工作区（docs/paired-devices §3.7）不做 transferService.stage 物化：
+ * 被访问端在配对 attachment 上暴露的是它本机的零拷贝实现（staged:false + 控制端
+ * localPath），对端读不到该路径，必然触发「远端附件未完成物化」。配对场景的正确
+ * 数据面是控制端读文件字节，经配对转发通道的 attachmentPut 上传给对端 Agent 物化
+ * ——与本地工作区的字节上传同构，只是 transport 指向对端。
+ */
+function isPairedByteUploadTarget(
+  target: Pick<UploadTarget, "remoteSessionId" | "workspaceIdentity">,
+) {
+  return isRemoteAttachmentTarget(target) && isPairedDeviceWorkspaceIdentity(target.workspaceIdentity);
+}
+
 export function useComposerAttachments(
   options: UseComposerAttachmentsOptions,
 ): ComposerAttachmentsApi {
@@ -381,7 +395,11 @@ export function useComposerAttachments(
           (candidate) => candidate.id === attachmentId,
         );
         if (!item || !target.sessionId) return;
-        if (item.localPath && isRemoteAttachmentTarget(target)) {
+        if (
+          item.localPath &&
+          isRemoteAttachmentTarget(target) &&
+          !isPairedByteUploadTarget(target)
+        ) {
           if (!target.remoteSessionId) {
             updateItem(targetScopeKey, attachmentId, (current) => ({
               ...current,

@@ -109,11 +109,14 @@ type RuntimeUpdateFeedSource = { url: string };
  *
  * 返回 null 表示 fenjue 更新器整体关闭——init enabled 与入口可见性都以它为准，
  * 避免"有入口没有源"。win32 走 electron-updater 原生 NSIS 安装；darwin 走
- * macSelfUpdate 自研安装（Squirrel.Mac 拒绝 ad-hoc 签名，见该模块注释）。
+ * macSelfUpdate 自研安装（Squirrel.Mac 拒绝 ad-hoc 签名，见该模块注释）；
+ * linux 走 electron-updater 原生 Deb/AppImage 安装（deb 的 root 授权由
+ * confirmLinuxPackageAuthorization 弹窗闸把关，非 AppImage 严禁无提示提权）。
  */
 export function resolveFenJuePackagedManifestUrl(): string | null {
   if (ZCODE_PRODUCT_FLAVOR !== "fenjue") return null;
-  if (process.platform !== "win32" && process.platform !== "darwin") return null;
+  if (process.platform !== "win32" && process.platform !== "darwin" && process.platform !== "linux")
+    return null;
   const manifestUrl = ZCODE_FENJUE_UPDATE_MANIFEST_URL.trim();
   return manifestUrl !== "" ? manifestUrl : null;
 }
@@ -277,7 +280,11 @@ function applyDevAutoUpdateRuntimeOverrides(): void {
 }
 
 function normalizeVersionForCompare(version: string): string | null {
-  return semver.valid(semver.coerce(version.trim()));
+  // 修复原因（2026-12-08，预览通道）：此前用 semver.coerce，会把 "4.0.33-a" 抹平成
+  // "4.0.33"，同一通道内「预发布 vs 正式」不可区分——4.0.33-a 转正 4.0.33 后 release
+  // notes 与旧 pending 判定会误把两者当同一版本。改用 parse 保留 prerelease 参与
+  // semver 比较（4.0.33-a < 4.0.33，预览通道先收验证版、正式号发布后再升级到正式）。
+  return semver.valid(semver.parse(version.trim())) ?? semver.valid(semver.coerce(version.trim()));
 }
 
 function isVersionGreaterThan(candidateVersion: string, baselineVersion: string): boolean {
@@ -1019,6 +1026,16 @@ function applyManifestUpdateProvider(options: InitAutoUpdaterOptions): void {
       if (!isUpdateTargetLocked()) availableUpdateChannel = channel;
       return channel;
     },
+    resolveManifestUrlForChannel: (
+      channel: ElectronReleaseChannel,
+      manifestUrl: string,
+    ) => {
+      // fenjue 打包态 manifest 是构建期写死的静态路径（current/<platform>/latest*），
+      // 静态服务忽略 ?channel= 查询参数；预览通道必须换目录段 current-preview/。
+      // stable 保持原 URL 逐字节一致；无 manifestUrl（官方 API 通道）时不动。
+      if (!manifestUrl || channel !== "preview") return undefined;
+      return manifestUrl.replace("/current/", "/current-preview/");
+    },
   });
   logger.info(
     manifestUrl
@@ -1274,7 +1291,9 @@ function handleAutoUpdateFailure(error: unknown, source: string) {
     return;
   }
 
-  logger.error(`[auto-update] ${source}:`, error);
+  // 修复原因（2026-12-08）：结构化字段里 Error 序列化为 {}，真实 message 不落日志，
+  // Linux 验签失败时无法定位根因。消息文本必须进日志行。
+  logger.error(`[auto-update] ${source}: ${message}`);
   if (
     source.endsWith("check failed") &&
     hasVisibleUpdateTarget(menuState) &&
@@ -1469,15 +1488,35 @@ let macVerifyInFlight = false;
  * 修复原因（2026-11-28）：此前只认 `.zip`（为 darwin 写的），而 win32 的更新包是 NSIS
  * 安装器 `.exe`。返回 null 后 `publishDownloadedUpdate` 的整段 Ed25519 验签被静默跳过
  * （中枢殿日志 `.sig` 请求数为 0），Windows 更新包只剩清单 sha512 兜底。
+ * 2026-12-08：linux 加入 fenjue 更新通道，更新包扩展名按平台分派（deb/AppImage 为
+ * 发布主产物；rpm/pkg.tar.zst 打包存在但不进更新清单，仍列全以防误装格式）。
+ * 2026-12-08 修复（Linux 验收实测）：linux 清单同时含多格式文件时，按平台扩展名列表
+ * 顺序匹配会永远命中清单第一个文件（AppImage），而验证的是实际下载的 deb——签名对象
+ * 错位导致 Ed25519 必然失败。改为优先按 downloadedUpdateHelper 实际落盘文件的扩展名
+ * 匹配（.pkg.tar.zst 的 extname 是 .zst，单独识别），无路径时才回退平台列表。
  */
 function resolveDownloadedPackageUrl(
   info: UpdateDownloadedInfoLike,
+  downloadedPackagePath: string | null,
   platform: NodeJS.Platform = process.platform,
 ): string | null {
-  const packageExtension = platform === "win32" ? ".exe" : ".zip";
+  const pathExtension = downloadedPackagePath
+    ? (downloadedPackagePath.toLowerCase().match(/\.pkg\.tar\.zst$|\.[a-z0-9]+$/)?.[0] ?? null)
+    : null;
+  const packageExtension =
+    pathExtension ??
+    (platform === "win32"
+      ? ".exe"
+      : platform === "linux"
+        ? [".deb", ".appimage", ".rpm", ".pkg.tar.zst"]
+        : ".zip");
+  const extensions = Array.isArray(packageExtension) ? packageExtension : [packageExtension];
   for (const file of info.files ?? []) {
     const url = file?.url;
-    if (typeof url === "string" && url.toLowerCase().endsWith(packageExtension)) {
+    if (
+      typeof url === "string" &&
+      extensions.some((extension) => url.toLowerCase().endsWith(extension))
+    ) {
       return url;
     }
   }
@@ -1486,7 +1525,7 @@ function resolveDownloadedPackageUrl(
 
 function publishDownloadedUpdate(info: UpdateDownloadedInfoLike): void {
   const downloadedZipPath = getDownloadedUpdateFilePath();
-  const downloadedZipUrl = resolveDownloadedPackageUrl(info);
+  const downloadedZipUrl = resolveDownloadedPackageUrl(info, downloadedZipPath);
   if (ZCODE_PRODUCT_FLAVOR === "fenjue" && downloadedZipPath && downloadedZipUrl) {
     // fenjue 打包态（win32 + darwin）下载完成后统一先 Ed25519 验签，通过才进入
     // ready。Windows 跳过了 Authenticode（构建未签名必然自拒），manifest sha512 只

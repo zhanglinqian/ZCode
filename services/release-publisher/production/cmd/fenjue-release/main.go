@@ -38,6 +38,7 @@ type manifest struct {
 	Platform string     `json:"platform"`
 	Version  string     `json:"version"`
 	Files    []artifact `json:"files"`
+	Channel  string     `json:"channel,omitempty"`
 	Handoff  bool       `json:"handoff,omitempty"`
 }
 
@@ -175,7 +176,7 @@ func (c *config) dispatch(command string, args []string) error {
 		if len(args) != 3 {
 			return errors.New("usage: manifest <platform> <version> <dir>")
 		}
-		m, err := buildManifest(args[0], args[1], args[2], false, nil)
+		m, err := buildManifest(args[0], args[1], args[2], "stable", false, nil)
 		if err != nil {
 			return err
 		}
@@ -201,8 +202,8 @@ func (c *config) dispatch(command string, args []string) error {
 }
 
 // buildManifest 从留档目录生成清单：只收录普通文件，按路径稳定排序，遇到符号链接即拒绝。
-func buildManifest(platform, version string, dir string, handoff bool, includes []string) (manifest, error) {
-	m := manifest{Platform: platform, Version: version, Handoff: handoff, Files: []artifact{}}
+func buildManifest(platform, version string, dir string, channel string, handoff bool, includes []string) (manifest, error) {
+	m := manifest{Platform: platform, Version: version, Channel: channel, Handoff: handoff, Files: []artifact{}}
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || path == dir {
 			return err
@@ -240,7 +241,7 @@ func buildManifest(platform, version string, dir string, handoff bool, includes 
 }
 
 // entryFiles 与服务端的平台入口清单一致；入口清单在签名之后才生成。
-var entryFiles = map[string]string{"macos-arm64": "latest-mac.yml", "android-arm64": "latest.json", "windows-x64": "latest.yml"}
+var entryFiles = map[string]string{"macos-arm64": "latest-mac.yml", "android-arm64": "latest.json", "windows-x64": "latest.yml", "linux-x64": "latest-linux.yml"}
 
 // isSignedArtifact 判断文件是否只能在签名之后存在。交接候选一律排除这类文件，
 // 否则宽泛的匹配模式（如 *.exe*）会把 .exe.sig 一并带入，服务端会整体拒绝。
@@ -271,13 +272,17 @@ func signManifest(key ed25519.PrivateKey, m manifest) (signed, error) {
 func (c *config) stage(args []string) error {
 	f := flag.NewFlagSet("stage", flag.ContinueOnError)
 	handoff := f.Bool("handoff", false, "创建待签交接候选")
+	channel := f.String("channel", "stable", "发布通道：stable（默认，落 current/）或 preview（落 current-preview/，验证版）")
 	var includes includesFlag
 	f.Var(&includes, "include", "交接候选只收录匹配该模式的文件，可重复")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
+	if *channel != "stable" && *channel != "preview" {
+		return errors.New("invalid channel: use stable or preview")
+	}
 	if f.NArg() != 3 {
-		return errors.New("usage: stage [-handoff -include PATTERN...] <platform> <version> <dir>")
+		return errors.New("usage: stage [-channel stable|preview] [-handoff -include PATTERN...] <platform> <version> <dir>")
 	}
 	if *handoff && len(includes) == 0 {
 		return errors.New("handoff candidates require -include patterns")
@@ -286,7 +291,7 @@ func (c *config) stage(args []string) error {
 	if _, err := os.Stat(dir); err != nil {
 		return err
 	}
-	m, err := buildManifest(platform, version, dir, *handoff, includes)
+	m, err := buildManifest(platform, version, dir, *channel, *handoff, includes)
 	if err != nil {
 		return err
 	}
