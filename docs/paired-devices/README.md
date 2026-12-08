@@ -85,7 +85,7 @@ flowchart LR
 | --- | --- | --- |
 | 模型目录、供应商分组、思考强度档位 | 对端 | 一直如此：工作区级 `modelSelectionService` 取自配对连接，`useModelSelectionServiceView` 没有回落本机的路径 |
 | 新建任务默认模型 | 按对端目录解析 | 控制端保存的「最近提交」偏好先经对端目录校验；不在目录里或档位失效时改用对端首选模型 |
-| 剩余额度（5 小时 / 工具调用）、套餐身份、账单折扣、供应商域与连接方式选择 | 对端 | 本次改动起；此前读控制端（`SessionPane` 写死 `baseWorkspaceServices` 与应用级 `useSettings()`，供应商设置读的是控制端根环境快照） |
+| 剩余额度（5 小时 / 工具调用）、套餐身份、账单折扣、供应商域与连接方式选择 | 对端 | 套餐切换直接在对端设置与连接快照上读写；配对设备不使用控制端 Provider Provisioning |
 | 对端离线或读取失败 | 显示不可用或报错，**不回落本机** | 回落会让界面静默显示错误的额度 |
 | 登录、购买/升级弹窗、设置页、消息流显示偏好 | 控制端 | 不变 |
 | 侧栏底部用量摘要 | 控制端 | 它是控制端自己的账号用量，不在对端工作区内 |
@@ -113,6 +113,12 @@ sequenceDiagram
 - 额度缓存键带上对端作用域：同一渲染进程里本机与对端的额度快照不共用落盘缓存与共享请求。
 - 对端的 API Key 不出对端：控制端只拿对端 Host 算好的结果（现有通道已拒绝凭据读取）。
 
+### 3.7.1 对端工作区的附件上传走字节通道（2026-12-08，未发版）
+
+对端工作区（`remote:server:paired-device-*`）的 composer 附件**不走 `transferService.stage`**，改走控制端读文件字节 → 经配对转发通道 `attachmentPut` 上传 → 对端 Agent 物化——与本地上传同构，只是 transport 指向对端（`useComposerAttachments.isPairedByteUploadTarget`）。
+
+原因：配对 attachment（被访问端 scope）暴露的 `IPromptAttachmentTransferService` 是被访问端本机的零拷贝实现，`stage` 只会返回 `staged:false` + 控制端 localPath，对端读不到该路径，必然报「远端附件未完成物化，已阻止发送本地路径」。真物化能力（Source 那种 SFTP/upload backend）配对通道没有，字节上传是语义正确且数据面现成的路径。SSH / Source 工作区不受影响（仍走 stage）。
+
 ## 4. 连接时序
 
 ```text
@@ -132,7 +138,7 @@ sequenceDiagram
 
 - 会话密钥：X25519 ECDH + HKDF，收发方向各自派生；AES-256-GCM，nonce = 4 字节保留 + 8 字节大端 counter。
 - 重放防护：每个方向 counter 严格递增，重复或回退即终止连接；握手失败只关闭该连接。
-- 同一目标设备同时只允许一个控制端，新连接到来时旧连接被关闭。
+- **多设备并发互联（2026-12-09）**：目标端不设已配对设备的并发连接数量上限。不同 `deviceId` 的桌面控制端（v1）各自持有独立的 `MessagePort` 与 Host `paired-device` attachment（独立的 `ChannelServer`、`connectionScope` 与 `PairedDeviceWorkspaceIdentityMapper`），并发访问互不挤占、互不影响；仅**同一 `deviceId`** 重连（如断网恢复或切承载）握手就绪后，以 `reason=superseded` 替换该设备自己的旧连接。手机控制端（v2，`mobilePeers`）继续独立无上限并发，与桌面控制端互不占用槽位。目标 Host 的 `onProjectDisplayOrder` 仅允许本机 `local` attachment 写入，避免多台远端控制端改写目标机本机项目排序。
 - **承载选择**：控制端连接时先尝试局域网直连（连接阶段 1.5 秒），失败或设备标记为只能经中继时走中枢殿。两种承载对会话层完全相同（`ByteStream`：TCP 是 `net.Socket`，中继是 `RelayStream`）。
 - **局域网「可用」的判据是对端握手，不是 TCP 连接成功**（2026-12-06）：Clash TUN 一类的本地虚拟网卡会就地应答连接请求，对端不可达时 `connect` 仍然成功，之后代理才关闭连接。所以局域网连接建好后，必须在 1.5 秒内收到对端握手 `hello` 才认定直连可用；在此之前关闭、出错或超时，一律销毁该连接并回落中继，不向上报错。中继也不可用时抛中继一侧的错误。握手完成后的断开不走这条回落，仍按 §7.3 的退避重连处理。
 - **手机端（`apps/fenjue-mobile`）同一判据，但回落范围更窄**（2026-12-06）：手机开着 Clash 一类 VPN（TUN 模式）且不在目标局域网时会遇到同样的假连接。局域网连接建好后 1.5 秒内没收到对端握手 `hello`（超时），或握手完成前连接被关闭，才回落中继；收到 `hello` 但验签失败、首帧不是握手等一律直接报错，不回落（沿用原有「验签失败不回落」）。局域网配对同理：申请发出后一个字节都没收到连接就断开，视为局域网不可达，回落中继配对；收到过字节之后的断开仍按配对失败处理。
@@ -263,6 +269,9 @@ server-core 的 WS role header 同一信任层级。local renderer 的连接不�
 字节流必须绑定创建时的两条具体已鉴权连接（发起连接 → 目标 main 连接），而不是只记设备 ID
 再按当前在线表查找。另一角色关闭不影响该流；旧连接的迟到 frame/close/disconnect 不得写入、
 关闭或继承新连接的流。连接替换后只清理旧连接拥有的流；撤销配对仍按设备关闭双方全部流。
+中继服务端不对单设备的并发流数量设硬上限（2026-12-09 移除历史 `maxStreamsPerDevice = 8` 限制），
+仅保留单消息/单块大小与配对请求频率的协议安全边界；客户端中继（`relayClient`）按对端 `peerDeviceId`
+追踪各条流，收到单设备 `revoked` 通知时仅关闭与该 `byDeviceId` 关联的流，不得误杀其他已连接设备的流。
 
 ```text
 A.main（配对/入站）     A.host ── stream ── B.main
@@ -448,6 +457,18 @@ hello 已接收但连接尚未返回给 owner 的阶段，流仍可能关闭（�
 
 
 ## 8. 验证状态
+
+### 2026-12-09：多设备并发互联（解除连接数量限制）
+
+- 现场根因（2026-12-08/09）：Mac（`f401da62…`）与另一台已配对桌面设备（`4543d186…`）同时保活连接 ROG-9；ROG-9 的 `inboundAcceptor` 仍保留全局单槽位 `active`，导致两边每 ~3 秒互相 `reason=superseded` 挤下线（会话号刷至 23376+），控制端 UI 表现为反复重试。
+- 全链路审计补齐：
+  1. `inboundAcceptor.ts`：`active` 单槽位改为按 `deviceId` 键控的 `desktopPeers` Map，无数量上限；仅同 `deviceId` 重连时 `superseded` 替换其旧连接；补齐桌面 v1 握手 `await` 后的 `admissionEpochs` / `socket.destroyed` 撤销竞态校验。
+  2. `services/device-relay/main.go`：移除 `maxStreamsPerDevice = 8` 并发流上限，保留帧大小、频率与鉴权边界。
+  3. `relayClient.ts`：每条流记录 `peerDeviceId`，收到单设备 `revoked` 时只关闭该设备的流，不再清空全部在线设备的流。
+  4. `host/index.ts`：`onProjectDisplayOrder` 收窄为仅 `local` attachment 可写，避免多台远端控制端改写目标机排序。
+- 验收场景：
+  1. 工程回归（`packages/desktop/test/pairedDevicesMultiPeer.test.ts` + `services/device-relay/main_test.go`）：多台不同 `deviceId` 桌面控制端并发接入无上限且互不 `superseded`；同 `deviceId` 重连仅替换自身旧连接；单设备撤销只断开目标设备且拦截在途竞态；中继单设备 >8 条（16 条）并发流正常收发与独立关闭；`relayClient` 收到单设备 `revoked` 不断开其他设备的流。
+  2. 真机验收（待中继部署与两端升级后补录）：Mac 与另一台已配对桌面设备同时连接 ROG-9，均稳定 online、无跨设备 `superseded` 日志；单端断网重连不影响另一端；撤销单台测试设备不影响其余在线设备。
 
 ### 2026-12-07：对端工作区的额度与套餐身份以对端为准
 

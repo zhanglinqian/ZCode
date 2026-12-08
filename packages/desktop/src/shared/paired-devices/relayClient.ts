@@ -191,7 +191,11 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   const pending = new Map<string, Pending>();
-  const streams = new Map<string, RelayStream>();
+  // 记录每条流的对端设备 ID，确保单设备撤销只关闭该设备的流，不波及其他并发设备。
+  const streams = new Map<
+    string,
+    { stream: RelayStream; peerDeviceId: PairedDeviceId }
+  >();
   const onlineWaiters = new Set<Pending>();
 
   const send = (message: RelayClientMessage): void => {
@@ -206,7 +210,7 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
     pending.clear();
     for (const entry of onlineWaiters) entry.reject(error);
     onlineWaiters.clear();
-    for (const stream of streams.values()) stream.remoteClosed();
+    for (const entry of streams.values()) entry.stream.remoteClosed();
     streams.clear();
   };
 
@@ -312,33 +316,42 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
       case "presence":
         options.onPresence?.(message.deviceId, message.online);
         return;
-      case "revoked":
-        for (const stream of streams.values()) stream.remoteClosed();
-        streams.clear();
+      case "revoked": {
+        // 根因：此前撤销单台设备时直接清空全部 streams，多设备互联下会误杀其余在线设备。
+        // 按 peerDeviceId 精准关闭被撤销设备的流，保持其他设备连接不断。
+        for (const [streamId, entry] of Array.from(streams)) {
+          if (entry.peerDeviceId !== message.byDeviceId) continue;
+          streams.delete(streamId);
+          entry.stream.remoteClosed();
+        }
         options.onRevoked?.(message.byDeviceId);
         return;
+      }
       case "stream-open": {
         const stream = new RelayStream(message.streamId, send, () =>
           streams.delete(message.streamId),
         );
-        streams.set(message.streamId, stream);
+        streams.set(message.streamId, {
+          stream,
+          peerDeviceId: message.sourceDeviceId,
+        });
         if (options.onIncomingStream)
           options.onIncomingStream(stream, message.sourceDeviceId);
         else stream.destroy();
         return;
       }
       case "stream-frame":
-        streams.get(message.streamId)?.receive(message.data);
+        streams.get(message.streamId)?.stream.receive(message.data);
         return;
       case "stream-close":
-        streams.get(message.streamId)?.remoteClosed();
+        streams.get(message.streamId)?.stream.remoteClosed();
         streams.delete(message.streamId);
         return;
       case "error": {
         // 开流被拒时中继以 streamId 作为 requestId 回错：必须终止对应的流并带上原因，
         // 否则握手方只会等到超时（2026-11-29 真机：局域网配对的设备被拒 NOT_PAIRED 却表现为握手超时）。
         const requestId = message.error.requestId;
-        const stream = requestId ? streams.get(requestId) : undefined;
+        const stream = requestId ? streams.get(requestId)?.stream : undefined;
         if (stream && requestId) {
           streams.delete(requestId);
           // destroy(error) 会 emit("error")；没有监听者的 EventEmitter 会因此抛出，此时只关流。
@@ -557,7 +570,7 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
       const stream = new RelayStream(randomUUID(), send, () =>
         streams.delete(stream?.streamId),
       );
-      streams.set(stream.streamId, stream);
+      streams.set(stream.streamId, { stream, peerDeviceId: targetDeviceId });
       try {
         send({
           type: "stream-open",

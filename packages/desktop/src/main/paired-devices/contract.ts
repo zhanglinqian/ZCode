@@ -3,7 +3,7 @@
  * 前置/后置与幂等性：
  * - `startInboundPairedDeviceAcceptor`：同一时刻只允许一个监听；重复 start 抛错；stop 幂等。
  * - 对端必须先通过设备签名握手，才会向主窗口 Host 请求 attachment；握手失败只关闭该连接。
- * - 同一时刻只允许一个控制端；新控制端到来时旧连接被关闭（首期产品决定）。
+ * - 不同 `deviceId` 的桌面控制端并发接入，不设连接数量上限；仅同一 `deviceId` 重连就绪后关闭其旧连接（`superseded`）。
  */
 import type { PairedDeviceId } from "@zcode/shared/paired-devices";
 import type { ByteStream } from "../../shared/paired-devices/index.js";

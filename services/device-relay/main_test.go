@@ -179,3 +179,42 @@ func TestReplyReturnsToActualOpeningConnection(t *testing.T) {
 		t.Error("reply leaked into another role")
 	}
 }
+
+func TestUnlimitedConcurrentStreamsPerDevice(t *testing.T) {
+	s := fixtureServer()
+	hub := fixtureDevice("hub", "host")
+	s.online[onlineKey(hub.id, hub.role)] = hub
+
+	const totalPeers = 16
+	peers := make([]*device, totalPeers)
+	for i := 0; i < totalPeers; i++ {
+		id := string(rune('a' + i))
+		peer := fixtureDevice(id, "main")
+		peers[i] = peer
+		s.online[onlineKey(peer.id, peer.role)] = peer
+		s.state.Pairs[pairKey(hub.id, peer.id)] = true
+		streamID := "stream-" + id
+		s.handleStreamOpen(hub, streamID, peer.id)
+		if s.streams[streamID] == nil {
+			t.Fatalf("expected stream %s (#%d) to open without per-device limit", streamID, i+1)
+		}
+	}
+	if bytes.Contains(hub.conn.rw.(*bytes.Buffer).Bytes(), []byte("RATE_LIMITED")) {
+		t.Fatal("device hit unexpected RATE_LIMITED while opening concurrent streams")
+	}
+	if len(s.streams) != totalPeers {
+		t.Fatalf("expected %d active streams, got %d", totalPeers, len(s.streams))
+	}
+	// 验证转发与单流关闭相互隔离
+	s.handleStreamFrame(hub, "stream-a", "aGVsbG8=")
+	if !bytes.Contains(peers[0].conn.rw.(*bytes.Buffer).Bytes(), []byte("aGVsbG8=")) {
+		t.Error("frame did not reach target peer a")
+	}
+	if bytes.Contains(peers[1].conn.rw.(*bytes.Buffer).Bytes(), []byte("aGVsbG8=")) {
+		t.Error("frame leaked to unrelated peer b")
+	}
+	s.handleStreamClose(hub, "stream-a")
+	if s.streams["stream-a"] != nil || len(s.streams) != totalPeers-1 {
+		t.Fatalf("closing one stream affected unrelated streams: remaining=%d", len(s.streams))
+	}
+}

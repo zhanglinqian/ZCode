@@ -34,7 +34,6 @@ const (
 	authWindow            = 5 * time.Minute
 	maxMessageBytes       = 1 << 20
 	maxStreamChunkBytes   = 512 * 1024
-	maxStreamsPerDevice   = 8
 	pairRequestsPerMinute = 20
 )
 
@@ -721,16 +720,6 @@ func (s *server) handleStreamOpen(dev *device, streamID, targetID string) {
 	target, online := s.mainOf(targetID), s.mainOf(targetID) != nil
 	if !online {
 		s.sendError(dev, "TARGET_OFFLINE", "target device is offline", streamID)
-		return
-	}
-	count := 0
-	for _, st := range s.streams {
-		if st.A.id == dev.id || st.B.id == dev.id {
-			count++
-		}
-	}
-	if count >= maxStreamsPerDevice {
-		s.sendError(dev, "RATE_LIMITED", "too many open streams", streamID)
 		return
 	}
 	if _, exists := s.streams[streamID]; exists {

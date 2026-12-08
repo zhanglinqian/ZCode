@@ -117,7 +117,8 @@ export function startInboundPairedDeviceAcceptor(
 ): PairedDeviceInboundAcceptor {
   let server: ReturnType<typeof createServer> | undefined;
   let listeningPort = 0;
-  let active: ActivePeer | undefined;
+  // 按 deviceId 隔离并发桌面控制端，不设连接数量上限；仅同 deviceId 重连时替换旧连接。
+  const desktopPeers = new Map<PairedDeviceId, ActivePeer>();
   const mobilePeers = new Set<ActivePeer>();
   const admissionEpochs = new Map<string, number>();
   let nextSessionId = 0;
@@ -130,7 +131,9 @@ export function startInboundPairedDeviceAcceptor(
   const closePeer = (peer: ActivePeer | undefined, reason: string) => {
     if (!peer || peer.closed) return;
     peer.closed = true;
-    if (active === peer) active = undefined;
+    if (desktopPeers.get(peer.deviceId) === peer) {
+      desktopPeers.delete(peer.deviceId);
+    }
     mobilePeers.delete(peer);
     const notifyMobileRevoke =
       reason === "revoked" && peer.mobile !== undefined;
@@ -374,15 +377,24 @@ export function startInboundPairedDeviceAcceptor(
       });
       const hostProcess = dependencies.getPrimaryHostProcess();
       if (!hostProcess) throw new Error("paired-device.hostUnavailable");
+      if (
+        socket.destroyed ||
+        (admissionEpochs.get(deviceId) ?? 0) !== admissionEpoch
+      ) {
+        throw new Error("paired-device.stream.closed");
+      }
 
-      // 首期只允许一个控制端：新对端就绪后关闭旧连接，旧连接的迟到数据不会写到新端口。
-      closePeer(active, "superseded");
+      // 根因（2026-12-08/09 真机）：此前用全局单一 active 槽位，多台桌面控制端同时保活连接
+      // 同一目标端时每 ~3 秒互相 superseded 踢下线。改为按 deviceId 隔离并发、不设上限，
+      // 仅同一 deviceId 重连就绪后替换它自己的旧连接，不同设备之间互不干扰。
+      closePeer(desktopPeers.get(deviceId), "superseded");
 
       const { port1, port2 } = new MessageChannelMain();
       // MessagePortMain 不会因为添加 message 监听而自动开始投递；不 start 则 Host 发来的
       // RPC 初始化消息一直排队，对端客户端也因收不到初始化而永不发请求，整条链路静默挂起。
       port1.start();
       const next: ActivePeer = { deviceId, socket, session, port: port1 };
+      desktopPeers.set(deviceId, next);
       const attachRequestId = randomUUID();
       hostProcess.postMessage(
         {
@@ -401,7 +413,12 @@ export function startInboundPairedDeviceAcceptor(
         [port2],
       );
       port1.on("message", (event) => {
-        if (active !== next || socket.destroyed) return;
+        if (
+          desktopPeers.get(deviceId) !== next ||
+          next.closed ||
+          socket.destroyed
+        )
+          return;
         try {
           const data: unknown = event.data;
           if (isFlowControl(data)) {
@@ -421,7 +438,6 @@ export function startInboundPairedDeviceAcceptor(
         }
       });
       port1.on("close", () => closePeer(next, "port-closed"));
-      active = next;
       clearTimeout(handshakeTimer);
       socket.write(encodeFrame({ type: "hello", hello: own.hello }));
       dependencies.logger.info(
@@ -669,9 +685,9 @@ export function startInboundPairedDeviceAcceptor(
       handleConnection(stream);
     },
     disconnectDevice(deviceId: string) {
-      // 拒绝撤销前已开始、await后才完成的手机attachment，防止迟到连接重新发布。
+      // 拒绝撤销前已开始、await后才完成的桌面/手机attachment，防止迟到连接重新发布。
       admissionEpochs.set(deviceId, (admissionEpochs.get(deviceId) ?? 0) + 1);
-      if (active?.deviceId === deviceId) closePeer(active, "revoked");
+      closePeer(desktopPeers.get(deviceId as PairedDeviceId), "revoked");
       for (const mobile of mobilePeers) {
         if (mobile.deviceId === deviceId) closePeer(mobile, "revoked");
       }
@@ -684,8 +700,12 @@ export function startInboundPairedDeviceAcceptor(
         pendingPairings.delete(pairRequestId);
         pending.socket.destroy();
       }
-      closePeer(active, "acceptor-stopped");
-      for (const mobile of mobilePeers) closePeer(mobile, "acceptor-stopped");
+      for (const desktop of Array.from(desktopPeers.values())) {
+        closePeer(desktop, "acceptor-stopped");
+      }
+      for (const mobile of Array.from(mobilePeers)) {
+        closePeer(mobile, "acceptor-stopped");
+      }
       if (!current) return;
       await new Promise<void>((resolve) => current.close(() => resolve()));
     },

@@ -1,3 +1,4 @@
+import { networkInterfaces } from "node:os";
 import { resolvePreinstalledToolsRelease } from "@zcode/shared/preinstalled-tools";
 import { resolvePreinstalledToolsBinDir } from "@zcode/shared/preinstalled-tools/node";
 import { ZCODE_PRODUCT_FLAVOR, resolveZCodeRuntimeEnv } from "@zcode/shared";
@@ -2052,6 +2053,8 @@ async function createWindowRemoteConnectionHandle(params: {
   // 配对设备自动重连的等待定时器；handle 释放时取消（见 dispose），同时唤醒等待中的重试循环。
   let pairedReconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let pairedRetryCancel: (() => void) | undefined;
+  // 配对网络自愈的接口签名轮询（见配对分支内启动）；handle 释放时清理。
+  let pairedNetworkWatch: ReturnType<typeof setInterval> | undefined;
   let projectSubscription: { dispose(): void } | undefined;
   const detachOwnSourceSettings = () => {
     const sourceId = connection?.serverInfo.serverId;
@@ -2169,7 +2172,15 @@ async function createWindowRemoteConnectionHandle(params: {
             if (disposed || params.signal.aborted) return;
             try {
               connection = await attachPairedConnection();
-            } catch {
+            } catch (error) {
+              // 修复原因（2026-12-08 真机）：这里曾用静默 `catch { continue; }`，网络切换后
+              // 重连反复失败时没有任何日志，排查时无法区分「循环没在跑」与「循环在失败」。
+              // 失败必须可见；持续失败由退避节奏兜底，不额外计数。
+              logger.warn("paired device reconnect attempt failed", {
+                target: pairedDevice.deviceId,
+                attempt: reconnectAttempts,
+                error: error instanceof Error ? error.message : String(error),
+              });
               continue;
             }
             reconnectAttempts = 0;
@@ -2191,6 +2202,38 @@ async function createWindowRemoteConnectionHandle(params: {
             return;
           }
         };
+
+        // 网络切换自愈（2026-12-08 真机缺陷）：用户在网段间迁移（Wi-Fi/有线/WireGuard）
+        // 后，断开的配对连接只剩最长 30s 的退避循环，且循环可能早已因连续失败进入长退避；
+        // 链路明明已恢复却要等满退避才重试，UI 长时间显示「暂时连不上，正在重试」。
+        // 修复：轮询本机网络接口签名（10s），接口或地址集合变化即唤醒退避等待并立即重试。
+        // 轮询比系统路径监听更可移植（Electron main 无统一的 NWPathMonitor 等价物）。
+        let pairedNetworkSignature: string | undefined;
+        const describePairedNetwork = (): string =>
+          Object.entries(networkInterfaces())
+            .map(([iface, addresses]) => {
+              const keys = (addresses ?? [])
+                .map((address) => `${address.family}:${address.address}`)
+                .sort()
+                .join(",");
+              return `${iface}[${keys}]`;
+            })
+            .sort()
+            .join("|");
+        pairedNetworkSignature = describePairedNetwork();
+        pairedNetworkWatch = setInterval(() => {
+          if (disposed || params.signal.aborted) return;
+          const signature = describePairedNetwork();
+          if (signature === pairedNetworkSignature) return;
+          pairedNetworkSignature = signature;
+          logger.info("paired device network interfaces changed, waking reconnect loop", {
+            target: pairedDevice.deviceId,
+          });
+          // 只结束 waitForPairedRetry 的退避睡眠；循环仍在跑（reconnectInFlight 持有）时
+          // 下一轮 attach 自然使用新网络，无需重建循环。
+          pairedRetryCancel?.();
+        }, 10_000);
+        pairedNetworkWatch.unref?.();
 
         // 首次连接同样退避重试，promise 在接通前保持 pending。
         // Bug 原因：以前首连只试一次，失败就抛给调用方。对端在启动时恰好不在线（关机/正在更新）
@@ -2482,6 +2525,7 @@ async function createWindowRemoteConnectionHandle(params: {
       managerReconnectSubscription?.dispose();
       projectSubscription?.dispose();
       if (pairedReconnectTimer) clearTimeout(pairedReconnectTimer);
+      clearInterval(pairedNetworkWatch);
       pairedRetryCancel?.();
       resourceTelemetry?.dispose();
       await disposeHostRemoteConnection(connection);
@@ -2989,11 +3033,11 @@ function exposeServicesOnMessagePort(
     ? createZCodeAgentConnectionScope(agentService, connectionContext)
     : undefined;
   services.register(IWindowControllerService, windowHostControllerRuntime.service);
-  // 未读自动写入只归窗口 base renderer；手机和 remote facade 不能重复消费同一完成信号。
+  // 未读自动写入与本机项目显示排序只归窗口本机 base renderer；手机、remote facade
+  // 以及多台配对控制端 attachment 不能互相改写目标机的项目显示顺序。
   const controllerAttachment = windowHostControllerRuntime.createAttachmentService(
     clientMode === "desktop-continuous" && attachmentScope.kind === "local",
-    // 侧栏手动顺序只在桌面 renderer 偏好里；桌面上报后叠加到手机 readTree，手机 attachment 不能写。
-    clientMode === "desktop-continuous"
+    clientMode === "desktop-continuous" && attachmentScope.kind === "local"
       ? { onProjectDisplayOrder: (order) => webRemoteProjectTreeActivity.setProjectOrder(order) }
       : {},
   );
