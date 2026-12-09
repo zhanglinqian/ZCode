@@ -167,6 +167,19 @@ fenjue-release -endpoint https://10.9.0.1:8443 ... -state <state 目录> \
 `-expected` 必须在 promote 前现取公网清单摘要（`curl -s <清单 URL> | openssl dgst -sha256`），
 不得沿用上一次的值；Windows/Linux 的 state 清单（`<platform>-<ver>.json/.sig`）在
 seal 后从构建机取回 Mac。
+**Linux 清单用 `--prefer deb`（2026-12-09 起）**：≤4.0.37 的 Linux 客户端固定取「清单里第一个
+后缀匹配条目」的 `.sig` 去验任何实际下载的包；已安装用户用的是 deb，所以发布脚本把 deb 条目
+排到 `files` 最前并把顶层 `path` 指向它，旧客户端才能升级。新客户端按扩展名选包，不受顺序影响。
+本地门禁打印的 `[legacy]` 报告必须逐条看：出现「验签会失败（需手动安装一次）」就说明还有旧客户端
+升不上来，要么调整顺序，要么明确接受并通知手动安装。
+
+**不要用 `--skip-build` 出发布包**（2026-12-09 实测）：它跳过 `build:no-runtime-assets`
+（`prepare:build-meta` + tsup/vite 编译），打包会沿用上一次落盘的
+`packages/desktop/out/metadata/build-meta.json` 与 `out/` 编译产物——装包文件名、版本号是旧的，
+主进程代码也是旧的（当天在 ROG-9 / rog9-wsl 各打出一个「名为 4.0.37、不含本次修复」的包，
+被发布脚本的版本号校验拦下）。只跳过资产准备用 `--skip-prepare`；发布脚本会核对清单首行版本与
+发布目录里的包名，不一致即终止。
+
 promote 之后对切换后的入口清单做远端复核，不通过即视为上线失败、按「历史版本目录
 不得删除」保留现场并排查：
 

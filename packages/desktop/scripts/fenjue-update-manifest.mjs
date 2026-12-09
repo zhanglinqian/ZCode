@@ -8,6 +8,7 @@
 // 用法：
 //   node fenjue-update-manifest.mjs --manifest < electron-builder 产出的 latest*.yml> \
 //        --out <发布目录/latest*.yml> --prefix http://host/<ver>/<platform-arch>/ --package-dir <发布目录>
+//   可选 --prefer deb：把该格式的条目排到 files 最前并把顶层 path 指向它（Linux 发布用，见下）。
 // 必须在签名（sign-fenjue-update.mjs）与拷贝产物到发布目录之后运行：目录里没有 <包>.sig 的条目
 // 不会写入 fenjueSigUrl（例如不参与更新的 dmg、未发布的 rpm/pacman），并打印出来供人工确认。
 import { readFile, writeFile } from "node:fs/promises";
@@ -25,6 +26,7 @@ export async function rewriteFenJueUpdateManifest({
   outputPath,
   urlPrefix,
   packageDir,
+  preferExtension,
 }) {
   const prefix = String(urlPrefix).replace(/\/?$/, "/");
   if (!/^https?:\/\//.test(prefix)) {
@@ -60,10 +62,33 @@ export async function rewriteFenJueUpdateManifest({
     }
   }
 
+  if (preferExtension) {
+    // ≤4.0.37 的 Linux 客户端取「清单里第一个后缀匹配条目」的 .sig 去验任何实际下载的包；
+    // 把已安装用户最多的格式排到最前，旧客户端才能升级。新客户端按扩展名选包，不受顺序影响。
+    const extension = preferExtension.toLowerCase();
+    const preferred = (entry) => String(entry.get("url")).toLowerCase().endsWith(extension);
+    if (!files.items.some(preferred)) {
+      throw new Error(`${manifestPath}: 清单里没有 .${extension} 条目，无法 --prefer ${extension}`);
+    }
+    files.items = [
+      ...files.items.filter(preferred),
+      ...files.items.filter((entry) => !preferred(entry)),
+    ];
+  }
+
   // electron-updater 以清单里的 path 作为默认更新文件；它必须与 files 里的绝对地址一致。
+  // 指定 --prefer 时默认文件跟随排到最前的格式。
   const topLevelPath = document.get("path");
   if (typeof topLevelPath === "string" && topLevelPath.trim() !== "") {
-    document.set("path", `${prefix}${fileNameOfUrl(topLevelPath)}`);
+    const fileName = fileNameOfUrl(topLevelPath);
+    const sameFile = (entry) => fileNameOfUrl(entry.get("url")) === fileName;
+    if (!files.items.some(sameFile)) {
+      throw new Error(`${manifestPath}: path（${fileName}）在 files 里没有对应条目`);
+    }
+    const defaultEntry = preferExtension
+      ? files.items[0]
+      : files.items.find((entry) => fileNameOfUrl(entry.get("url")) === fileName);
+    document.set("path", defaultEntry.get("url"));
   }
 
   const target = outputPath ?? manifestPath;
@@ -85,6 +110,7 @@ async function main(argv) {
     outputPath: options.out,
     urlPrefix: options.prefix,
     packageDir: options["package-dir"],
+    preferExtension: options.prefer,
   });
   if (unsigned.length > 0) {
     console.log(

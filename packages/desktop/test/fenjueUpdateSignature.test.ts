@@ -1,7 +1,9 @@
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { execFile } from "node:child_process";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { parse } from "yaml";
 import { afterEach, expect, it } from "vitest";
 import { rewriteFenJueUpdateManifest } from "../scripts/fenjue-update-manifest.mjs";
@@ -244,4 +246,59 @@ it("只有可更新的包格式参与旧客户端兼容报告", () => {
   expect(isUpdatablePackage(`http://h/${APPIMAGE}`)).toBe(true);
   expect(isUpdatablePackage("http://h/Fen%20Jue-4.0.37-mac-arm64.dmg")).toBe(false);
   expect(isUpdatablePackage("http://h/latest-linux.yml")).toBe(false);
+});
+
+it("清单改写 --prefer deb：deb 排到最前并成为默认更新文件，旧客户端因此取到 deb 自己的签名", async () => {
+  const { releaseDir, manifestPath } = await releaseFixture();
+  const outputPath = join(releaseDir, "latest-linux.yml");
+  await rewriteFenJueUpdateManifest({
+    manifestPath,
+    outputPath,
+    urlPrefix: "http://h/4.0.38/linux-x64",
+    packageDir: releaseDir,
+    preferExtension: "deb",
+  });
+  const manifest = parse(await readFile(outputPath, "utf8"));
+  const urls = manifest.files.map((file: { url: string }) => file.url);
+  expect(urls[0]).toBe(`http://h/4.0.38/linux-x64/${DEB}`);
+  expect(urls.slice(1).sort()).toEqual(
+    [
+      `http://h/4.0.38/linux-x64/${APPIMAGE}`,
+      "http://h/4.0.38/linux-x64/Fen Jue-4.0.37.rpm",
+    ].sort(),
+  );
+  expect(manifest.path).toBe(`http://h/4.0.38/linux-x64/${DEB}`);
+  expect(manifest.files[0].fenjueSigUrl).toBe(`http://h/4.0.38/linux-x64/${DEB}.sig`);
+  // 不传 --prefer 时保持打包产出的顺序与 path。
+  await rewriteFenJueUpdateManifest({
+    manifestPath,
+    outputPath,
+    urlPrefix: "http://h/4.0.38/linux-x64",
+    packageDir: releaseDir,
+  });
+  const untouched = parse(await readFile(outputPath, "utf8"));
+  expect(untouched.path).toBe(`http://h/4.0.38/linux-x64/${APPIMAGE}`);
+});
+
+it("清单改写 --prefer 指向清单里不存在的格式时命令以非 0 退出，而不是静默保持原顺序", async () => {
+  const { releaseDir, manifestPath } = await releaseFixture();
+  // 经 CLI 子进程验证：vitest 的模块变换下，把对该导入的调用包进 try/catch 会抛
+  // 「rewriteFenjueUpdateManifest is not defined」（与被测逻辑无关），这里同时覆盖命令行参数接线。
+  const script = join(import.meta.dirname, "../scripts/fenjue-update-manifest.mjs");
+  const run = promisify(execFile);
+  const failure = await run(process.execPath, [
+    script,
+    "--manifest",
+    manifestPath,
+    "--out",
+    join(releaseDir, "latest-linux.yml"),
+    "--prefix",
+    "http://h/4.0.38/linux-x64",
+    "--package-dir",
+    releaseDir,
+    "--prefer",
+    "pacman",
+  ]).catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(Error);
+  expect((failure as { stderr?: string }).stderr).toContain("没有 .pacman 条目");
 });
