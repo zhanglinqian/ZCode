@@ -1,5 +1,17 @@
 # Settings MCP list
 
+## 用户级配置路径
+
+用户级直接配置由 MCP 同步服务读写，与 CLI 共用 `{dataBaseDir}/.zcode/cli/config.json`。
+Desktop Main 的兼容目录接口遵守同一规则，避免 Host 与兼容入口读写不同文件。
+`dataBaseDir` 使用共享解析器，包含 `ZCODE_DATA_BASE_DIR` 覆盖及产品默认根；焚诀默认为
+`$HOME/.fen-jue-home`。目录描述中的 `.zcode/cli` 只拼接一次。项目级配置仍为
+`{workspacePath}/.zcode/config.json`，兼容目录仍为真实 HOME 下的 `.agents/mcp.json`。
+
+验收：在隔离数据根的正确路径预置用户 MCP，通过 `loadMcpFromUserDirectory` 可读取；
+启用状态写入仍落到同一文件，不产生 `.zcode/.zcode`。切换隔离根不得读到另一根的 MCP；
+项目级与 `.agents` 回落规则不变。设置页「已安装」只统计直接配置，插件 MCP 单独分组。
+
 MCP server rows present ownership scope as compact metadata beside the server name.
 
 - User and Workspace scope use the shared `Badge` treatment from Skill rows.
