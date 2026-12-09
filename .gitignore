@@ -8,6 +8,9 @@ out/
 prebuilds/
 # Fen Jue 打包文件统一留档目录（AGENTS.md「Fen Jue 发布」），安装包不入库。
 /build/
+# Android Gradle 报告和发布工具编译产物。
+/apps/fenjue-mobile/android/build/
+/services/build/
 bundled-resources/
 mock-cdn/
 packages/desktop/bundled-resources/
