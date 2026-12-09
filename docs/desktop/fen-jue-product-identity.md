@@ -152,7 +152,7 @@ C:\Users\zhang\.fenjue-release\release-win.ps1 -Version 4.0.38
 （provider 以清单 URL 的根为 base 解析相对地址，不改写会落到错误目录；已含
 百分号转义的地址原样保留，`encodeURI` 不幂等）→ `verify-fenjue-release.mjs` 本地
 门禁（不通过即终止，不上传）→ `SHA512SUMS` → `stage` / `upload` →
-`verify-fenjue-release.mjs --remote` 远端复核 → `seal`。发布目录与原始相对清单
+`seal`。发布目录与原始相对清单
 留档在 `build/fenjue-releases/<ver>/<platform-arch>/{release,dist}`。
 
 **切换上线（promote）仍在 Mac 上由操作员执行**，用的是 operator 证书与本机 state
@@ -167,6 +167,13 @@ fenjue-release -endpoint https://10.9.0.1:8443 ... -state <state 目录> \
 `-expected` 必须在 promote 前现取公网清单摘要（`curl -s <清单 URL> | openssl dgst -sha256`），
 不得沿用上一次的值；Windows/Linux 的 state 清单（`<platform>-<ver>.json/.sig`）在
 seal 后从构建机取回 Mac。
+promote 之后对切换后的入口清单做远端复核，不通过即视为上线失败、按「历史版本目录
+不得删除」保留现场并排查：
+
+```bash
+node packages/desktop/scripts/verify-fenjue-release.mjs \
+  --remote http://47.93.185.158/current/<platform-arch>/latest*.yml --platform <darwin|linux|win32>
+```
 
 macOS 侧构建（Darwin 自研安装）：
 
@@ -255,8 +262,10 @@ Ed25519 验签要拿「实际下载的更新包」去比对对应 `.sig`。此�
   条目在目录里不存在时跳过并打印。
 - **旧客户端兼容报告**（不阻断，必须打印）：模拟 ≤4.0.36 客户端的取法（清单里第一个后缀
   匹配的条目），指出哪种安装格式的旧客户端会验签失败。
-- **远端复核**（`--remote <清单 URL>`，`upload` 之后、`seal` 之前）：清单里每个条目的
-  `fenjueSigUrl` 可取，且与 `url + ".sig"` 字节一致。
+- **远端复核**（`--remote <清单 URL>`，`promote` **之后**对 `current/` 入口清单执行）：清单里
+  每个条目的 `fenjueSigUrl` 可取，且与 `url + ".sig"` 字节一致；包可取且大小与清单一致。
+  不能放在 `seal` 之前——候选版本目录在切换前对公网是 404（2026-12-09 发 4.0.38 时实测，
+  原规格写的是「upload 之后、seal 之前」，已更正）。
 
 ### 流程纪律
 

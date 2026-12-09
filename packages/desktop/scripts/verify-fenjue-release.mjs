@@ -1,4 +1,5 @@
-// Fen Jue 发布门禁：签名之后、stage 之前必须通过；upload 之后、seal 之前做远端复核。
+// Fen Jue 发布门禁：签名之后、stage 之前必须通过（本地）；promote 之后做远端复核。
+// 远端复核不能放在 seal 之前——候选版本目录在切换前对公网是 404。
 //
 // 规格见 docs/desktop/fen-jue-product-identity.md「发布门禁」。退出码非 0 = 不得发布。
 //
@@ -138,12 +139,16 @@ export async function verifyRemoteFenJueRelease({ manifestUrl, platform }) {
       return { ok: false, body: error instanceof Error ? error.message : String(error) };
     }
   };
-  const manifest = parse((await text(manifestUrl)).body);
-  const files = manifest.files ?? [];
+  const manifestText = await text(manifestUrl);
+  if (!manifestText.ok) throw new Error(`${manifestUrl}: 清单取不到（${manifestText.body}）`);
+  const files = parse(manifestText.body)?.files ?? [];
   if (files.length === 0) throw new Error(`${manifestUrl}: 清单没有 files 条目`);
   const failures = [];
   const signatures = {};
-  for (const file of files) {
+  // 只核对参与更新的包格式：dmg 等条目历来列在清单里但不上传，本地门禁同样跳过它们。
+  const updatable = files.filter((file) => isUpdatablePackage(file.url));
+  if (updatable.length === 0) throw new Error(`${manifestUrl}: 清单没有可更新的包条目`);
+  for (const file of updatable) {
     const fileName = fileNameOfUrl(file.url);
     if (file.fenjueSigUrl !== `${file.url}.sig`) {
       failures.push(`${fileName}: fenjueSigUrl 缺失或与 url 不一致`);
