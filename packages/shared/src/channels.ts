@@ -288,6 +288,10 @@ export const PlatformChannels = {
   RemovePairedDevice: "zcode:paired-devices:remove",
   /** main → renderer：另一台设备请求与本机配对，等待用户裁决 */
   PairedDevicePairingRequested: "zcode:paired-devices:pairing-requested",
+  /** main → renderer（无载荷）：连入本机的控制端集合发生变化，界面应重新读取 ListPairedDeviceInboundPeers */
+  PairedDeviceInboundPeersChanged: "zcode:paired-devices:inbound-peers-changed",
+  /** Desktop Renderer → Main：当前连入本机的控制端设备（快照） */
+  ListPairedDeviceInboundPeers: "zcode:paired-devices:list-inbound-peers",
   /** Desktop Renderer → Main：为在线 Source 创建配置专用 attachment */
   RequestSourceSettingsAttachment: "zcode:request-source-settings-attachment",
   /** 取消当前窗口正在进行中的远程连接 */
@@ -1024,6 +1028,11 @@ export interface PlatformChannelMap {
   };
   [PlatformChannels.PairedDevicePairingRequested]: {
     event: import("./paired-devices/index.js").PairingRequest;
+  };
+  [PlatformChannels.PairedDeviceInboundPeersChanged]: { event: void };
+  [PlatformChannels.ListPairedDeviceInboundPeers]: {
+    request: void;
+    response: { deviceIds: string[] };
   };
   [PlatformChannels.ConnectRemote]: {
     request: ConnectRemoteRequest;

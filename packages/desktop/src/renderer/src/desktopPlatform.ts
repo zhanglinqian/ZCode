@@ -258,5 +258,15 @@ export function createDesktopPlatform(options: {
     removePairedDevice: (options) => window.zcode.removePairedDevice?.(options),
     onPairedDevicePairingRequested: (handler) =>
       window.zcode.onPairedDevicePairingRequested?.(handler) ?? (() => {}),
+    // 仅控制端设备的在线状态：必须在这里映射，否则设置页拿不到入站快照（preload 暴露但不映射时界面静默无数据）。
+    // preload 不提供时整体不声明这两个方法：界面据此不显示状态，而不是把「读不到」当成「没有设备连入」。
+    ...(window.zcode.listPairedDeviceInboundPeers &&
+    window.zcode.onPairedDeviceInboundPeersChanged
+      ? {
+          listPairedDeviceInboundPeers: () => window.zcode.listPairedDeviceInboundPeers!(),
+          onPairedDeviceInboundPeersChanged: (handler: () => void) =>
+            window.zcode.onPairedDeviceInboundPeersChanged!(handler),
+        }
+      : {}),
   };
 }

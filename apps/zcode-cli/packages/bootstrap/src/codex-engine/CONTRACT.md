@@ -19,3 +19,11 @@ Desktop supplies ZCODE_CODEX_BUNDLE_ROOT for its pinned, licensed runtime. Missi
 活动回合取消后最多等待一秒进入终态，超期回收该轮进程。
 
 历史投影的大文本原件按会话、媒体类型和内容寻址。并发及冷恢复复用同一完整文件，缺失时原子重建。
+
+同一回合内按消息 ID 核对流式正文，完成事件补发尚未输出的后缀。进度消息不消耗最终消息的输出机会。
+
+显式 reasoningEffort 低于 medium 时按 medium 传入。2026-12-08 实测：gpt-6-luna 在 low 档常只写一句计划、不调用工具就结束回合（近两天 179 轮中 98 轮；同一历史重放 low 0/8 调用工具，medium 3/3）。档位缺省仍不传，继承 Codex 默认配置。
+
+Codex 可能把工具条目的完成事件排在 turn/completed 之后。收到终态后，已开始但未结算的条目最多再等一秒的完成事件；超时仍无结果的条目沿用"结果未到达"的既有语义。取消、失败和中断的回合不等待。
+
+历史工具调用仍按 function_call/function_call_output 配对注入。2026-12-08 对照重放：改成文本说明后 gpt-6-luna（low）仍 0/3 调用工具，gpt-6.2-sol 由 3/3 变为 2/3，没有收益；且工具结果图片须保留在 function_call_output 里，不改。

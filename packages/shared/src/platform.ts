@@ -955,6 +955,12 @@ export interface IPlatformService {
   onPairedDevicePairingRequested?(
     callback: (request: import("./paired-devices/index.js").PairingRequest) => void,
   ): () => void;
+  /**
+   * 当前连入本机的控制端设备（仅控制端设备的在线状态以此为准，docs/paired-devices §6.2）。
+   * `onPairedDeviceInboundPeersChanged` 不带载荷：收到后重新调用 `listPairedDeviceInboundPeers`。
+   */
+  listPairedDeviceInboundPeers?(): Promise<{ deviceIds: string[] }>;
+  onPairedDeviceInboundPeersChanged?(callback: () => void): () => void;
 
   /** 建立远程连接（Desktop: 在当前窗口创建远程 session；Web: HTTP API） */
   connectRemote(

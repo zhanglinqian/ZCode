@@ -32,6 +32,8 @@ async function fixture(
   stallAfterDelta = false,
   textOnly = false,
   answer = "synthetic-answer",
+  multiMessage = false,
+  trailingItem: "none" | "late" | "never" = "none",
 ) {
   directory = await mkdtemp(join(tmpdir(), "fenjue-codex-test-"));
   const script = join(directory, "codex.cjs");
@@ -65,11 +67,17 @@ readline.createInterface({input:process.stdin}).on('line', line => {
    send({id:m.id,result:{turn:{id:'turn'}}});
    const finish=()=>{
    const item={id:'command-1',type:'commandExecution',command:'printf synthetic',status:'completed',aggregatedOutput:${JSON.stringify(commandOutput)}};
+   if (${multiMessage}) send({method:'item/agentMessage/delta',params:{itemId:'progress',delta:'checking'}});
    if (!${textOnly}) {
      send({method:'item/started',params:{item:{...item,status:'inProgress'}}});
-     send({method:'item/completed',params:{item}});
+     if ("none" === ${JSON.stringify(trailingItem)}) send({method:'item/completed',params:{item}});
+     else if ("late" === ${JSON.stringify(trailingItem)}) setTimeout(() => send({method:'item/completed',params:{item}}), 40);
    }
-   send({method:'item/agentMessage/delta',params:{delta:${JSON.stringify(answer)}}});
+   send({method:'item/agentMessage/delta',params:{itemId:"answer",delta:${JSON.stringify(answer)}}});
+   if (${multiMessage}) {
+     send({method:'item/completed',params:{item:{id:'answer',type:'agentMessage',text:${JSON.stringify(answer)}+' done'}}});
+     send({method:'item/completed',params:{item:{id:'final',type:'agentMessage',text:'verified'}}});
+   }
    if (${stallAfterDelta}) return;
    send({method:'thread/tokenUsage/updated',params:{tokenUsage:{modelContextWindow:${JSON.stringify(contextWindow) ?? "undefined"},last:{inputTokens:5,outputTokens:2,totalTokens:7}}}});
    send({method:'turn/completed',params:{turn:{status:'completed'}}});
@@ -107,6 +115,15 @@ const request: ModelRequest = {
   ],
 };
 describe("Codex execution protocol", () => {
+  it("delivers partial and completion-only messages after tool progress", async () => {
+    const model = await fixture(false, false, {}, undefined, undefined, false, false, "result", true);
+    const chunks = [];
+    for await (const event of model.streamText(request)) {
+      if (event.type === "text_delta") chunks.push(event.text);
+    }
+    expect(chunks).toEqual(["checking", "result", " done", "verified"]);
+  });
+
   it("collects goal verification text in an ephemeral read-only thread", async () => {
     const model = await fixture(false, false, { mode: "yolo" }, undefined, undefined, false, true);
     const result = await runWithModelInvocationContext(
@@ -165,12 +182,37 @@ describe("Codex execution protocol", () => {
     )).rejects.toThrow("Codex goal verifier attempted to use a tool");
   });
 
-  it.each([undefined, "low", "xhigh", "max", "ultra"] as const)("passes explicit effort %s without inventing defaults", async (reasoningEffort) => {
+  it.each([
+    [undefined, undefined],
+    ["low", "medium"],
+    ["medium", "medium"],
+    ["xhigh", "xhigh"],
+    ["max", "max"],
+    ["ultra", "ultra"],
+  ] as const)("maps explicit effort %s to %s without inventing defaults", async (reasoningEffort, sent) => {
     const model = await fixture(false, false, { reasoningEffort });
     for await (const _event of model.streamText(request)) { /* consume */ }
     const params = JSON.parse(await readFile(join(directory!, "turn.json"), "utf8"));
-    if (reasoningEffort) expect(params.effort).toBe(reasoningEffort);
+    if (sent) expect(params.effort).toBe(sent);
     else expect(params).not.toHaveProperty("effort");
+  });
+  it("settles a tool whose completion event arrives after turn/completed", async () => {
+    const model = await fixture(false, false, {}, undefined, undefined, false, false, undefined, false, "late");
+    const events = [];
+    for await (const event of model.streamText(request)) events.push(event);
+    expect(events.find((event) => event.type === "provider_tool_result")).toMatchObject({
+      toolCallId: "command-1",
+      output: "synthetic-output",
+      isError: false,
+    });
+    expect(events.at(-1)).toMatchObject({ type: "finish", finishReason: "stop" });
+  });
+  it("still finishes when a started tool never reports completion", async () => {
+    const model = await fixture(false, false, {}, undefined, undefined, false, false, undefined, false, "never");
+    const events = [];
+    for await (const event of model.streamText(request)) events.push(event);
+    expect(events.some((event) => event.type === "provider_tool_result")).toBe(false);
+    expect(events.at(-1)).toMatchObject({ type: "finish", finishReason: "stop" });
   });
   it("registers before publishing approval and settles the original tool with fresh request IDs", async () => {
     const order: string[] = [];

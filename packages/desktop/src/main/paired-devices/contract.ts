@@ -21,6 +21,13 @@ export interface PairedDeviceInboundAcceptor {
   disconnectDevice(deviceId: string): void;
   /** 新的对端连接通过握手并挂到主窗口 Host 后触发。 */
   onPeerAttached(listener: (peer: PairedDeviceInboundPeer) => void): () => void;
+  /**
+   * 已接入的对端连接关闭后触发（同设备重连被替换、撤销、acceptor 停止、连接断开都会触发）。
+   * 握手阶段就失败的连接从未接入，不触发。
+   */
+  onPeerDetached(listener: (peer: PairedDeviceInboundPeer) => void): () => void;
+  /** 当前已接入对端的快照；界面读取在线状态用，变化时配合 onPeerAttached / onPeerDetached。 */
+  listPeers(): PairedDeviceInboundPeer[];
   /** 处理一条经中枢殿中继到达的入站字节流（由中继客户端在收到 stream-open 时调用）。 */
   handleRelayStream(stream: ByteStream): void;
   /** 为稳定邀请码构造当前 LAN 路由；acceptor 未启动时抛错。 */

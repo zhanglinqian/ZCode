@@ -114,3 +114,19 @@ Codex 工具完成 → adapter 保存完整 artifact → 有界结果事件 → 
 ```
 
 验收：超大 lint/Base64 文本的完整 artifact 可读取、预览有界、历史原文不变；重复问答保持调用/结果配对；未知/非法容量保守回退，合法容量在下一轮生效；取消和审批顺序沿用原合同。Desktop continuous 与手机 replayable 使用相同的既有事件和快照，不新增链路状态。
+
+## 回合提前结束与工具完成事件丢失（2026-12-08）
+
+现象：Codex 引擎下模型只写一句「我准备做 X」就结束，任务没有推进；另有正常跑完的命令在会话里显示为「工具执行被中断」。
+
+原因一：显式思考强度为 low 时，gpt-6-luna 常只输出计划、不调用工具，Codex 随即按正常完成结束回合（近两天 low 档 179 轮中 98 轮无工具调用；同一历史重放 low 0/8、medium 3/3 调用工具）。适配器把 low 提升为 medium 传入 `turn/start.effort`，其余档位原样传递，缺省仍不传。
+
+原因二：Codex 可能把工具条目的 `item/completed` 排在 `turn/completed` 之后（实测晚约 50 ms），适配器收到终态即结束并关闭副本，结果丢失。现在终态后对已开始未结算的条目最多再等一秒。
+
+排除项：不是上下文压缩截断（压缩发生在切换到 Codex 之前）；历史注入改成文本说明没有收益（gpt-6-luna low 仍 0/3，gpt-6.2-sol 3/3 → 2/3），故不改历史投影。
+
+```text
+Codex turn/completed(completed) → 收齐已开始条目的完成事件（≤1s）→ text_end → finish(stop)
+```
+
+验收：`packages/bootstrap/tests/codex-engine.test.ts` 覆盖档位映射、终态后到达的完成事件、永不完成的条目仍能结束。界面仍显示用户选的 low，实际按 medium 执行。

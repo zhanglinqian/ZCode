@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, posix, win32 } from "node:path";
-import { resolveZCodeDataRootDir } from "@zcode/shared/node";
+import { resolveZCodeDataBaseDir } from "@zcode/shared/node";
 import type {
   LoadCliMcpFromUserDirectoryRequest,
   LoadCliMcpFromUserDirectoryResult,
@@ -112,10 +112,11 @@ function buildDirectoryConfigPath(
 ): string {
   // zcode 用户级 MCP 配置（~/.zcode/cli/config.json）与 CLI 共读写，随数据根隔离；
   // agents 兼容目录（~/.agents）保持真实家目录语义不变。
+  // 描述已包含 .zcode，必须从数据基目录拼接；用数据根会重复 .zcode，导致已有配置读不到。
   const baseDir =
     scope === "user"
       ? descriptor.directorySource === "zcode"
-        ? resolveZCodeDataRootDir()
+        ? resolveZCodeDataBaseDir()
         : resolveUserHomeDir()
       : workspacePath;
   if (!baseDir) {

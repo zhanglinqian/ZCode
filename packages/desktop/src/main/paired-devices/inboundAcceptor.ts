@@ -63,6 +63,8 @@ const isFlowControl = (
 interface ActivePeer {
   closed?: boolean;
   deviceId: PairedDeviceId;
+  /** 接入会话标识；接入与离线通知用同一个值，调用方可据此对上同一条连接。 */
+  sessionId: string;
   socket: ByteStream;
   session: PairedDevicePeerSession;
   port: MessagePortMain | undefined;
@@ -123,6 +125,7 @@ export function startInboundPairedDeviceAcceptor(
   const admissionEpochs = new Map<string, number>();
   let nextSessionId = 0;
   const listeners = new Set<(peer: PairedDeviceInboundPeer) => void>();
+  const detachedListeners = new Set<(peer: PairedDeviceInboundPeer) => void>();
   const pendingPairings = new Map<
     string,
     { socket: ByteStream; resolve(accept: boolean): Promise<boolean> }
@@ -131,10 +134,18 @@ export function startInboundPairedDeviceAcceptor(
   const closePeer = (peer: ActivePeer | undefined, reason: string) => {
     if (!peer || peer.closed) return;
     peer.closed = true;
+    // 只有真正接入过的对端才算「离线」：握手阶段失败的连接从未对外可见。
+    const wasAttached =
+      desktopPeers.get(peer.deviceId) === peer || mobilePeers.has(peer);
     if (desktopPeers.get(peer.deviceId) === peer) {
       desktopPeers.delete(peer.deviceId);
     }
     mobilePeers.delete(peer);
+    if (wasAttached) {
+      for (const listener of detachedListeners) {
+        listener({ deviceId: peer.deviceId, sessionId: peer.sessionId });
+      }
+    }
     const notifyMobileRevoke =
       reason === "revoked" && peer.mobile !== undefined;
     if (notifyMobileRevoke) {
@@ -202,6 +213,7 @@ export function startInboundPairedDeviceAcceptor(
       closePeer(
         peer ?? {
           deviceId: "" as PairedDeviceId,
+          sessionId,
           socket,
           session: undefined as never,
           port: undefined,
@@ -335,7 +347,7 @@ export function startInboundPairedDeviceAcceptor(
           own,
           peerHello: rawHello,
         });
-        const next: ActivePeer = { deviceId, socket, session, port: undefined };
+        const next: ActivePeer = { deviceId, sessionId, socket, session, port: undefined };
         // 手机只进入Web app payload调度，不能继承桌面受信Host中继端口。
         next.mobile = await dependencies.onMobileSession({
           deviceId,
@@ -363,6 +375,12 @@ export function startInboundPairedDeviceAcceptor(
         mobilePeers.add(next);
         clearTimeout(handshakeTimer);
         socket.write(encodeFrame({ type: "hello", hello: own.hello }));
+        // 与桌面 v1 分支一致地对外宣告接入。此前只有 v1 触发，手机连入后订阅方收不到任何
+        // 状态变化，设置页因此把正在使用的手机显示成「未连接」（docs/paired-devices §6.2）。
+        dependencies.logger.info(
+          `[paired-devices] peer attached device=${deviceId} session=${sessionId} role=controller`,
+        );
+        for (const listener of listeners) listener({ deviceId, sessionId });
         return next;
       }
       const own = createDeviceSessionHandshake({
@@ -393,7 +411,7 @@ export function startInboundPairedDeviceAcceptor(
       // MessagePortMain 不会因为添加 message 监听而自动开始投递；不 start 则 Host 发来的
       // RPC 初始化消息一直排队，对端客户端也因收不到初始化而永不发请求，整条链路静默挂起。
       port1.start();
-      const next: ActivePeer = { deviceId, socket, session, port: port1 };
+      const next: ActivePeer = { deviceId, sessionId, socket, session, port: port1 };
       desktopPeers.set(deviceId, next);
       const attachRequestId = randomUUID();
       hostProcess.postMessage(
@@ -708,6 +726,16 @@ export function startInboundPairedDeviceAcceptor(
       }
       if (!current) return;
       await new Promise<void>((resolve) => current.close(() => resolve()));
+    },
+    onPeerDetached(listener) {
+      detachedListeners.add(listener);
+      return () => detachedListeners.delete(listener);
+    },
+    listPeers() {
+      return [...desktopPeers.values(), ...mobilePeers].map((peer) => ({
+        deviceId: peer.deviceId,
+        sessionId: peer.sessionId,
+      }));
     },
     onPeerAttached(listener) {
       listeners.add(listener);

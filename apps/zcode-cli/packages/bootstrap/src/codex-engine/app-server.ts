@@ -79,13 +79,21 @@ export class AppServer {
       }
     });
   }
-  async next(): Promise<Rpc> {
+  /** 带超时时等不到事件返回 undefined；不带超时等到下一条事件或副本停止。 */
+  async next(timeoutMs?: number): Promise<Rpc | undefined> {
     while (!this.events.length) {
       if (this.stopped) throw this.stopped;
       await new Promise<void>((resolve) => {
         this.wake = resolve;
+        if (timeoutMs === undefined) return;
+        const timer = setTimeout(() => {
+          if (this.wake === resolve) this.wake = undefined;
+          resolve();
+        }, timeoutMs);
+        timer.unref?.();
       });
       this.wake = undefined;
+      if (!this.events.length && !this.stopped && timeoutMs !== undefined) return undefined;
     }
     return this.events.shift()!;
   }
