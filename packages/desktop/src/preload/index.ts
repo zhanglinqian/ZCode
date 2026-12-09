@@ -358,6 +358,17 @@ contextBridge.exposeInMainWorld("zcode", {
     return () =>
       ipcRenderer.removeListener(PlatformChannels.PairedDevicePairingRequested, handler);
   },
+  listPairedDeviceInboundPeers: (): Promise<{ deviceIds: string[] }> =>
+    ipcRenderer.invoke(PlatformChannels.ListPairedDeviceInboundPeers),
+  onPairedDeviceInboundPeersChanged: (callback: () => void) => {
+    const handler = () => callback();
+    ipcRenderer.on(PlatformChannels.PairedDeviceInboundPeersChanged, handler);
+    return () =>
+      ipcRenderer.removeListener(
+        PlatformChannels.PairedDeviceInboundPeersChanged,
+        handler,
+      );
+  },
   requestSourceSettingsAttachment: (sourceServerId: string) =>
     ipcRenderer.invoke(PlatformChannels.RequestSourceSettingsAttachment, {
       sourceServerId,

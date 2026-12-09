@@ -115,6 +115,13 @@ export function PairedDevicesSettings() {
   const connectionStatus = usePairedDeviceSwitcherStore(
     (state) => state.connectionStatus,
   );
+  // 仅控制端设备（手机）是对方连入本机，本机不发起连接：它的在线状态来自 Main acceptor 的
+  // 入站快照（docs/paired-devices §6.2）。切换器的 connectionStatus 只为可被控设备维护，
+  // 此前设备行对所有设备都读它，仅控制端设备永远落到「未连接，会自动重试」。
+  // null 表示当前平台不提供该能力。
+  const [inboundPeerDeviceIds, setInboundPeerDeviceIds] = useState<
+    string[] | null
+  >(null);
   const bumpDirectoryVersion = usePairedDeviceSwitcherStore(
     (state) => state.bumpDirectoryVersion,
   );
@@ -153,6 +160,37 @@ export function PairedDevicesSettings() {
         logger.warn("failed to refresh discovered paired devices", error),
       );
     });
+  }, []);
+
+  useEffect(() => {
+    const platform = useOptionalPlatformRef.current;
+    if (
+      !platform?.listPairedDeviceInboundPeers ||
+      !platform.onPairedDeviceInboundPeersChanged
+    )
+      return;
+    let disposed = false;
+    let latestRequest = 0;
+    const refresh = async () => {
+      const request = ++latestRequest;
+      const result = await platform.listPairedDeviceInboundPeers!();
+      // 迟到的旧快照不得覆盖较新的读取结果。
+      if (!disposed && request === latestRequest) {
+        setInboundPeerDeviceIds(result.deviceIds);
+      }
+    };
+    const warn = (error: unknown) =>
+      logger.warn("failed to refresh paired device inbound peers", error);
+    // 先订阅再取快照：两者之间发生的变化由事件触发的重读覆盖，最坏多读一次；
+    // 反过来会漏掉「取完快照、尚未订阅」窗口里的变化。
+    const unsubscribe = platform.onPairedDeviceInboundPeersChanged(() => {
+      void refresh().catch(warn);
+    });
+    void refresh().catch(warn);
+    return () => {
+      disposed = true;
+      unsubscribe();
+    };
   }, []);
 
   const handleGenerateCode = useCallback(async (refresh: boolean) => {
@@ -475,7 +513,17 @@ export function PairedDevicesSettings() {
           </p>
         ) : (
           <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-background">
-            {devices.map((device) => (
+            {devices.map((device) => {
+              // 仅控制端设备读入站快照；平台不提供时不显示状态，不回退成「未连接，会自动重试」。
+              const rowStatus =
+                device.clientRole === "controller"
+                  ? inboundPeerDeviceIds === null
+                    ? null
+                    : inboundPeerDeviceIds.includes(device.deviceId)
+                      ? "online"
+                      : "notConnected"
+                  : connectionStatus[device.deviceId] ?? "offline";
+              return (
               <li
                 key={device.deviceId}
                 className="px-3 py-2.5"
@@ -500,22 +548,26 @@ export function PairedDevicesSettings() {
                         : intl.formatMessage({ id: "pairedDevices.viaRelay" })}
                     </p>
                   </div>
-                  {/* 已配对即自动保活（docs/paired-devices §7.3），不再需要手动连接；这里只显示状态。 */}
-                  <span
-                    className="flex shrink-0 items-center gap-1.5 text-ui-xs text-muted-foreground"
-                    data-testid="paired-device-dialog-status"
-                    data-connection-status={
-                      connectionStatus[device.deviceId] ?? "offline"
-                    }
-                  >
+                  {/* 可被控设备已配对即自动保活（docs/paired-devices §7.3），不再需要手动连接；这里只显示状态。 */}
+                  {rowStatus && (
                     <span
-                      aria-hidden="true"
-                      className={`size-2 rounded-full ${PAIRED_DEVICE_STATUS_DOT_CLASS[connectionStatus[device.deviceId] ?? "offline"]}`}
-                    />
-                    {intl.formatMessage({
-                      id: `pairedDevices.status.${connectionStatus[device.deviceId] ?? "offline"}`,
-                    })}
-                  </span>
+                      className="flex shrink-0 items-center gap-1.5 text-ui-xs text-muted-foreground"
+                      data-testid="paired-device-dialog-status"
+                      data-connection-status={rowStatus}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`size-2 rounded-full ${
+                          PAIRED_DEVICE_STATUS_DOT_CLASS[
+                            rowStatus === "notConnected" ? "offline" : rowStatus
+                          ]
+                        }`}
+                      />
+                      {intl.formatMessage({
+                        id: `pairedDevices.status.${rowStatus}`,
+                      })}
+                    </span>
+                  )}
                   <Button
                     type="button"
                     size="sm"
@@ -578,7 +630,8 @@ export function PairedDevicesSettings() {
                   </Button>
                 )}
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
       </section>

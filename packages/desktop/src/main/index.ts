@@ -1121,8 +1121,18 @@ const configuredPairedDevicePort = Number.parseInt(
   process.env["ZCODE_PAIRED_DEVICES_INBOUND_PORT"] ?? "",
   10,
 );
+/**
+ * 入站对端（控制端连入本机）的在线状态只属于 acceptor。这里不缓存、不派生第二份状态：
+ * 事件不带载荷，界面收到后用 ListPairedDeviceInboundPeers 读当前快照（docs/paired-devices §6.2）。
+ */
+function broadcastPairedDeviceInboundPeersChanged(): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed())
+      win.webContents.send(PlatformChannels.PairedDeviceInboundPeersChanged);
+  }
+}
 function createPairedDeviceAcceptor(port: number): PairedDeviceInboundAcceptor {
-  return startInboundPairedDeviceAcceptor({
+  const acceptor = startInboundPairedDeviceAcceptor({
     onMobileSession: async ({ deviceId, sessionId, send }) => {
       const primary = getApplicationWindowsExcludingCuaIndicator()[0];
       if (!primary) throw new Error("paired-device.hostUnavailable");
@@ -1176,6 +1186,9 @@ function createPairedDeviceAcceptor(port: number): PairedDeviceInboundAcceptor {
     port,
     logger,
   });
+  acceptor.onPeerAttached(broadcastPairedDeviceInboundPeersChanged);
+  acceptor.onPeerDetached(broadcastPairedDeviceInboundPeersChanged);
+  return acceptor;
 }
 const pairedDeviceInboundAcceptor = createPairedDeviceAcceptor(
   Number.isInteger(configuredPairedDevicePort) && configuredPairedDevicePort > 0
@@ -1264,6 +1277,16 @@ function startPairedDeviceLanDiscovery(port: number): void {
 ipcMain.handle(PlatformChannels.ListDiscoveredPairedDevices, () =>
   (pairedDeviceLanDiscovery?.list() ?? []).map((item) => ({ ...item })),
 );
+ipcMain.handle(PlatformChannels.ListPairedDeviceInboundPeers, () => ({
+  // 同一设备可能同时有桌面与手机连接；界面只关心「这台设备有没有连入」。
+  deviceIds: [
+    ...new Set(
+      pairedDeviceInboundAcceptorRef.current
+        .listPeers()
+        .map((peer) => peer.deviceId),
+    ),
+  ],
+}));
 app.on("will-quit", () => {
   pairedDeviceLanDiscovery?.stop();
   void pairedDeviceInboundAcceptorRef.current.stop();

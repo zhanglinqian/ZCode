@@ -52,8 +52,10 @@ vi.mock("electron", () => ({
 import { startInboundPairedDeviceAcceptor } from "../src/main/paired-devices/inboundAcceptor.js";
 import {
   completeDeviceSession,
+  completeMobileDeviceSession,
   createDeviceSessionHandshake,
   createFrameDecoder,
+  createMobileDeviceSessionHandshake,
   createRelayClient,
   encodeFrame,
   type ByteStream,
@@ -196,6 +198,67 @@ async function connectDesktopPeer(params: {
     stream: clientStream,
     session: session!,
     receivedFromHost,
+    sendToHost(text: string) {
+      clientStream.write(
+        encodeFrame({
+          type: "data",
+          payload: session!.seal(Buffer.from(text, "utf8")),
+        }),
+      );
+    },
+  };
+}
+
+/** 手机 v2 控制端：握手用手机协议（protocolVersion=2），接入后不占桌面 Host 端口。 */
+async function connectMobilePeer(params: {
+  acceptor: ReturnType<typeof startInboundPairedDeviceAcceptor>;
+  clientIdentity: PairedDeviceIdentity;
+  targetIdentity: PairedDeviceIdentity;
+}): Promise<ConnectedTestPeer> {
+  const [clientStream, serverStream] = createByteStreamPair();
+  params.acceptor.handleRelayStream(serverStream);
+
+  const own = createMobileDeviceSessionHandshake({
+    identity: params.clientIdentity,
+    peerDeviceId: params.targetIdentity.deviceId,
+  });
+  let session: PairedDevicePeerSession | undefined;
+  let resolveHandshake!: () => void;
+  let rejectHandshake!: (err: Error) => void;
+  const handshakeDone = new Promise<void>((resolve, reject) => {
+    resolveHandshake = resolve;
+    rejectHandshake = reject;
+  });
+  const decoder = createFrameDecoder((raw) => {
+    const frame = raw as { type: string; hello?: unknown; payload?: string };
+    if (!session) {
+      if (frame.type !== "hello") {
+        rejectHandshake(new Error(`unexpected frame ${frame.type}`));
+        return;
+      }
+      session = completeMobileDeviceSession({
+        identity: params.clientIdentity,
+        peer: {
+          deviceId: params.targetIdentity.deviceId,
+          publicKey: params.targetIdentity.publicKey,
+        },
+        own,
+        peerHello: frame.hello,
+      });
+      resolveHandshake();
+    }
+  });
+  clientStream.on("data", (chunk: Buffer) => decoder.push(chunk));
+  clientStream.once("close", () => {
+    if (!session) rejectHandshake(new Error("closed-before-handshake"));
+  });
+  clientStream.write(encodeFrame({ type: "hello", hello: own.hello }));
+  await handshakeDone;
+
+  return {
+    stream: clientStream,
+    session: session!,
+    receivedFromHost: [],
     sendToHost(text: string) {
       clientStream.write(
         encodeFrame({
@@ -459,5 +522,120 @@ describe("配对设备多端并发互联", () => {
       client.stop();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
     }
+  });
+});
+
+describe("入站对端在线状态（docs/paired-devices §6.2）", () => {
+  function createAcceptor(records: Map<string, PairedDeviceRecord>, target: PairedDeviceIdentity) {
+    const events: string[] = [];
+    const hostProcess = {
+      postMessage(msg: { scope?: { deviceId?: string } }, ports?: FakeMessagePort[]) {
+        ports?.[0]?.start();
+      },
+    } as unknown as UtilityProcess;
+    const acceptor = startInboundPairedDeviceAcceptor({
+      identity: async () => target,
+      resolvePeerRecord: async (id) => records.get(id),
+      isPairingTokenValid: async () => false,
+      getPrimaryHostProcess: () => hostProcess,
+      onMobileSession: async () => ({
+        acceptPayload() {},
+        dispose: async () => {},
+      }),
+      logger: { info: () => {}, warn: () => {} },
+    });
+    acceptor.onPeerAttached((peer) => events.push(`attached:${peer.deviceId}:${peer.sessionId}`));
+    acceptor.onPeerDetached((peer) => events.push(`detached:${peer.deviceId}:${peer.sessionId}`));
+    return { acceptor, events };
+  }
+
+  it("手机 v2 连入触发接入通知并出现在快照里，断开后触发离线通知（设置页曾因此显示「未连接」）", async () => {
+    const target = makeTestIdentity("ROG-9");
+    const phone = makeTestIdentity("Android 手机");
+    phone.platform = "android";
+    const phoneRecord: PairedDeviceRecord = { ...toRecord(phone), clientRole: "controller" };
+    const { acceptor, events } = createAcceptor(new Map([[phone.deviceId, phoneRecord]]), target);
+
+    expect(acceptor.listPeers()).toEqual([]);
+    const peer = await connectMobilePeer({
+      acceptor,
+      clientIdentity: phone,
+      targetIdentity: target,
+    });
+
+    // 接入通知里的会话标识与快照里的是同一条连接。
+    const [snapshot] = acceptor.listPeers();
+    expect(snapshot?.deviceId).toBe(phone.deviceId);
+    expect(events).toEqual([`attached:${phone.deviceId}:${snapshot!.sessionId}`]);
+    expect(acceptor.listPeers().map((p) => p.deviceId)).toEqual([phone.deviceId]);
+
+    peer.stream.destroy();
+    await waitFor(() => events.length === 2);
+    expect(events[1]).toBe(events[0]!.replace("attached:", "detached:"));
+    expect(acceptor.listPeers()).toEqual([]);
+    await acceptor.stop();
+  });
+
+  it("桌面 v1 的接入与离线成对出现：断开、同设备重连替换、撤销、停止都会通知，快照同步", async () => {
+    const target = makeTestIdentity("ROG-9");
+    const mac = makeTestIdentity("MacBook");
+    const records = new Map([[mac.deviceId, toRecord(mac)]]);
+    const { acceptor, events } = createAcceptor(records, target);
+
+    const first = await connectDesktopPeer({
+      acceptor,
+      clientIdentity: mac,
+      targetIdentity: target,
+    });
+    expect(events).toHaveLength(1);
+    expect(events[0]!.startsWith(`attached:${mac.deviceId}:`)).toBe(true);
+    expect(acceptor.listPeers()).toHaveLength(1);
+
+    // 同设备重连：旧连接离线、新连接接入，快照里始终只有这一台的一条当前会话。
+    const second = await connectDesktopPeer({
+      acceptor,
+      clientIdentity: mac,
+      targetIdentity: target,
+    });
+    await waitFor(() => events.length === 3);
+    expect(events[1]!.startsWith(`detached:${mac.deviceId}:`)).toBe(true);
+    expect(events[2]!.startsWith(`attached:${mac.deviceId}:`)).toBe(true);
+    expect(acceptor.listPeers()).toHaveLength(1);
+    expect(first.stream.destroyed).toBe(true);
+
+    // 撤销配对：当前连接离线。
+    acceptor.disconnectDevice(mac.deviceId);
+    await waitFor(() => events.length === 4);
+    expect(events[3]!.startsWith(`detached:${mac.deviceId}:`)).toBe(true);
+    expect(acceptor.listPeers()).toEqual([]);
+    expect(second.stream.destroyed).toBe(true);
+
+    // 再次接入后停止 acceptor：同样通知离线。
+    const third = await connectDesktopPeer({
+      acceptor,
+      clientIdentity: mac,
+      targetIdentity: target,
+    });
+    await waitFor(() => events.length === 5);
+    await acceptor.stop();
+    await waitFor(() => events.length === 6);
+    expect(events[5]!.startsWith(`detached:${mac.deviceId}:`)).toBe(true);
+    expect(acceptor.listPeers()).toEqual([]);
+    expect(third.stream.destroyed).toBe(true);
+  });
+
+  it("握手阶段就失败的连接从未接入：不触发离线通知，也不进快照", async () => {
+    const target = makeTestIdentity("ROG-9");
+    const stranger = makeTestIdentity("未配对设备");
+    const { acceptor, events } = createAcceptor(new Map(), target);
+
+    await expect(
+      connectDesktopPeer({ acceptor, clientIdentity: stranger, targetIdentity: target }),
+    ).rejects.toThrow();
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(events).toEqual([]);
+    expect(acceptor.listPeers()).toEqual([]);
+    await acceptor.stop();
   });
 });
