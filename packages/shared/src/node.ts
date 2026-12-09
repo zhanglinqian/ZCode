@@ -38,6 +38,8 @@ export {
 export { acquireFileLock } from "./node/atomicFileLock.js";
 export {
   ZCODE_DATA_BASE_DIR_ENV_KEY,
+  ZCODE_DESKTOP_BOOTSTRAP_SETTINGS_FILE_ENV,
+  resolveDesktopBootstrapSettingsFile,
   resolveDefaultDataBaseDir,
   resolveZCodeCliDir,
   resolveZCodeDataBaseDir,

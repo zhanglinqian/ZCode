@@ -1,12 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { setDataBaseDir } from "@zcode/services/node";
+import {
+  resolveDesktopBootstrapSettingsFile,
+  ZCODE_DESKTOP_BOOTSTRAP_SETTINGS_FILE_ENV,
+} from "@zcode/shared/node";
 import { ZCODE_CREDENTIALS_FILE_ENV } from "@zcode/shared/credential-security";
-
-export function resolveBootstrapSettingsFile(homePath: string = homedir()): string {
-  return join(homePath, ".zcode", "v2", "setting.json");
-}
 
 export function extractBootstrapDataBaseDir(rawValue: unknown): string | null {
   if (!rawValue || typeof rawValue !== "object") {
@@ -23,7 +21,7 @@ export function extractBootstrapDataBaseDir(rawValue: unknown): string | null {
 }
 
 function readBootstrapDataBaseDirFromDisk(
-  settingsFile: string = resolveBootstrapSettingsFile(),
+  settingsFile: string = resolveDesktopBootstrapSettingsFile(),
 ): string | null {
   if (!existsSync(settingsFile)) {
     return null;
@@ -43,7 +41,11 @@ export function applyEarlyDataBaseDirBootstrap(): string | null {
   // 与 Agent 会整体改用外部指定的凭据库（例如 Server 自有库）。Desktop 不是该变量的合法来源，
   // 在任何凭据读写方创建、Host fork 之前删除一次，Main、Host 与 Agent 都只用 Desktop 数据根。
   delete process.env[ZCODE_CREDENTIALS_FILE_ENV];
-  const dataBaseDir = readBootstrapDataBaseDirFromDisk();
+  // 当前进程重新固定启动位置，避免继承其他 Desktop 实例的选择指针。
+  delete process.env[ZCODE_DESKTOP_BOOTSTRAP_SETTINGS_FILE_ENV];
+  const bootstrapSettingsFile = resolveDesktopBootstrapSettingsFile();
+  process.env[ZCODE_DESKTOP_BOOTSTRAP_SETTINGS_FILE_ENV] = bootstrapSettingsFile;
+  const dataBaseDir = readBootstrapDataBaseDirFromDisk(bootstrapSettingsFile);
   if (dataBaseDir) {
     // 启动早期就把 dataBaseDir 注入进来，避免 logger / crashReporter 先按默认 HOME 建目录，
     // 导致后续再切换到自定义目录时，日志和 crash dump 落在两套路径里。

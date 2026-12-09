@@ -1119,4 +1119,12 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
       alter table session_target add column pause_reason text;
     `,
   },
+  // 两个 0027 都已发布，按完整 ID 分别记账并保留原 SQL。
+  {
+    id: "0027_session_owner_project_path",
+    appVersion: "0.17.3",
+    touchedTables: ["session", "session_purge"],
+    sql: `alter table session add column owner_project_path text;
+          alter table session_purge add column owner_project_path text;`,
+  },
 ];

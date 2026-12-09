@@ -3,14 +3,10 @@ import { READ_DEFAULT_MAX_LINES, READ_MAX_FILE_SIZE_BYTES } from "@zcode/contrac
 import type {
   FilePartSource,
   FileSystemPort,
-  ImageProcessorPort,
-  SessionId,
-  ToolArtifactStorePort,
   TraceContext,
   TurnAttachment,
   TurnAttachmentMeta,
   TurnState,
-  TurnId,
 } from "../deps.js";
 import { readTextFileForModel } from "../../tool/handlers/read-text.js";
 import type { ResolvedTurnAttachment } from "../types.js";
@@ -20,6 +16,7 @@ import {
   resolveInlineMediaAttachment,
   resolveOriginalFileAttachment,
   resolveLocalMediaAttachment,
+  type InlineMediaResolverOptions,
 } from "./attachment-media-resolver.js";
 import { resolvedPlaceholderAttachment } from "./attachment-placeholder.js";
 import { inferImageMimeFromPath } from "./attachment-image.js";
@@ -31,14 +28,8 @@ import {
   resolvedPathReferenceAttachment,
 } from "./attachment-path-reference.js";
 
-type ResolveAttachmentOptions = {
-  abortSignal?: AbortSignal;
-  artifactStore?: ToolArtifactStorePort;
+type ResolveAttachmentOptions = Omit<InlineMediaResolverOptions, "existingArtifactUri"> & {
   fileSystemPort?: FileSystemPort;
-  imageProcessorPort?: ImageProcessorPort;
-  sessionId?: SessionId;
-  traceContext: TraceContext;
-  turnId?: TurnId;
   workingDirectory: string;
 };
 
@@ -207,15 +198,7 @@ async function resolveTurnAttachment(
 async function resolvedInlineAttachment(
   attachment: TurnAttachment,
   index: number,
-  options: {
-    abortSignal?: AbortSignal;
-    artifactStore?: ToolArtifactStorePort;
-    existingArtifactUri?: string;
-    imageProcessorPort?: ImageProcessorPort;
-    sessionId?: SessionId;
-    traceContext: TraceContext;
-    turnId?: TurnId;
-  },
+  options: InlineMediaResolverOptions,
 ): Promise<ResolvedTurnAttachment> {
   const parsed = attachment.content?.startsWith("data:")
     ? parseDataUrlHeader(attachment.content)
