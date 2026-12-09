@@ -116,6 +116,7 @@ async function* stream(
   request.abortSignal?.addEventListener("abort", abort, { once: true });
   const opened = new Set<string>();
   let textStarted = false;
+  const emittedByItem = new Map<string, string>();
   let usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0 };
   try {
     await server.request("initialize", {
@@ -138,13 +139,19 @@ async function* stream(
       threadId,
       input: history.input,
       // UI 的档位属于引擎选择；不传时让 Codex 使用自身配置，避免伪造默认强度。
-      ...(options.reasoningEffort ? { effort: options.reasoningEffort } : {}),
+      // low 档实测会让模型只写计划就结束回合，因此最低按 medium 传（见 CONTRACT）。
+      ...(options.reasoningEffort
+        ? { effort: options.reasoningEffort === "low" ? "medium" : options.reasoningEffort }
+        : {}),
     });
     if (!started.turn?.id) throw new Error("Codex did not start a turn");
     turnId = started.turn.id;
     if (request.abortSignal?.aborted) abort();
-    while (true) {
-      const message = await server.next();
+    // 已开始条目的完成事件可能排在回合终态之后；终态后最多再等这么久。
+    const trailingItemMs = 1000;
+    const settled = new Set<string>();
+    // 单条通知的处理只有这一条路径，回合终态后补到的工具完成事件也走这里。
+    async function* handle(message: Rpc): AsyncGenerator<ModelEvent, boolean> {
       const p = message.params ?? {};
       if (message.id !== undefined && message.method) {
         if (
@@ -162,14 +169,24 @@ async function* stream(
             id: message.id,
             error: { code: -32601, message: "Unsupported Codex interaction; no action approved" },
           });
-        continue;
+        return false;
       }
-      if (message.method === "item/agentMessage/delta") {
-        if (!textStarted) {
-          yield { type: "text_start", id: "codex-text" };
-          textStarted = true;
+      const delta = message.method === "item/agentMessage/delta";
+      const completedText = message.method === "item/completed" && p.item?.type === "agentMessage";
+      if (delta || completedText) {
+        // 进度和结论可能属于不同消息；完成事件只能扣除同一消息已发送的正文。
+        const id = String(delta ? p.itemId : p.item.id);
+        const emitted = emittedByItem.get(id) ?? "";
+        const incoming = String((delta ? p.delta : p.item.text) ?? "");
+        const suffix = delta ? incoming : incoming.startsWith(emitted) ? incoming.slice(emitted.length) : "";
+        if (suffix) {
+          emittedByItem.set(id, emitted + suffix);
+          if (!textStarted) {
+            yield { type: "text_start", id: "codex-text" };
+            textStarted = true;
+          }
+          yield { type: "text_delta", id: "codex-text", text: suffix };
         }
-        yield { type: "text_delta", id: "codex-text", text: String(p.delta) };
       }
       if (message.method === "thread/tokenUsage/updated") {
         observeContextWindow(p.tokenUsage?.modelContextWindow);
@@ -210,7 +227,8 @@ async function* stream(
           const { aggregatedOutput: _output, ...input } = item;
           yield { type: "tool_call", toolCall: { id, name, input, providerExecuted: true } };
         }
-        if (message.method === "item/completed")
+        if (message.method === "item/completed") {
+          settled.add(id);
           yield {
             type: "provider_tool_result",
             toolCallId: id,
@@ -225,26 +243,31 @@ async function* stream(
             ),
             isError: item.status === "failed",
           };
+        }
       }
-      if (
-        message.method === "item/completed" &&
-        item?.type === "agentMessage" &&
-        !textStarted &&
-        item.text
-      ) {
-        yield { type: "text_start", id: "codex-text" };
-        textStarted = true;
-        yield { type: "text_delta", id: "codex-text", text: String(item.text) };
+      return message.method === "turn/completed";
+    }
+    while (true) {
+      const message = (await server.next())!;
+      if (!(yield* handle(message))) continue;
+      const status = message.params?.turn?.status;
+      if (request.abortSignal?.aborted || status === "interrupted")
+        throw new Error("Codex turn interrupted");
+      if (status !== "completed")
+        throw new Error(message.params?.turn?.error?.message ?? "Codex turn failed");
+      // Codex 可能把工具完成事件排在回合终态之后（实测晚约 50 ms）。先收齐已开始条目的
+      // 结果，否则正常结束的命令会被记成"结果未到达"。
+      const deadline = Date.now() + trailingItemMs;
+      while (settled.size < opened.size) {
+        const left = deadline - Date.now();
+        if (left <= 0) break;
+        const trailing = await server.next(left);
+        if (!trailing || trailing.method === "turn/completed") break;
+        yield* handle(trailing);
       }
-      if (message.method === "turn/completed") {
-        const status = p.turn?.status;
-        if (request.abortSignal?.aborted || status === "interrupted")
-          throw new Error("Codex turn interrupted");
-        if (status !== "completed") throw new Error(p.turn?.error?.message ?? "Codex turn failed");
-        if (textStarted) yield { type: "text_end", id: "codex-text" };
-        yield { type: "finish", finishReason: "stop", usage };
-        break;
-      }
+      if (textStarted) yield { type: "text_end", id: "codex-text" };
+      yield { type: "finish", finishReason: "stop", usage };
+      break;
     }
   } finally {
     clearTimeout(interruptDeadline);
