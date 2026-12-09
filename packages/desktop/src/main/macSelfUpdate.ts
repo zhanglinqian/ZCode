@@ -147,7 +147,7 @@ open "$TARGET_APP"
  */
 export async function verifyDownloadedUpdateFile(
   updateFilePath: string,
-  updateFileUrl: string,
+  signatureUrl: string,
 ): Promise<void> {
   const updateBytes = await readFile(updateFilePath);
   const digest = createHash("sha512").update(updateBytes).digest("hex");
@@ -155,11 +155,11 @@ export async function verifyDownloadedUpdateFile(
     `[fenjue-update] downloaded update file sha512=${digest} size=${updateBytes.length}`,
   );
 
-  // 修复原因（2026-12-08，Linux 通道验收）：清单 url 未编码（文件名含空格），Node fetch
-  // 会自动百分号编码，Electron（Chromium 网络栈）行为不同且失败信息无法从日志分辨。
-  // 这里对整条 URL 显式 encodeURI（空格 → %20，既有 % 序列保持原样），fetch 加超时，
-  // 避免无响应时验签流程永久挂起。
-  const signatureUrl = encodeURI(`${updateFileUrl.replace(/\/+$/, "")}.sig`);
+  // 2026-12-08（Linux 通道验收）：清单 url 未编码（文件名含空格），Node fetch 会自动百分号
+  // 编码，Electron（Chromium 网络栈）行为不同且失败信息无法从日志分辨；fetch 加超时，避免
+  // 无响应时验签流程永久挂起。
+  // 2026-12-09：signatureUrl 由 resolveDownloadedSignatureUrl 传入，已是百分号编码态；这里
+  // 不再 encodeURI——encodeURI 不幂等（`%20` 会变成 `%2520`），旧注释「既有 % 序列保持原样」不成立。
   let response: Response;
   try {
     response = await fetch(signatureUrl, {

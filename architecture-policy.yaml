@@ -2784,6 +2784,11 @@ exceptions:
     paths:
       - packages/desktop/src/main/macSelfUpdate.ts
     reason: Fen Jue macOS 自研增量更新的安装层（docs/desktop/fen-jue-product-identity.md「Fen Jue 自动更新」节）——Squirrel.Mac 拒绝 ad-hoc 更新包，自研安装由 Ed25519 验签 + 独立脚本替换 .app 并重签组成；下载/差分层完全复用受管的 autoUpdater（ManifestUpdateProvider + MacUpdater），新文件只承载验签、安装器脚本生成与失败还原，不新增协议或状态 owner；接管整个 desktop 未受管模块不在本次范围内。
+  - id: fenjue-update-signature-resolution-new-file
+    rule: unmanaged-new-file
+    paths:
+      - packages/desktop/src/main/fenjueUpdateSignature.ts
+    reason: Fen Jue 更新包验签的「签名地址解析」纯函数（docs/desktop/fen-jue-product-identity.md「验签规则」）——签名地址改为取清单显式声明的 fenjueSigUrl、解析不出即拒绝安装，修复两次「客户端按扩展名/清单顺序拿错 .sig」的事故（2026-11-28 win32、2026-12-08 linux）；无 Electron 依赖、不持有状态，验签与安装仍由受管的 autoUpdater 与 macSelfUpdate 承担。
   - id: paired-device-host-attachment-seam
     rule: unmanaged-new-file
     paths:

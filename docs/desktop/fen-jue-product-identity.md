@@ -133,37 +133,40 @@ $env:ZCODE_FENJUE_UPDATE_MANIFEST_URL = "http://47.93.185.158/current/windows-x6
 pnpm bundle:desktop -- win x64
 ```
 
-产物发布（四件套：安装包 + `.blockmap` + **`.sig`（Ed25519 验签，
-客户端下载完成强制校验，无 sig 拒绝安装）** + `latest.yml`，另加 `SHA512SUMS`）。
-签名私钥在 Windows 构建机上（见「macOS 额外信任边界」节），由构建机用同款
-`node scripts/sign-fenjue-update.mjs` 自行签名：
-
-```powershell
-$VER = '4.0.27'
-$build = "E:\GitHub\ZCode\build\fenjue-releases\$VER\windows-build"
-$release = "E:\GitHub\ZCode\build\fenjue-releases\$VER\windows-x64"
-# 签名（私钥默认取 %USERPROFILE%\.fenjue-release\secrets\fenjue-update-ed25519.md）
-node scripts\sign-fenjue-update.mjs "$build\Fen Jue-$VER-win-x64.exe"
-# latest.yml 内的相对 url 必须改写为绝对 URL——provider 以 manifest URL 的根为 base
-# 解析相对路径，不改写会落到错误目录；files 列表行有前导空格，正则必须带 ^\s*。
-# SHA512SUMS：每行「小写 sha512 + 两个空格 + 文件名」，覆盖 exe/blockmap/exe.sig/latest.yml。
-```
-
-Windows 侧的完整发布（签名 → 组发布目录 → 登记候选 → 上传 → 封存）由构建机上的
-`release-win.ps1` 一次完成；**切换上线（promote）仍在 Mac 上由操作员执行**，用的是
-发布服务的 operator 证书：
+产物发布自 2026-12-09（4.0.38）起统一走脚本，不再手工 `sed` 改清单、不再 `scp`
+直写 `/var/www`（旧做法不经验签门禁，且清单不声明签名地址）：
 
 ```bash
-VER=4.0.1; ARCH=windows-x64; BASE=http://47.93.185.158
-ssh aliyun-hz "mkdir -p /var/www/fenjue-releases/$VER/$ARCH /var/www/fenjue-releases/current/$ARCH"
-scp "packages/desktop/dist/Fen Jue-$VER-win-x64.exe"* aliyun-hz:/var/www/fenjue-releases/$VER/$ARCH/
-# 关键：latest.yml 内的相对 url 必须改写为绝对 URL——provider 以 manifest URL 的根为 base
-# 解析相对路径，不改写会落到错误目录；注意 files: 列表行有前导空格，正则必须带 ^[[:space:]]*。
-# blockmap URL 由 electron-updater 从安装包 URL 推导。
-sed -E "s#^([[:space:]]*- url:[[:space:]]*|path:[[:space:]]*)#\\1$BASE/$VER/$ARCH/#" \
-  "packages/desktop/dist/latest.yml" > "/tmp/latest-$VER.yml"
-scp "/tmp/latest-$VER.yml" aliyun-hz:/var/www/fenjue-releases/current/$ARCH/latest.yml
+# macOS（在 Mac 的仓库根目录）
+build/release/fenjue-release-nix.sh 4.0.38 macos-arm64 mac-upload stable \
+  <公网 current/macos-arm64/latest-mac.yml 的 sha256> packages/desktop/dist-fenjue
+# Linux（在 rog9-wsl 的仓库根目录；rog9-upload 对 linux-x64 有授权）
+build/release/fenjue-release-nix.sh 4.0.38 linux-x64 rog9-upload stable \
+  <公网 current/linux-x64/latest-linux.yml 的 sha256> <electron-builder 输出目录>
+# Windows（在 ROG-9）
+C:\Users\zhang\.fenjue-release\release-win.ps1 -Version 4.0.38
 ```
+
+三端步骤相同：按清单拷贝参与更新的包与 blockmap → 逐个签名（`.sig`）→
+`fenjue-update-manifest.mjs` 把相对 url 绝对化并给每个条目写入 `fenjueSigUrl`
+（provider 以清单 URL 的根为 base 解析相对地址，不改写会落到错误目录；已含
+百分号转义的地址原样保留，`encodeURI` 不幂等）→ `verify-fenjue-release.mjs` 本地
+门禁（不通过即终止，不上传）→ `SHA512SUMS` → `stage` / `upload` →
+`verify-fenjue-release.mjs --remote` 远端复核 → `seal`。发布目录与原始相对清单
+留档在 `build/fenjue-releases/<ver>/<platform-arch>/{release,dist}`。
+
+**切换上线（promote）仍在 Mac 上由操作员执行**，用的是 operator 证书与本机 state
+里的候选清单：
+
+```bash
+~/.fenjue-release-ca 下的 operator.pem/operator.key + manifest-private.pem
+fenjue-release -endpoint https://10.9.0.1:8443 ... -state <state 目录> \
+  promote -expected <切换前公网清单 sha256> <platform> <version>
+```
+
+`-expected` 必须在 promote 前现取公网清单摘要（`curl -s <清单 URL> | openssl dgst -sha256`），
+不得沿用上一次的值；Windows/Linux 的 state 清单（`<platform>-<ver>.json/.sig`）在
+seal 后从构建机取回 Mac。
 
 macOS 侧构建（Darwin 自研安装）：
 
@@ -173,45 +176,17 @@ ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 ZCODE_DESKTOP_DIST_DIR=dist-fenjue 
   pnpm bundle:desktop
 ```
 
-macOS 产物发布（四件套：zip + `.blockmap` + `.sig` + `latest-mac.yml`）：
-
-```bash
-VER=4.0.1; BASE=http://47.93.185.158
-cd packages/desktop/dist-fenjue
-node ../../scripts/sign-fenjue-update.mjs "Fen Jue-$VER-mac-arm64.zip"   # 产 .sig
-ssh aliyun-hz "mkdir -p /var/www/fenjue-releases/$VER/macos-arm64 /var/www/fenjue-releases/current/macos-arm64"
-scp "Fen Jue-$VER-mac-arm64.zip"{,.blockmap,.sig} aliyun-hz:/var/www/fenjue-releases/$VER/macos-arm64/
-sed -E "s#^([[:space:]]*- url:[[:space:]]*|path:[[:space:]]*)#\\1$BASE/$VER/macos-arm64/#" \
-  latest-mac.yml > "/tmp/latest-mac-$VER.yml"
-scp "/tmp/latest-mac-$VER.yml" aliyun-hz:/var/www/fenjue-releases/current/macos-arm64/latest-mac.yml
-```
-
 注意：**历史版本目录与 blockmap 永不删除**——差分下载要把新文件 URL 里的版本号
 替换成旧版本号去拉旧 blockmap（`Provider.getBlockMapFiles`），删了就静默回退整包。
 
-Linux 侧构建（deb 全量 + AppImage 差分；rpm/pacman 打包存在但不进更新清单）：
+Linux 侧构建（deb 全量 + AppImage 差分；rpm/pacman 打包存在但通常不发布、不进更新清单）：
 
 ```bash
-# 在 Linux 构建机（行渊 ~/GitHub/ZCode）上执行
-ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 \
+# 在 rog9-wsl（Windows 机器上的 WSL，不是本机）执行；无 rpmbuild/bsdtar 时给 electron-builder
+# 追加目标 `AppImage deb`，避免 bundle.mjs 的打包阶段中途失败
+ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 ZCODE_DESKTOP_DIST_DIR=<输出目录> \
   ZCODE_FENJUE_UPDATE_MANIFEST_URL=http://47.93.185.158/current/linux-x64/latest-linux.yml \
-  pnpm bundle:desktop linux x64
-```
-
-Linux 产物发布（deb：全量下载无 blockmap；AppImage：带 `.blockmap` 支持差分；
-两者都附 `.sig`，客户端下载完成强制 Ed25519 验签）：
-
-```bash
-VER=4.0.30; ARCH=linux-x64; BASE=http://47.93.185.158
-cd ~/GitHub/ZCode/packages/desktop/dist
-node ../../scripts/sign-fenjue-update.mjs "Fen Jue-$VER-linux-amd64.deb"   # 产 .sig
-node ../../scripts/sign-fenjue-update.mjs "Fen Jue-$VER-linux-x86_64.AppImage"
-ssh aliyun-hz "mkdir -p /var/www/fenjue-releases/$VER/$ARCH /var/www/fenjue-releases/current/$ARCH"
-scp "Fen Jue-$VER-linux-amd64.deb"{,.sig} "Fen Jue-$VER-linux-x86_64.AppImage"{,.blockmap,.sig} \
-  aliyun-hz:/var/www/fenjue-releases/$VER/$ARCH/
-sed -E "s#^([[:space:]]*- url:[[:space:]]*|path:[[:space:]]*)#\\1$BASE/$VER/$ARCH/#" \
-  latest-linux.yml > "/tmp/latest-linux-$VER.yml"
-scp "/tmp/latest-linux-$VER.yml" aliyun-hz:/var/www/fenjue-releases/current/$ARCH/latest-linux.yml
+  pnpm bundle:desktop -- --skip-prepare --skip-build linux x64
 ```
 
 Linux 的信任边界与 mac/win 相同：Ed25519 公钥编进客户端，`.sig` 是发布来源唯一锚；
@@ -246,8 +221,50 @@ ZCode 侧加 Linux 自研安装层（mac 已有同类实现），属新增行为
 Ed25519 验签要拿「实际下载的更新包」去比对对应 `.sig`。此前
 `resolveDownloadedPackageUrl` 按平台扩展名列表顺序在清单里取第一个匹配项；Linux 清单
 同时含 deb 与 AppImage（AppImage 在前），于是拿 AppImage 的 `.sig` 去验 deb 的字节，
-必然失败而界面只表现为「下载完没反应」。现改为优先按下载落盘文件的实际扩展名匹配。
-mac/win 每份清单只有一种格式，未暴露该缺陷。
+必然失败而界面只表现为「下载完没反应」。mac/win 每份清单只有一种格式，未暴露该缺陷。
+
+**事故复盘（2026-12-09）**：上述修复在 12-08 10:15–12:00 完成，但当天 08:45 构建的 4.0.31
+已先发布，**不含修复**；验收用的是本地重编的客户端，所以「端到端通过」不成立。已装线上
+4.0.31 的 Linux 机升级 4.0.37 时验签失败、不出安装按钮，只能手动装一次。根因有三层：
+验签入口在解析不出地址时静默跳过、签名与包的绑定靠「按 URL 猜」、发布链路没有任何校验。
+
+### 验签规则（2026-12-09 起，三端一致）
+
+**状态所有者**：主进程 `autoUpdater.ts` 的 `publishDownloadedUpdate` 是验签的唯一入口；
+`.sig` 与包的对应关系由清单显式声明，不再由客户端推导。
+
+1. **验不了就拒绝（fail-closed）**。fenjue 打包态下载完成后，只要拿不到「实际下载的清单
+   条目」或该条目的签名地址，一律按验签失败处理（进入错误态，绝不进入「已下载」）。
+   此前这两种情况会直接跳过验签放行；通道是明文 HTTP，Ed25519 是发布来源的唯一信任锚。
+   依据：`publishDownloadedUpdate` 的 `if (fenjue && downloadedZipPath && downloadedZipUrl)`
+   不成立时直接 `finishPublishDownloadedUpdate(info)`。
+2. **签名地址由清单显式给出**。清单每个文件条目带 `fenjueSigUrl`（绝对 URL），由发布脚本
+   `packages/desktop/scripts/fenjue-update-manifest.mjs` 在签名之后写入。客户端取签名地址的
+   顺序：实际下载的清单条目（electron-updater `downloadedUpdateHelper.fileInfo.info`）上的
+   `fenjueSigUrl` → 该条目的 `url + ".sig"`（兼容未带该字段的清单）→ 都没有则拒绝。
+   不按扩展名、不按清单顺序匹配。
+3. **URL 必须显式百分号编码并带超时**；`.sig` 取不到、内容非法或验签不通过都视为失败。
+4. 非打包态（开发/测试运行）不进入该入口，行为不变。
+
+### 发布门禁（`packages/desktop/scripts/verify-fenjue-release.mjs`）
+
+签名之后、`stage` 之前必须运行，三端发布脚本都要调；退出码非 0 则不得发布。
+
+- **本地全量验签**：对清单里的每个文件条目，用包目录里它自己的 `.sig` 验包字节；同时核对
+  清单 `sha512`/`size` 与包一致、`fenjueSigUrl` 已写入且为绝对 URL。rpm/pacman 等不发布的
+  条目在目录里不存在时跳过并打印。
+- **旧客户端兼容报告**（不阻断，必须打印）：模拟 ≤4.0.36 客户端的取法（清单里第一个后缀
+  匹配的条目），指出哪种安装格式的旧客户端会验签失败。
+- **远端复核**（`--remote <清单 URL>`，`upload` 之后、`seal` 之前）：清单里每个条目的
+  `fenjueSigUrl` 可取，且与 `url + ".sig"` 字节一致。
+
+### 流程纪律
+
+- 修升级链路时，来源端验收必须用**线上发布的上一版本包**，不能用本地重编的客户端。
+- 发版前比对安装包 `app.asar` 的构建时间与修复提交时间，确认修复早于构建。
+- 升级链路的运行时验收看三行日志：`[fenjue-update] downloaded update file sha512=…` →
+  `verify inputs url=…`（必须是实际下载文件自己的 `.sig`）→
+  `update file signature verified (Ed25519)`。只有第一行、后两行缺失 = 运行的是旧代码。
 
 
 ### 更新验收

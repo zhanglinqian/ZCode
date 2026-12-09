@@ -29,6 +29,10 @@ import {
 import { logger } from "./logger.js";
 import { verifyWindowsAuthenticodeSignature } from "../../scripts/powershell-command.mjs";
 import { ManifestUpdateProvider, getElectronReleasePlatform } from "./manifestUpdateProvider.js";
+import {
+  pickDownloadedManifestEntry,
+  resolveDownloadedSignatureUrl,
+} from "./fenjueUpdateSignature.js";
 
 export const CHECK_FOR_UPDATE_MENU_ID = "check-for-update";
 const AUTO_UPDATE_POLL_INTERVAL_MS = 15 * 60 * 1000;
@@ -81,7 +85,7 @@ type ReleaseNoteInfoLike = {
 type UpdateDownloadedInfoLike = {
   version: string;
   path?: string | null;
-  files?: Array<{ url?: string | null } | null> | null;
+  files?: Array<{ url?: string | null; fenjueSigUrl?: string | null } | null> | null;
   packages?: Record<string, { path?: string | null } | null> | null;
   zcodeReleaseChannel?: ElectronReleaseChannel | null;
   releaseName?: string | null;
@@ -171,7 +175,8 @@ interface InitAutoUpdaterOptions {
    * 收到已下载（含差分）的 zip 路径与其 manifest URL；调用时退出准备已完成，
    * 实现方应 stage 安装器并尽快返回，由调用方 relaunch/exit。
    */
-  customQuitAndInstall?: (downloadedZipPath: string, downloadedZipUrl: string) => void | Promise<void>;
+  // 第二个参数是验签通过的签名地址（.sig），仅用于日志。
+  customQuitAndInstall?: (downloadedZipPath: string, signatureUrl: string) => void | Promise<void>;
   settingService?: SettingServiceLike;
   locale?: Locale;
   updateFeedSource?: RuntimeUpdateFeedSource;
@@ -689,13 +694,13 @@ async function quitAndInstallUpdate(rejectUnavailable = false, showLinuxAuthoriz
       // code 2），改走自研安装器——stage 完成后由调用方（index.ts 的 wrapper）退出进程，
       // 独立脚本完成替换、重签与 relaunch。
       const downloadedZipPath = getDownloadedUpdateFilePath();
-      if (!downloadedZipPath || !readyUpdateZipUrl) {
+      if (!downloadedZipPath || !readyUpdateSignatureUrl) {
         throw new Error("mac self-update download context is missing (zip path/url)");
       }
       logger.info(
         `[mac-self-update] delegating install to custom installer zip=${downloadedZipPath}`,
       );
-      await customQuitAndInstallHandler?.(downloadedZipPath, readyUpdateZipUrl);
+      await customQuitAndInstallHandler?.(downloadedZipPath, readyUpdateSignatureUrl);
       // 安装器已 detached 启动；调用方在 customQuitAndInstall 返回后退出进程。
       return;
     }
@@ -1479,57 +1484,46 @@ async function clearSkippedUpdateVersionForManualCheck(
 let customQuitAndInstallHandler:
   | ((downloadedZipPath: string, downloadedZipUrl: string) => void | Promise<void>)
   | undefined;
-let readyUpdateZipUrl: string | null = null;
+let readyUpdateSignatureUrl: string | null = null;
 let macVerifyInFlight = false;
 
 /**
- * 从下载结果里取更新包的清单 URL（验签文件 `.sig` 由它推导）。
+ * 取实际下载的更新包对应的验签签名地址（`.sig`）。
  *
- * 修复原因（2026-11-28）：此前只认 `.zip`（为 darwin 写的），而 win32 的更新包是 NSIS
- * 安装器 `.exe`。返回 null 后 `publishDownloadedUpdate` 的整段 Ed25519 验签被静默跳过
- * （中枢殿日志 `.sig` 请求数为 0），Windows 更新包只剩清单 sha512 兜底。
- * 2026-12-08：linux 加入 fenjue 更新通道，更新包扩展名按平台分派（deb/AppImage 为
- * 发布主产物；rpm/pkg.tar.zst 打包存在但不进更新清单，仍列全以防误装格式）。
- * 2026-12-08 修复（Linux 验收实测）：linux 清单同时含多格式文件时，按平台扩展名列表
- * 顺序匹配会永远命中清单第一个文件（AppImage），而验证的是实际下载的 deb——签名对象
- * 错位导致 Ed25519 必然失败。改为优先按 downloadedUpdateHelper 实际落盘文件的扩展名
- * 匹配（.pkg.tar.zst 的 extname 是 .zst，单独识别），无路径时才回退平台列表。
+ * 规则见 fenjueUpdateSignature.ts 与规格「验签规则（2026-12-09 起）」：签名地址由实际下载的
+ * 清单条目显式声明（fenjueSigUrl），兼容旧清单时才取该条目的 `url + ".sig"`。
+ *
+ * 修复依据（两次同类事故，都是「按扩展名/清单顺序推导签名对象」造成的）：
+ * - 2026-11-28 win32：只认 `.zip`，返回 null 后整段 Ed25519 验签被静默跳过；
+ * - 2026-12-08/09 linux：按平台扩展名列表顺序取清单第一个匹配项，清单里 AppImage 排在 deb
+ *   前，拿 AppImage 的 `.sig` 验 deb 字节必然失败，线上 4.0.31 因此永远升不上去。
+ * 旧推导逻辑仅保留在 resolveLegacyClientPackageUrl，供发布门禁做兼容性报告。
  */
-function resolveDownloadedPackageUrl(
-  info: UpdateDownloadedInfoLike,
-  downloadedPackagePath: string | null,
-  platform: NodeJS.Platform = process.platform,
-): string | null {
-  const pathExtension = downloadedPackagePath
-    ? (downloadedPackagePath.toLowerCase().match(/\.pkg\.tar\.zst$|\.[a-z0-9]+$/)?.[0] ?? null)
-    : null;
-  const packageExtension =
-    pathExtension ??
-    (platform === "win32"
-      ? ".exe"
-      : platform === "linux"
-        ? [".deb", ".appimage", ".rpm", ".pkg.tar.zst"]
-        : ".zip");
-  const extensions = Array.isArray(packageExtension) ? packageExtension : [packageExtension];
-  for (const file of info.files ?? []) {
-    const url = file?.url;
-    if (
-      typeof url === "string" &&
-      extensions.some((extension) => url.toLowerCase().endsWith(extension))
-    ) {
-      return url;
+function resolveDownloadedSignatureUrlForUpdate(): string | null {
+  const downloadedUpdateHelper = (
+    autoUpdater as unknown as {
+      downloadedUpdateHelper?: { fileInfo?: { info?: unknown } | null } | null;
     }
-  }
-  return null;
+  ).downloadedUpdateHelper;
+  return resolveDownloadedSignatureUrl(pickDownloadedManifestEntry(downloadedUpdateHelper));
 }
 
 function publishDownloadedUpdate(info: UpdateDownloadedInfoLike): void {
   const downloadedZipPath = getDownloadedUpdateFilePath();
-  const downloadedZipUrl = resolveDownloadedPackageUrl(info, downloadedZipPath);
-  if (ZCODE_PRODUCT_FLAVOR === "fenjue" && downloadedZipPath && downloadedZipUrl) {
-    // fenjue 打包态（win32 + darwin）下载完成后统一先 Ed25519 验签，通过才进入
-    // ready。Windows 跳过了 Authenticode（构建未签名必然自拒），manifest sha512 只
-    // 保证传输完整——Ed25519 是发布来源的唯一信任锚，验签失败绝不进入安装。
+  if (ZCODE_PRODUCT_FLAVOR === "fenjue") {
+    // fenjue 打包态下载完成后统一先 Ed25519 验签，通过才进入 ready。通道是明文 HTTP，
+    // manifest sha512 只保证传输完整——Ed25519 是发布来源的唯一信任锚。
+    //
+    // fail-closed（2026-12-09）：拿不到下载文件路径或解析不出签名地址时，此前会落到下面的
+    // finishPublishDownloadedUpdate 直接放行，等于未验证即可安装。现在一律按验签失败处理。
+    const downloadedZipUrl = downloadedZipPath ? resolveDownloadedSignatureUrlForUpdate() : null;
+    if (!downloadedZipPath || !downloadedZipUrl) {
+      handleAutoUpdateFailure(
+        new Error("fenjue update signature target unresolved; refusing to install"),
+        "fenjue update signature verification failed",
+      );
+      return;
+    }
     // 验签异步进行；期间不置 ready，避免用户在未验证的包上点「重启以更新」。
     if (macVerifyInFlight) return;
     macVerifyInFlight = true;
@@ -1539,7 +1533,7 @@ function publishDownloadedUpdate(info: UpdateDownloadedInfoLike): void {
       )
       .then(() => {
         macVerifyInFlight = false;
-        readyUpdateZipUrl = downloadedZipUrl;
+        readyUpdateSignatureUrl = downloadedZipUrl;
         finishPublishDownloadedUpdate(info);
       })
       .catch((error: unknown) => {
