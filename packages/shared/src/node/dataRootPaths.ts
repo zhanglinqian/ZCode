@@ -133,6 +133,7 @@ export function resolveZCodeDataRootPath(
   const relative = relativePath.replace(/^[./]+/, "");
   return join(resolveZCodeDataRootDir(env), relative);
 }
+
 // 由 Desktop Main 记录迁移前读取选择指针的位置，Host 只沿用该路径。
 export const ZCODE_DESKTOP_BOOTSTRAP_SETTINGS_FILE_ENV = "ZCODE_DESKTOP_BOOTSTRAP_SETTINGS_FILE";
 

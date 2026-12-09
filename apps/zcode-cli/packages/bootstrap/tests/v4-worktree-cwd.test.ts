@@ -12,6 +12,7 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createSqliteSessionStore } from "@zcode/adapters/storage";
 import {
+  buildRemoteWorkspaceIdentity,
   zcodeProtocolMethods,
   zcodeRuntimeCapabilitiesSchema,
   type ZCodeProtocolMessage,
@@ -664,7 +665,13 @@ describe("受管 worktree 作为会话 cwd（集成：真 git worktree + sqlite 
   // 远程项目（docs/git/worktree.md §3.13）：CLI 运行在仓库所在的机器上，workspace key 是远程 identity，
   // 归属判定只依赖本机（即远端机器）的文件系统。这里用本机目录模拟远端机器上的项目与受管 worktree。
   it("远程 workspace：createSession.cwd、冷恢复、冷列表与本地相同", async () => {
-    const identity = `remote:ssh:example.test:22:coder:${paths.source}`;
+    // Windows 盘符和反斜杠必须按生产契约归一化，冷恢复才会识别远程工作区。
+    const identity = buildRemoteWorkspaceIdentity(paths.source, {
+      kind: "ssh",
+      host: "example.test",
+      port: 22,
+      username: "coder",
+    });
     const dbPath = join(root, "remote-create.db");
     const live = await bootServer(dbPath, paths.dataBaseDir);
     let sessionId = "";
@@ -732,7 +739,13 @@ describe("受管 worktree 作为会话 cwd（集成：真 git worktree + sqlite 
   });
 
   it("远程 workspace：forkAssistant.targetCwd 的 child 在远程 workspace 中注册", async () => {
-    const identity = `remote:ssh:example.test:22:coder:${paths.source}`;
+    // Windows 盘符和反斜杠必须按生产契约归一化，冷恢复才会识别远程工作区。
+    const identity = buildRemoteWorkspaceIdentity(paths.source, {
+      kind: "ssh",
+      host: "example.test",
+      port: 22,
+      username: "coder",
+    });
     const dbPath = join(root, "remote-fork.db");
     await seedParentSession(dbPath, paths.source);
     // 父会话属于远程 workspace：直接改写存储的 workspaceID（seed 写的是本地会话）。
