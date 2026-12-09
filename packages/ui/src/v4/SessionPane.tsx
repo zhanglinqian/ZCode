@@ -2283,8 +2283,12 @@ export function SessionPane({
                   // 会话已创建；组织失败不能向发送层抛错，否则会诱导用户再发一次。
                   // 重试闭包只持有这次创建的地址和 placement，绝不调用 createSession。
                   logger.error("[task-groups] 新任务归属提交失败", cause);
+                  // Bug 修复：default variant 的 toast 不渲染操作/关闭按钮，durationMs=0 会变成点不掉的死 toast；
+                  // 改用 info variant（notice 分支 = info/warning/success）让「重试归属」按钮和关闭 × 真正渲染出来。
                   toast(intl.formatMessage({ id: "taskGroup.failed" }), {
                     durationMs: 0,
+                    variant: "info",
+                    dismissible: true,
                     actionLabel: intl.formatMessage({
                       id: "taskGroup.retryPlacement",
                     }),
