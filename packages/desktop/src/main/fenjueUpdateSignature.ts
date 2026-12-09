@@ -14,9 +14,12 @@ export type ManifestFileEntryLike = {
   fenjueSigUrl?: unknown;
 };
 
-type DownloadedEntrySource = {
-  fileInfo?: { info?: unknown } | null;
-} | null | undefined;
+type DownloadedEntrySource =
+  | {
+      fileInfo?: { info?: unknown } | null;
+    }
+  | null
+  | undefined;
 
 function isHttpUrl(value: unknown): value is string {
   return typeof value === "string" && /^https?:\/\//.test(value.trim());

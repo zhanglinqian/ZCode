@@ -151,9 +151,7 @@ export async function verifyDownloadedUpdateFile(
 ): Promise<void> {
   const updateBytes = await readFile(updateFilePath);
   const digest = createHash("sha512").update(updateBytes).digest("hex");
-  logger.info(
-    `[fenjue-update] downloaded update file sha512=${digest} size=${updateBytes.length}`,
-  );
+  logger.info(`[fenjue-update] downloaded update file sha512=${digest} size=${updateBytes.length}`);
 
   // 2026-12-08（Linux 通道验收）：清单 url 未编码（文件名含空格），Node fetch 会自动百分号
   // 编码，Electron（Chromium 网络栈）行为不同且失败信息无法从日志分辨；fetch 加超时，避免
@@ -167,9 +165,7 @@ export async function verifyDownloadedUpdateFile(
       signal: AbortSignal.timeout(30_000),
     });
   } catch (error) {
-    throw new Error(
-      `fenjue update signature fetch failed: ${signatureUrl} (${String(error)})`,
-    );
+    throw new Error(`fenjue update signature fetch failed: ${signatureUrl} (${String(error)})`);
   }
   if (!response.ok) {
     throw new Error(`fenjue update signature fetch returned ${response.status}: ${signatureUrl}`);

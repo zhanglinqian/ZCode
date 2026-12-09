@@ -87,7 +87,9 @@ async function main(argv) {
     packageDir: options["package-dir"],
   });
   if (unsigned.length > 0) {
-    console.log(`[fenjue-manifest] 无 .sig、未写入 fenjueSigUrl 的条目（确认它们不参与更新）: ${unsigned.join(", ")}`);
+    console.log(
+      `[fenjue-manifest] 无 .sig、未写入 fenjueSigUrl 的条目（确认它们不参与更新）: ${unsigned.join(", ")}`,
+    );
   }
   console.log("[fenjue-manifest] ok");
 }

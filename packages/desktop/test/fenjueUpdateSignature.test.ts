@@ -41,9 +41,9 @@ it("签名地址优先取清单显式声明，其次才是该条目自身的 url
   expect(
     resolveDownloadedSignatureUrl({ url: `http://h/${APPIMAGE}`, fenjueSigUrl: declared }),
   ).toBe(encodedDeclared);
-  expect(resolveDownloadedSignatureUrl({ url: `http://h/${DEB}`, fenjueSigUrl: encodedDeclared })).toBe(
-    encodedDeclared,
-  );
+  expect(
+    resolveDownloadedSignatureUrl({ url: `http://h/${DEB}`, fenjueSigUrl: encodedDeclared }),
+  ).toBe(encodedDeclared);
   // 兼容未带 fenjueSigUrl 的清单：只用该条目自己的 url，不按扩展名或顺序找别的条目。
   expect(resolveDownloadedSignatureUrl({ url: `http://h/${DEB}` })).toBe(
     `http://h/Fen%20Jue-4.0.37-linux-amd64.deb.sig`,
@@ -137,10 +137,7 @@ it("清单改写：url 绝对化并显式写入 fenjueSigUrl，未签名的条�
     releaseDate: "2026-12-09T00:00:00.000Z",
   });
   const byName = new Map(
-    manifest.files.map((file: { url: string }) => [
-      file.url.split("/").pop(),
-      file.fenjueSigUrl,
-    ]),
+    manifest.files.map((file: { url: string }) => [file.url.split("/").pop(), file.fenjueSigUrl]),
   );
   expect(byName.get(APPIMAGE)).toBe(`http://h/4.0.37/linux-x64/${APPIMAGE}.sig`);
   expect(byName.get(DEB)).toBe(`http://h/4.0.37/linux-x64/${DEB}.sig`);
@@ -211,10 +208,7 @@ it("发布门禁（本地）：签名错位、包被改动、缺签名三种情�
   expect((await run()).failures).toEqual([]);
 
   // 1. 签名错位：deb 用 AppImage 的 .sig（线上 4.0.31 客户端的实际行为）。
-  await copyFile(
-    join(first.releaseDir, `${APPIMAGE}.sig`),
-    join(first.releaseDir, `${DEB}.sig`),
-  );
+  await copyFile(join(first.releaseDir, `${APPIMAGE}.sig`), join(first.releaseDir, `${DEB}.sig`));
   expect((await run()).failures).toEqual([`${DEB}: 用它自己的 .sig 验签失败`]);
 
   // 2. 包被改动：sha512/size 不一致，验签也不通过。

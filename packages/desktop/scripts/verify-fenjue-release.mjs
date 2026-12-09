@@ -171,7 +171,9 @@ export async function verifyRemoteFenJueRelease({ manifestUrl, platform }) {
       }).catch(() => null);
       const length = Number(response?.headers.get("content-length"));
       if (!response?.ok || length !== file.size) {
-        failures.push(`${fileName}: 包取不到或 Content-Length(${length}) 与清单 size(${file.size}) 不一致`);
+        failures.push(
+          `${fileName}: 包取不到或 Content-Length(${length}) 与清单 size(${file.size}) 不一致`,
+        );
       }
     }
   }
@@ -196,7 +198,9 @@ async function main(argv) {
       });
   for (const line of result.legacyLines) console.log(line);
   if (result.skipped.length > 0) {
-    console.log(`[gate] 目录里不存在、已跳过的条目（确认它们不参与更新）: ${result.skipped.join(", ")}`);
+    console.log(
+      `[gate] 目录里不存在、已跳过的条目（确认它们不参与更新）: ${result.skipped.join(", ")}`,
+    );
   }
   if (result.failures.length > 0) {
     for (const failure of result.failures) console.error(`[gate] FAIL ${failure}`);
