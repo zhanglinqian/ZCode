@@ -1,6 +1,6 @@
 {
   "name": "zcode",
-  "version": "4.0.42-a.3",
+  "version": "4.0.42-a.4",
   "private": true,
   "type": "module",
   "imports": {
