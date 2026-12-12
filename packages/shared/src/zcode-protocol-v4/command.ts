@@ -352,7 +352,20 @@ export const commandPayloadSchemas = {
     model: z.string(),
     thought: z.string(),
   }),
-  switchExecutionEngine: z.object({ selection: executionEngineSelectionSchema }),
+  switchExecutionEngine: z
+    .object({
+      selection: executionEngineSelectionSchema,
+      nativeModelSelection: modelSelectionSchema.extend({
+        options: z.object({ reasoningLevel: z.string().trim().min(1) }).strict(),
+      }).optional(),
+    })
+    .refine(
+      ({ selection, nativeModelSelection }) => !nativeModelSelection || selection.kind === "zcode",
+      {
+        path: ["nativeModelSelection"],
+        message: "Native model selection requires the zcode engine",
+      },
+    ),
   // additive（冻结面按黄金测试背书演进）：agent 协作模式切换。
   // 值域 = core CollaborationMode 的可切换子集（auto 非用户可切，不进 UI 命令面）。
   switchCollaborationMode: z.object({
@@ -545,6 +558,11 @@ export const commandResultSchema = z.discriminatedUnion("type", [
     toolCallId: z.string().min(1),
   }),
   amendWorkflowRunSettingsResultSchema,
+  z.object({
+    type: z.literal("switchExecutionEngine"),
+    selection: executionEngineSelectionSchema,
+    nativeModelSelection: modelSelectionSchema.optional(),
+  }),
   z.object({
     // messageId 只在 TurnStarted 后作为旁路归因补齐；Core admission ACK 不等待
     // projection commit，不能把 messageId 作为输入 accepted 的必要条件。

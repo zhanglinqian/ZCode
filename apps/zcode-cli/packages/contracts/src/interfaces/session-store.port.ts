@@ -1317,6 +1317,8 @@ export interface SessionStorePort {
     contentProfile?: "full" | "index";
   }): Promise<MessageWithParts[]>;
   saveSessionEntry?(input: SessionEntryInfo): Promise<void>;
+  /** 已验证的同会话配置与命令提交事实，一次提交。 */
+  saveSessionEntriesAtomically?(entries: readonly SessionEntryInfo[]): Promise<void>;
   sessionEntries?(input: {
     sessionID: SessionId;
     type?: SessionEntryType | string;

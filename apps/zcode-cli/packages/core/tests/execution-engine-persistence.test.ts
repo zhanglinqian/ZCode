@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createSessionId,
+  SESSION_ENTRY_MODEL_SELECTION,
+  SessionEventType,
   type Logger,
   type SessionEntryInfo,
   type SessionStorePort,
 } from "@zcode/contracts";
+import { InMemoryRuntimeTaskRegistry } from "../src/runtime-task/registry.js";
 import type { AgentRuntime } from "../src/runtime.js";
 import type { AgentRuntimeInternal } from "../src/runtime/internal.js";
 import { ensureSessionPersisted } from "../src/runtime/methods/events.js";
@@ -22,6 +25,7 @@ function internal(runtime: AgentRuntime): AgentRuntimeInternal {
 }
 
 function createRuntime() {
+  const runtimeTaskRegistry = new InMemoryRuntimeTaskRegistry();
   const saveSessionEntry = vi.fn(async (_entry: SessionEntryInfo) => {});
   const entries: SessionEntryInfo[] = [];
   const sessionStore = {
@@ -40,23 +44,158 @@ function createRuntime() {
     error: vi.fn(),
     child: () => logger,
   } as unknown as Logger;
+  const eventStore = createTestSessionEventStore();
   const runtime = createTestAgentRuntime(
     createSessionId(`execution-engine-${Math.random().toString(36).slice(2)}`),
     { modelSelection: selection },
     {
-      eventStore: createTestSessionEventStore(),
+      eventStore,
       logger,
       sessionStore,
+      runtimeTaskRegistry,
       executionEngineModelFactory: () => ({} as never),
     },
   );
-  return { runtime, saveSessionEntry, sessionStore, entries };
+  return { runtime, runtimeTaskRegistry, saveSessionEntry, sessionStore, entries, eventStore };
 }
 
 const engineEntries = (entries: SessionEntryInfo[]) =>
   entries.filter((entry) => entry.type === SESSION_ENTRY_EXECUTION_ENGINE);
 
 describe("执行引擎选择的持久化时序", () => {
+  it("切回时原生模型与引擎一起提交，事务失败保留 Codex", async () => {
+    const { runtime, sessionStore } = createRuntime();
+    await runtime.setExecutionEngine(codex);
+    internal(runtime).sessionPersisted = true;
+    const replacement = { providerId: "test", modelId: "replacement" };
+    const prepareNativeSelection = async () => replacement;
+    const saveSessionEntriesAtomically = vi.fn<NonNullable<SessionStorePort["saveSessionEntriesAtomically"]>>()
+      .mockRejectedValueOnce(new Error("injected storage failure"))
+      .mockResolvedValueOnce(undefined);
+    sessionStore.saveSessionEntriesAtomically = saveSessionEntriesAtomically;
+    const command = {
+      traceContext: trace,
+      prepareNativeSelection,
+      receipt: () => ({
+        id: "restore-native",
+        sessionID: runtime.getSessionId(),
+        type: "v4/command_fact",
+        time: { created: 0, updated: 0 },
+        data: {},
+      }),
+    };
+
+    await expect(runtime.setExecutionEngine({ kind: "zcode" }, command)).rejects.toThrow("injected storage failure");
+    expect(runtime.getExecutionEngine()).toEqual(codex);
+    expect(runtime.getSessionModelSelection()).toEqual(selection);
+
+    const publish = vi.spyOn(runtime, "emitModelSelected").mockRejectedValueOnce(new Error("projection failure"));
+    await runtime.setExecutionEngine({ kind: "zcode" }, command);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(runtime.getExecutionEngine()).toEqual({ kind: "zcode" });
+    expect(runtime.getSessionModelSelection()).toEqual(replacement);
+    expect(saveSessionEntriesAtomically.mock.lastCall?.[0]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "runtime/model_selection", data: replacement }),
+        expect.objectContaining({ type: SESSION_ENTRY_EXECUTION_ENGINE, data: { kind: "zcode" } }),
+        expect.objectContaining({ type: "v4/command_fact" }),
+      ]),
+    );
+  });
+
+  it("原生绑定缺失时可更新 Codex 档位，配置事件无需原生选型", async () => {
+    const { runtime, eventStore } = createRuntime();
+    runtime.setSessionModelSelection(undefined);
+    const next = { ...codex, reasoningEffort: "high" } as const;
+    await runtime.setExecutionEngine(next, {
+      traceContext: trace,
+      receipt: () => { throw new Error("draft must not write a receipt"); },
+    });
+    expect(runtime.getExecutionEngine()).toEqual(next);
+    expect(runtime.getSessionModelSelection()).toBeUndefined();
+    await expect(eventStore.getEvents(runtime.getSessionId())).resolves.toMatchObject([
+      { type: SessionEventType.ExecutionEngineChanged, payload: { executionEngine: next } },
+    ]);
+  });
+
+  it("原生模型准备期间出现会话工作时保持 Codex", async () => {
+    const { runtime, sessionStore } = createRuntime();
+    await runtime.setExecutionEngine(codex);
+    internal(runtime).sessionPersisted = true;
+    sessionStore.saveSessionEntriesAtomically = vi.fn();
+    const pending = vi.spyOn(internal(runtime).runtimeCommandQueue, "hasPending");
+    await expect(runtime.setExecutionEngine({ kind: "zcode" }, {
+      traceContext: trace,
+      prepareNativeSelection: async () => {
+        pending.mockReturnValueOnce(true);
+        return selection;
+      },
+      receipt: () => { throw new Error("busy commit should not build a receipt"); },
+    })).rejects.toMatchObject({ reasonCode: "engine.sessionBusy" });
+    expect(runtime.getExecutionEngine()).toEqual(codex);
+    expect(sessionStore.saveSessionEntriesAtomically).not.toHaveBeenCalled();
+  });
+
+  it.each(["提交前", "准备选型期间"] as const)("%s有后台任务占用时拒绝补选切回", async (phase) => {
+    const { runtime, runtimeTaskRegistry, sessionStore, entries, eventStore } = createRuntime();
+    await runtime.setExecutionEngine(codex);
+    await ensureSessionPersisted.call(internal(runtime), "first input", trace);
+    const sessionId = runtime.getSessionId();
+    const persistedBefore = structuredClone(entries);
+    expect(persistedBefore).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          sessionID: sessionId,
+          type: SESSION_ENTRY_EXECUTION_ENGINE,
+          data: codex,
+        }),
+        expect.objectContaining({
+          sessionID: sessionId,
+          type: SESSION_ENTRY_MODEL_SELECTION,
+          data: expect.objectContaining(selection),
+        }),
+      ]),
+    );
+    const eventsBefore = await eventStore.getEvents(sessionId);
+    const saveSessionEntriesAtomically = vi.fn();
+    sessionStore.saveSessionEntriesAtomically = saveSessionEntriesAtomically;
+    const registerBackgroundTask = () =>
+      runtimeTaskRegistry.register({
+        sessionId,
+        taskId: "background-workflow",
+        type: "local_workflow",
+        isBackgrounded: true,
+        startedAt: new Date(1),
+        status: "running",
+      });
+    const prepareNativeSelection = vi.fn(async () => {
+      registerBackgroundTask();
+      return { ...selection, modelId: "replacement" };
+    });
+    const receipt = vi.fn<() => SessionEntryInfo>();
+
+    expect(runtime.hasActiveOrQueuedTurnWork()).toBe(false);
+    if (phase === "提交前") registerBackgroundTask();
+    expect(runtime.hasRunningBackgroundTasks()).toBe(phase === "提交前");
+    await expect(
+      runtime.setExecutionEngine({ kind: "zcode" }, {
+        traceContext: trace,
+        prepareNativeSelection,
+        receipt,
+      }),
+    ).rejects.toMatchObject({ reasonCode: "engine.sessionBusy" });
+
+    expect(prepareNativeSelection).toHaveBeenCalledTimes(phase === "提交前" ? 0 : 1);
+    expect(runtime.hasRunningBackgroundTasks()).toBe(true);
+    expect(runtime.hasActiveOrQueuedTurnWork()).toBe(false);
+    expect(runtime.getExecutionEngine()).toEqual(codex);
+    expect(runtime.getSessionModelSelection()).toEqual(selection);
+    expect(receipt).not.toHaveBeenCalled();
+    expect(saveSessionEntriesAtomically).not.toHaveBeenCalled();
+    expect(entries).toEqual(persistedBefore);
+    await expect(eventStore.getEvents(sessionId)).resolves.toEqual(eventsBefore);
+  });
+
   it("未持久化的草稿会话切换只改内存，首发持久化时补写", async () => {
     const { runtime, entries } = createRuntime();
     await runtime.setExecutionEngine(codex);

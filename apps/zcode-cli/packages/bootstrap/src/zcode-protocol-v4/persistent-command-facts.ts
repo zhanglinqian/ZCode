@@ -53,6 +53,7 @@ export async function loadPersistentCommandFacts(
     timeline: new Map(),
     child: new Map(),
     discarded: new Map(),
+    config: new Map(),
   };
   const timelineMessageIds = new Map<string, MessageWithParts["info"]["id"]>();
 
@@ -82,7 +83,7 @@ export async function loadPersistentCommandFacts(
         : null;
     const source = data?.source;
     const ack = commandAck(data?.ack);
-    if ((source === "timeline" || source === "child") && ack) {
+    if ((source === "timeline" || source === "child" || source === "config") && ack) {
       facts[source].set(ack.commandId, ack);
     }
   }

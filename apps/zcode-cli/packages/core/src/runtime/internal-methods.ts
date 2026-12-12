@@ -160,7 +160,7 @@ export interface AgentRuntimeCoreMethods {
   }): Promise<DrainedPendingInputDiagnostics | undefined>;
   enqueueRuntimeCommand(command: RuntimeCommand): void;
   drainRuntimeCommandQueue(): Promise<void>;
-  hasActiveOrQueuedTurnWork(): boolean;
+  hasActiveOrQueuedTurnWork(ownedLeaseId?: string): boolean;
   hasResidencyBlockingWork(): boolean;
   trackResidencyBlockingWork<T>(work: Promise<T>): Promise<T>;
   getActiveForegroundExecutionId(): string | undefined;

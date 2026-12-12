@@ -130,3 +130,11 @@ Codex turn/completed(completed) → 收齐已开始条目的完成事件（≤1s
 ```
 
 验收：`packages/bootstrap/tests/codex-engine.test.ts` 覆盖档位映射、终态后到达的完成事件、永不完成的条目仍能结束。界面仍显示用户选的 low，实际按 medium 执行。
+
+### 切回原生模型
+
+目标会话以当前 Registry 验证原生完整选型。选型失效时，当前 Codex 配置可继续执行；切回必须先补选。原生选型、引擎配置和切换命令事实在同一事务提交。Runtime 在持有 idle-only lease 时校验及应用选型，客户端从权威投影读取已提交配置。原生选型失效不会阻止 Codex 模型和档位调整。
+
+冷恢复后原生绑定为空时，通过 V4 `switchExecutionEngine` 更新 Codex 模型和档位。下一次发送前，权威快照和 SQLite 引擎条目应已记录新配置，原生选型条目应保留。下一轮的 `thread/start` 应使用新模型，`turn/start` 应使用新档位。
+
+验收时以真实 V4 请求提交补选，在服务端提交后丢弃首次 ACK。关闭旧 Server、Runtime 和 SQLite 连接，重建 Server 后原样重试同一 `commandId`，应返回原提交的引擎、Provider、模型和档位。冷订阅应恢复同一配置，重试不得再次写入配置或命令回执。

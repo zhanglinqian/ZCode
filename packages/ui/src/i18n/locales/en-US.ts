@@ -5,7 +5,20 @@ const enUS: Record<string, string> = {
   "chat.engine.label": "Execution engine",
   "chat.engine.native": "Fen Jue Agent",
   "chat.engine.codexModel": "Codex model ID",
-  "chat.engine.switchFailed": "Could not switch engines. Stop active work and ensure Codex CLI is installed and signed in on the target computer.",
+  "chat.engine.switchFailed": "Could not switch engines.",
+  "chat.engine.busy": "Wait for the current work and queue to become idle.",
+  "chat.engine.codexUnavailable": "Codex CLI is unavailable on the target device.",
+  "chat.engine.nativeSelectionInvalid":
+    "The selected Fen Jue model is unavailable. Refresh the catalog and choose again.",
+  "chat.engine.conflict": "The session configuration changed. Review it and try again.",
+  "chat.engine.recoveryUnsupported":
+    "The target device did not confirm the selected model. Check the session configuration.",
+  "chat.engine.recoveryTitle": "Choose a Fen Jue model",
+  "chat.engine.recoveryDescription":
+    "The previous Fen Jue model is unavailable. Choose a model to switch back to Fen Jue Agent.",
+  "chat.engine.chooseNativeModel": "Choose a model",
+  "chat.engine.noNativeModels": "Configure an available model on the target device first.",
+  "chat.engine.nativeModelsUnavailable": "The target device’s model catalog is currently unavailable.",
 
   "codingPlan.credits.title": "Credits packs",
   "codingPlan.credits.info": "Credits usage information",

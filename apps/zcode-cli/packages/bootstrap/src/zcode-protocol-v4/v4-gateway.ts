@@ -29,12 +29,14 @@ import type {
   DynamicWorkflowRunSessionSummary,
   MessageWithParts,
   SessionEvent,
+  SessionId,
   TargetChangedPayload,
   TurnId,
   FileSystemErrorCode,
 } from "@zcode/contracts";
 import type { ConversationSnapshot } from "@zcode/shared/zcode-protocol-v4";
 import {
+  createSessionEvent,
   SessionEventType,
   isFileSystemPortError,
   slimRetainedModelRequest,
@@ -50,6 +52,7 @@ import type {
   CommandAck,
   AttachmentRef,
   CommandEnvelope,
+  CommandPayloadMap,
   CommandKey,
   CommandResult,
   ConversationRowTarget,
@@ -378,6 +381,7 @@ export interface V4GatewayHost {
   ): Promise<void> | void;
   /** commands/query 持久化 fallback；四个来源必须按 sourceCommandId 精确命中。 */
   lookupTranscriptCommand?(key: CommandKey): Promise<CommandAck | null> | CommandAck | null;
+  lookupConfigCommand?(key: CommandKey): Promise<CommandAck | null> | CommandAck | null;
   lookupTimelineCommand?(key: CommandKey): Promise<CommandAck | null> | CommandAck | null;
   lookupChildCommand?(key: CommandKey): Promise<CommandAck | null> | CommandAck | null;
   lookupDiscardedCommand?(key: CommandKey): Promise<CommandAck | null> | CommandAck | null;
@@ -851,6 +855,7 @@ export class ConversationV4Gateway {
           : { verdict: "allow" };
       },
       lookupTranscriptCommand: (key) => this.host.lookupTranscriptCommand?.(key) ?? null,
+      lookupConfigCommand: (key) => this.host.lookupConfigCommand?.(key) ?? null,
       lookupTimelineCommand: (key) => this.host.lookupTimelineCommand?.(key) ?? null,
       lookupChildCommand: (key) => this.host.lookupChildCommand?.(key) ?? null,
       lookupDiscardedCommand: (key) => this.host.lookupDiscardedCommand?.(key) ?? null,
@@ -1111,6 +1116,31 @@ export class ConversationV4Gateway {
       await this.hydratePublisher(sessionId, undefined, true);
     }
     await this.waitForProjectionEventCommit(sessionId, eventId);
+  }
+
+  /** 已提交的模型与引擎投影未送达时，从同一 Runtime 真值补发配置。 */
+  recoverCommittedEngineProjection(sessionId: SessionId): void {
+    const seed = this.host.getSessionConfigSeed?.(sessionId);
+    if (!seed?.executionEngine) return;
+    const config = this.ensurePublisher(sessionId).getSnapshot().config;
+    const selection = seed.modelSelection;
+    const current = config.modelSelection;
+    if (
+      JSON.stringify(config.executionEngine) === JSON.stringify(seed.executionEngine) &&
+      (!selection || (selection.providerId === current?.providerId &&
+        selection.modelId === current.modelId &&
+        selection.options?.reasoningLevel === current.options?.reasoningLevel))
+    ) return;
+
+    const payload = {
+      executionEngine: seed.executionEngine,
+      ...(selection ? { modelSelection: selection, supportedThoughtLevels: seed.thoughtLevels } : {}),
+    };
+    this.ingest(sessionId, createSessionEvent(
+      selection ? SessionEventType.ModelSelected : SessionEventType.ExecutionEngineChanged,
+      sessionId,
+      payload,
+    ));
   }
 
   private ingestNormalizedEvent(sessionId: string, event: SessionEvent): void {
@@ -2780,7 +2810,14 @@ export class ConversationV4Gateway {
     type CommandFinal = Parameters<typeof outcome.settle>[0];
     const reportError = (scope: string, error: unknown): void => {
       try {
-        this.host.onError?.(scope, error);
+        const { type, sessionId, commandId, payload } = outcome.envelope;
+        this.host.onError?.(scope, error, type === "switchExecutionEngine" ? {
+          commandType: type,
+          sessionId,
+          commandId,
+          targetEngine: (payload as CommandPayloadMap["switchExecutionEngine"]).selection.kind,
+          reasonCode: (error as { reasonCode?: string } | null)?.reasonCode,
+        } : undefined);
       } catch {
         // 错误观察器不能反向破坏 command final 与 session FIFO 的收口。
       }

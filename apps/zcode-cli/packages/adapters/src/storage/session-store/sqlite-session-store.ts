@@ -840,6 +840,20 @@ export class SqliteSessionStore
     return sessionEntryRepository.saveSessionEntry(this.db, input);
   }
 
+  async saveSessionEntriesAtomically(entries: readonly SessionEntryInfo[]): Promise<void> {
+    this.throwBeforeWrite();
+    if (entries.some((entry) => entry.sessionID !== entries[0]?.sessionID))
+      throw new Error("Session configuration commit spans multiple sessions");
+    this.db.exec("begin immediate");
+    try {
+      for (const entry of entries) sessionEntryRepository.saveSessionEntry(this.db, entry);
+      this.db.exec("commit");
+    } catch (error) {
+      this.db.exec("rollback");
+      throw error;
+    }
+  }
+
   async sessionEntries(input: {
     sessionID: SessionId;
     type?: SessionEntryType | string;

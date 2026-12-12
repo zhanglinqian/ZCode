@@ -126,7 +126,7 @@ interface HostStub {
   fileRewindPreviewCalls: Array<{ sessionId: string; targetRowId: number; messageIds: string[] }>;
   fileRewindPreviewResult: V4ConversationFileRewindPreviewResult;
   persistentCommands: Record<
-    "transcript" | "timeline" | "child" | "discarded",
+    "transcript" | "timeline" | "child" | "discarded" | "config",
     Map<string, CommandAck>
   >;
   inputAdmissions: Array<{ commandId: string; queueItemId: string }>;
@@ -163,6 +163,7 @@ function makeHost(): HostStub {
       timeline: new Map(),
       child: new Map(),
       discarded: new Map(),
+      config: new Map(),
     },
     inputAdmissions: [],
     inputCancellations: [],
@@ -244,6 +245,9 @@ function makeGateway(host: HostStub): ConversationV4Gateway {
       },
       lookupTranscriptCommand: (key: CommandKey) =>
         host.persistentCommands.transcript.get(`${key.sessionId ?? "@global"}\0${key.commandId}`) ??
+        null,
+      lookupConfigCommand: (key: CommandKey) =>
+        host.persistentCommands.config.get(`${key.sessionId ?? "@global"}\0${key.commandId}`) ??
         null,
       lookupTimelineCommand: (key: CommandKey) =>
         host.persistentCommands.timeline.get(`${key.sessionId ?? "@global"}\0${key.commandId}`) ??
@@ -2030,6 +2034,89 @@ describe("订阅与帧调度", () => {
     vi.advanceTimersByTime(CONTINUOUS_WINDOW);
     expect(host.frames).toHaveLength(2);
     expect(host.frames[1]!.fromSeq).toBe(host.frames[0]!.toSeq);
+  });
+
+  it("切回配置投影丢失后，桌面增量、手机补帧与初始快照读取同一配置", async () => {
+    const host = makeHost();
+    host.configSeeds.set("session-1", {
+      executionEngine: { kind: "codex", modelId: "fixture-codex" },
+    });
+    const gateway = makeGateway(host);
+    const log = new EventLog();
+    gateway.ingest("session-1", sessionCreated(log));
+    const desktop = await gateway.subscribe(subscribeParams());
+    const mobile = await gateway.subscribe(subscribeParams({
+      connectionId: "mobile-engine",
+      clientMode: "web-remote-replayable",
+    }));
+    const selection = { providerId: "fixture", modelId: "replacement", options: { reasoningLevel: "off" } };
+    const config = {
+      executionEngine: { kind: "zcode" } as const,
+      provider: selection.providerId,
+      model: selection.modelId,
+      thought: "off",
+      modelSelection: selection,
+    };
+    host.configSeeds.set("session-1", config);
+    gateway.unsubscribe({
+      topic: "conversation/session-1",
+      connectionId: "mobile-engine",
+      subscriptionId: mobile.ack.subscriptionId,
+    });
+    // 本条配置已提交，但 Runtime 事件没有到达。共用同一 publisher 恢复权威配置。
+    gateway.recoverCommittedEngineProjection("session-1" as SessionId);
+    vi.advanceTimersByTime(CONTINUOUS_WINDOW);
+    expect(host.frames.find((frame) => frame.subscriptionId === desktop.ack.subscriptionId))
+      .toMatchObject({
+        payload: { kind: "deltas", deltas: expect.arrayContaining([
+          expect.objectContaining({
+            op: "state.updated",
+            patch: expect.objectContaining({ config: expect.objectContaining(config) }),
+          }),
+        ]) },
+      });
+    const reconnected = await gateway.subscribe(subscribeParams({
+      connectionId: "mobile-engine-reconnected",
+      clientMode: "web-remote-replayable",
+      base: { logEpoch: mobile.ack.logEpoch, seq: mobile.initialFrame!.toSeq },
+    }));
+    expect(reconnected.ack.mode).toBe("resume");
+    expect(reconnected.initialFrame).toMatchObject({
+      payload: { kind: "deltas", deltas: expect.arrayContaining([
+        expect.objectContaining({
+          op: "state.updated",
+          patch: expect.objectContaining({ config: expect.objectContaining(config) }),
+        }),
+      ]) },
+    });
+    const fresh = await gateway.subscribe(subscribeParams({
+      connectionId: "mobile-engine-fresh",
+      clientMode: "web-remote-replayable",
+    }));
+    expect(fresh.initialFrame).toMatchObject({
+      payload: { kind: "snapshot", snapshot: { config: expect.objectContaining(config) } },
+    });
+    expect(mobile.ack.subscriptionId).not.toBe(reconnected.ack.subscriptionId);
+    gateway.dispose();
+  });
+
+  it("重启以持久化切换回执回答命令查询，重复 commandId 不再次执行", async () => {
+    const host = makeHost();
+    const commandId = "engine-recovery-duplicate";
+    const params = commandParams({
+      commandId, type: "switchExecutionEngine", baseRevision: 99,
+      payload: { selection: { kind: "zcode" } },
+    });
+    const ack = { commandId, status: "accepted" as const, revisionAtDecision: 99 };
+    host.persistentCommands.config.set(`session-1\0${commandId}`, ack);
+    const gateway = makeGateway(host);
+    await expect(gateway.handleCommand(params)).resolves.toEqual({ ...ack, status: "duplicate" });
+    await expect(gateway.handleCommand({ ...params, commandId: "new-config-command" }))
+      .resolves.toMatchObject({ status: "stale" });
+    await expect(gateway.queryCommands({ commands: [{ sessionId: "session-1", commandId }] }))
+      .resolves.toMatchObject({ results: [{ result: ack }] });
+    expect(host.executed).toEqual([]);
+    gateway.dispose();
   });
 
   it("host clientMode 固定 desktop continuous / mobile replayable 调度边界", async () => {

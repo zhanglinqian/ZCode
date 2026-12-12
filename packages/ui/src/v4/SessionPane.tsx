@@ -1,3 +1,12 @@
+import { buildRegistryModelSelectGroups } from "@/lib/modelSelectionGroups.js";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog.js";
 import { ModelConfigSelect } from "@/ModelConfigSelect.js";
 import { Button } from "@/components/ui/button.js";
 import { thoughtLevelLabelId } from "@/chat-input-toolbar/thoughtLevelLabels.js";
@@ -5382,7 +5391,7 @@ export function SessionPane({
     async (
       type: CommandType,
       payload: Record<string, unknown>,
-      options?: { initialBaseRevision?: number; targetSessionId?: string },
+      options?: { initialBaseRevision?: number; targetSessionId?: string; retryStale?: boolean },
     ): Promise<CommandAck | null> => {
       const targetSessionId =
         options?.targetSessionId ?? sessionId ?? prewarmBindingRef.current?.sessionId ?? null;
@@ -5407,7 +5416,7 @@ export function SessionPane({
         for (let attempt = 0; attempt < 3; attempt++) {
           const ack = await dispatchCommand(type, payload, targetSessionId, baseRevision);
           lastAck = ack;
-          if (ack.status === "stale") {
+          if (ack.status === "stale" && options?.retryStale !== false) {
             baseRevision = ack.revisionAtDecision;
             continue;
           }
@@ -5439,9 +5448,39 @@ export function SessionPane({
   );
   const engineFlightsRef = useRef(new Set<string>());
   const [, refreshEngineFlights] = useState(0);
-  const currentEngine = sessionId
-    ? snapshot?.config.executionEngine
-    : draftConfig.executionEngine;
+  const engineOwnerKey = JSON.stringify([workspaceKey, sessionId]);
+  const engineOwnerRef = useRef(engineOwnerKey);
+  engineOwnerRef.current = engineOwnerKey;
+  const [nativeEngineRecovery, setNativeEngineRecovery] = useState<{
+    ownerKey: string;
+    modelValue: string;
+    reasoningLevel?: string;
+  } | null>(null);
+  const engineRecovery =
+    nativeEngineRecovery?.ownerKey === engineOwnerKey ? nativeEngineRecovery : null;
+  const engineRecoveryGroups =
+    engineRecovery && modelSelectionView
+      ? buildRegistryModelSelectGroups(provider ?? ZCODE_AGENT_PROVIDER, modelSelectionView).filter(
+          (group) => group.items.length,
+        )
+      : [];
+  const engineRecoveryIdentity = engineRecovery?.modelValue
+    ? parseModelPickerValue(engineRecovery.modelValue)
+    : undefined;
+  const engineRecoveryLevels = modelSelectionView?.providers
+    .find(({ providerId }) => providerId === engineRecoveryIdentity?.providerId)?.models
+    .find(({ modelId }) => modelId === engineRecoveryIdentity?.modelId)
+    ?.config.optionSpecs.reasoningLevel.values;
+  const chosenEngineRecoveryLevel = engineRecovery?.reasoningLevel;
+  const engineRecoverySelection = engineRecoveryIdentity && modelSelectionView
+    ? chosenEngineRecoveryLevel
+      ? engineRecoveryLevels?.includes(chosenEngineRecoveryLevel)
+        ? { ...engineRecoveryIdentity, options: { reasoningLevel: chosenEngineRecoveryLevel } }
+        : undefined
+      : completeNewModelSelection(modelSelectionView, engineRecoveryIdentity)
+    : undefined;
+  const engineSwitchPending = engineFlightsRef.current.has(engineOwnerKey);
+  const currentEngine = sessionId ? snapshot?.config.executionEngine : draftConfig.executionEngine;
   // 展示只读权威投影，避免切换失败时短暂显示未生效的模型。
   const codexModelId = currentEngine?.kind === "codex" ? currentEngine.modelId : "gpt-6.1-sol";
   const codexModelCatalog = useWorkspaceCodexModels(workspacePath, workspaceIdentity);
@@ -5462,6 +5501,7 @@ export function SessionPane({
       kind: "zcode" | "codex",
       modelId = codexModelId,
       reasoningEffort = codexEffort,
+      nativeModelSelection?: ModelSelection,
     ): Promise<boolean> => {
       const supportedEfforts = codexModelCatalog?.models.find(
         (model) => model.id === modelId,
@@ -5483,32 +5523,77 @@ export function SessionPane({
         handleDraftSelectExecutionEngine(selection);
         return true;
       }
-      if (engineFlightsRef.current.has(sessionId)) return false;
+      if (engineFlightsRef.current.has(engineOwnerKey)) return false;
       const targetSessionId = sessionId;
-      engineFlightsRef.current.add(targetSessionId);
+      const currentSnapshot = snapshotRef.current;
+      const initialBaseRevision = nativeModelSelection && currentSnapshot?.sessionId === targetSessionId
+        ? currentSnapshot.revision : undefined;
+      engineFlightsRef.current.add(engineOwnerKey);
       refreshEngineFlights((value) => value + 1);
       try {
         // Bug 原因：下拉框 onChange 里先 setState 再调用本函数，闭包里仍是上一次的模型，
         // 发出去的等于没切。选中值必须由调用方直接传入，不能依赖 state 闭包。
 
         const ack = await configCommandBarrier.enqueue(() =>
-          dispatchConfigCas("switchExecutionEngine", { selection }, { targetSessionId }),
+          dispatchConfigCas(
+            "switchExecutionEngine",
+            {
+              selection,
+              ...(nativeModelSelection ? { nativeModelSelection } : {}),
+            },
+            { targetSessionId, initialBaseRevision, retryStale: !nativeModelSelection },
+          ),
         );
-        if (!ack || !["accepted", "noop", "duplicate"].includes(ack.status))
-          throw new Error("Execution engine switch failed");
+        if (engineOwnerRef.current !== engineOwnerKey) return false;
+        if (kind === "zcode" && ack?.reasonCode === "engine.nativeSelectionRequired") {
+          setNativeEngineRecovery({ ownerKey: engineOwnerKey, modelValue: "" });
+          return false;
+        }
+        if (!ack || !["accepted", "noop", "duplicate"].includes(ack.status)) {
+          const reason = ack?.reasonCode;
+          const messageId =
+            reason === "engine.sessionBusy"
+              ? "chat.engine.busy"
+              : reason === "engine.codexUnavailable"
+                ? "chat.engine.codexUnavailable"
+                : reason === "engine.nativeSelectionInvalid" || reason === "provider.notInRegistry"
+                  ? "chat.engine.nativeSelectionInvalid"
+                  : reason === "engine.operationConflict" || ack?.status === "stale"
+                    ? "chat.engine.conflict"
+                    : "chat.engine.switchFailed";
+          toast(intl.formatMessage({ id: messageId }), { variant: "warning" });
+          return false;
+        }
+        if (nativeModelSelection) {
+          // 旧 Host 会从 payload 剥掉补选字段，不能把其通用 accepted 视为已应用此选型。
+          const result = ack.result;
+          const applied =
+            result?.type === "switchExecutionEngine" ? result.nativeModelSelection : undefined;
+          if (
+            applied?.providerId !== nativeModelSelection.providerId ||
+            applied.modelId !== nativeModelSelection.modelId ||
+            applied.options?.reasoningLevel !== nativeModelSelection.options?.reasoningLevel
+          ) {
+            toast(intl.formatMessage({ id: "chat.engine.recoveryUnsupported" }), {
+              variant: "warning",
+            });
+            return false;
+          }
+          setNativeEngineRecovery(null);
+        }
         return true;
       } catch {
-        toast(intl.formatMessage({ id: "chat.engine.switchFailed" }), {
-          variant: "warning",
-        });
+        if (engineOwnerRef.current === engineOwnerKey)
+          toast(intl.formatMessage({ id: "chat.engine.switchFailed" }), { variant: "warning" });
         return false;
       } finally {
-        engineFlightsRef.current.delete(targetSessionId);
+        engineFlightsRef.current.delete(engineOwnerKey);
         refreshEngineFlights((value) => value + 1);
       }
     },
     [
       sessionId,
+      engineOwnerKey,
       codexModelId,
       codexEffort,
       codexModelCatalog,
@@ -6955,7 +7040,7 @@ export function SessionPane({
               !runtimeReady ||
               !remoteAvailable ||
               isRunning ||
-              Boolean(sessionId && engineFlightsRef.current.has(sessionId))
+              engineFlightsRef.current.has(engineOwnerKey)
             }
             nativeLabel={intl.formatMessage({ id: "chat.engine.native" })}
             codexLabel="Codex CLI"
@@ -6988,13 +7073,13 @@ export function SessionPane({
             isItemLocked={() => false}
             onValueChange={(modelId) => void switchExecutionEngine("codex", modelId)}
             disabled={!runtimeReady || !remoteAvailable || isRunning}
-            pending={Boolean(sessionId && engineFlightsRef.current.has(sessionId))}
+            pending={engineFlightsRef.current.has(engineOwnerKey)}
             composerOptions={{
               disabled:
                 !runtimeReady ||
                 !remoteAvailable ||
                 isRunning ||
-                Boolean(sessionId && engineFlightsRef.current.has(sessionId)),
+                engineFlightsRef.current.has(engineOwnerKey),
               providerLabel: intl.formatMessage({
                 id: "chat.toolbar.combined.provider",
               }),
@@ -7261,6 +7346,110 @@ export function SessionPane({
           }
           onDismiss={handleDismissPendingRecovery}
         />
+      ) : null}
+      {engineRecovery && currentEngine?.kind === "codex" ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !engineSwitchPending) setNativeEngineRecovery(null);
+          }}
+        >
+          <DialogContent data-testid="native-engine-recovery">
+            <DialogHeader>
+              <DialogTitle>{intl.formatMessage({ id: "chat.engine.recoveryTitle" })}</DialogTitle>
+              <DialogDescription>
+                {intl.formatMessage({ id: "chat.engine.recoveryDescription" })}
+              </DialogDescription>
+            </DialogHeader>
+            {engineRecoveryGroups.length ? (
+              <ModelConfigSelect
+                triggerTestId="native-engine-recovery-model"
+                normalizedValue={engineRecovery.modelValue}
+                triggerLabel={
+                  engineRecoveryGroups
+                    .flatMap((group) => group.items)
+                    .find((item) => item.value === engineRecovery.modelValue)?.name ??
+                  intl.formatMessage({ id: "chat.engine.chooseNativeModel" })
+                }
+                modelGroups={engineRecoveryGroups}
+                showManageModelsAction={false}
+                lockReasonMessage=""
+                isItemLocked={() => false}
+                disabled={engineSwitchPending}
+                onValueChange={(modelValue) =>
+                  setNativeEngineRecovery({ ownerKey: engineOwnerKey, modelValue })
+                }
+              />
+            ) : (
+              <p
+                className="text-ui-sm text-foreground-subtle"
+                data-testid={modelSelectionRead.state.status === "ready"
+                  ? "native-engine-recovery-empty" : undefined}
+              >
+                {intl.formatMessage({
+                  id:
+                    modelSelectionRead.state.status === "ready"
+                      ? "chat.engine.noNativeModels"
+                      : "chat.engine.nativeModelsUnavailable",
+                })}
+              </p>
+            )}
+            {engineRecoveryLevels?.length ? (
+              <label className="grid gap-1.5 text-ui-sm">
+                {intl.formatMessage({ id: "chat.toolbar.thoughtLevel.label" })}
+                <select
+                  className="min-h-8 rounded-md border border-border bg-background px-2"
+                  value={engineRecoverySelection?.options?.reasoningLevel ?? ""}
+                  disabled={engineSwitchPending}
+                  onChange={(event) => setNativeEngineRecovery({
+                    ...engineRecovery,
+                    reasoningLevel: event.currentTarget.value,
+                  })}
+                >
+                  {engineRecoveryLevels.map((level) => {
+                    const labelId = thoughtLevelLabelId(level);
+                    return (
+                      <option key={level} value={level}>
+                        {labelId ? intl.formatMessage({ id: labelId }) : level}
+                      </option>
+                    );
+                  })}
+                </select>
+              </label>
+            ) : null}
+            <DialogFooter>
+              <Button
+                variant="outline"
+                data-testid="native-engine-recovery-cancel"
+                disabled={engineSwitchPending}
+                onClick={() => setNativeEngineRecovery(null)}
+              >
+                {intl.formatMessage({ id: "common.cancel" })}
+              </Button>
+              <Button
+                data-testid="native-engine-recovery-confirm"
+                disabled={
+                  !engineRecoverySelection ||
+                  isRunning ||
+                  !runtimeReady ||
+                  !remoteAvailable ||
+                  engineSwitchPending
+                }
+                onClick={() => {
+                  if (engineRecoverySelection)
+                    void switchExecutionEngine(
+                      "zcode",
+                      undefined,
+                      undefined,
+                      engineRecoverySelection,
+                    );
+                }}
+              >
+                {intl.formatMessage({ id: "common.confirm" })}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       ) : null}
       {/* Bugfix: v4 权限/问答等待态只是 runtime 的阻塞交互，必须和 composer
           共享 timeline bottom dock；渲染在 SessionPane 外层会脱离主列宽度并挤占下半屏。 */}

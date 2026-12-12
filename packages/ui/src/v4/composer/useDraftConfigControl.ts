@@ -188,6 +188,7 @@ interface ComposerState {
     sourceSessionId?: string;
     permissionGrantId?: string;
     planTransitionId?: string;
+    executionEngineKind?: "codex" | "zcode";
   };
   promotedSessionId?: string;
   /** 本次打开 Root 草稿时模型的来源与原选择；只有它们参与服务端草稿模型迁移。 */
@@ -386,6 +387,7 @@ export function useDraftConfigControl(params: {
     const observedConfig = {
       permissionGrantId: sessionConfig.permissionGrant?.interactionId,
       planTransitionId: sessionConfig.planTransition?.toolCallId,
+      executionEngineKind: sessionConfig.executionEngine?.kind,
     };
     const firstSnapshot = !previous;
     const mode = submissionModeSchema.safeParse(sessionConfig.mode);
@@ -408,17 +410,23 @@ export function useDraftConfigControl(params: {
       const planChanged =
         observedConfig.planTransitionId &&
         observedConfig.planTransitionId !== previous.planTransitionId;
-      if (permissionChanged || planChanged)
+      // Bug 原因：切回焚诀时 Runtime 已提交补选模型，普通会话草稿仍拿旧选择解析。
+      // 只在权威引擎切回时采用同一快照的原生选型，保留正文与其他草稿配置。
+      const switchedToNative =
+        previous.executionEngineKind === "codex" && observedConfig.executionEngineKind === "zcode";
+      if (permissionChanged || planChanged || switchedToNative)
         draft = {
           ...draft,
           ...(permissionChanged ? { mode: currentMode } : {}),
           ...(planChanged ? { planEnabled: currentPlan } : {}),
+          ...(switchedToNative ? { modelSelection: sessionConfig.modelSelection } : {}),
         };
     }
     if (
       firstSnapshot ||
       observedConfig.permissionGrantId !== previous.permissionGrantId ||
-      observedConfig.planTransitionId !== previous.planTransitionId
+      observedConfig.planTransitionId !== previous.planTransitionId ||
+      observedConfig.executionEngineKind !== previous.executionEngineKind
     ) {
       currentState = { ...currentState, observedConfig };
     }

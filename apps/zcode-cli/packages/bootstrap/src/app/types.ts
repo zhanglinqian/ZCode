@@ -773,6 +773,10 @@ export interface ZCodeApp {
     traceId: TraceContext["traceId"];
   }>;
   setModelIoFullRetentionEnabled?(enabled: boolean): void;
+  prepareNativeEngineSelection(
+    requested: ModelSelection | undefined,
+    ensureProviderReady: (providerId: string) => Promise<void>,
+  ): Promise<ModelSelection>;
   setModel(
     modelId: string | ModelSelection,
     options?: {

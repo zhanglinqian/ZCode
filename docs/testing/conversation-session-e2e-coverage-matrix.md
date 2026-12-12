@@ -8125,6 +8125,8 @@ CX04 最终 Windows 候选回放通过：真实批准/拒绝后完整退出 Elec
 
 最终规范化版本：执行路径变量为 ZCODE_CODEX_BIN。Mac 真实审批/拒绝及完整冷重启续聊通过，artifact packages/desktop/.e2e-artifacts/desktop-e2e-20261203021119267-p37636-bf7a1c713d3bf5ed；Windows 同一候选通过，artifact E:/fenjue-codex-validation/source/packages/desktop/.e2e-artifacts/desktop-e2e-20261203021126448-p55316-4eeeace59d5d0b45（1 passing，88.3 秒）。CLI 受影响包类型检查通过，协议 stdio 退出/信号回归 16 项通过。CLI 全量 typecheck 在未改动的 protocol-lifecycle.ts 有 3 项现有重载类型错误；未纳入本轮功能改动或冒充通过。CLI 全量 lint 入口因现有忽略配置输出 No files found 而 JSON 解析失败，未宣称通过；本次全部 CLI 改动文件以相同规则定向扫描 28 文件，10 warnings、0 errors。该入口配置未改动。
 
+CX06 原生模型恢复（2026-12-12）：同一 CX01 候选在 macOS 隔离回放 1/1 通过，产物 `packages/desktop/.e2e-artifacts/desktop-e2e-20261212115333311-p30767-22c8c6b481b27c0e`。验证撤下原 Provider 后冷恢复 Codex、拒绝直接切回、取消补选保留 Codex、补选后切回、冷重启及同会话的新模型请求。CLI 网关验证桌面增量、手机 replayable 补帧和初始快照。手机 Web 隔离 E2E 1/1 通过，产物 `packages/desktop/.e2e-artifacts/desktop-e2e-20261212120206292-p36917-4cf4240f82f3e188`。使用真实测试 relay，手机读取目标 Host 模型目录并补选切回，关闭 WebSocket 后自动重连，保留会话与历史。目标 Host 的模型用量记录确认续聊使用新模型。空目录组合回放 1/1 通过，产物 `packages/desktop/.e2e-artifacts/desktop-e2e-20261212123109057-p60672-43099c58cf0f60d1`。冷启动后的目标 Host Registry 为 0 个 Provider，弹窗显示空目录提示、确认按钮禁用、权威投影和 SQLite 引擎配置保持 Codex。旧 Host ACK 客户端兼容回放 1/1 通过，产物 `packages/desktop/.e2e-artifacts/desktop-e2e-20261212135130289-p78124-3c65e4b8da1b34e1`。收到与请求关联但缺少选型结果的 accepted 时，客户端明确提示、保留补选弹窗并维持当前 Codex 投影。移除注入后，当前 Host 的补选与续聊通过。候选仍在 pending，设备实装与物理断线未执行。
+
 ### ATC：Agent 最近有变更轮次（2026-11-19）
 
 范围已确认：子 Agent 独立；Bash 完整归因排除；仓库操作留在 Git 入口。

@@ -47,6 +47,7 @@ export interface CommandInboxHost {
   /** 以下回调顺序就是持久化事实优先级；实现必须精确匹配 sourceCommandId。 */
   lookupTranscriptCommand?: PersistentLookup;
   lookupTimelineCommand?: PersistentLookup;
+  lookupConfigCommand?: PersistentLookup;
   lookupChildCommand?: PersistentLookup;
   lookupDiscardedCommand?: PersistentLookup;
   now?(): number;
@@ -392,6 +393,7 @@ export class CommandInbox {
     for (const lookup of [
       this.host.lookupTranscriptCommand,
       this.host.lookupTimelineCommand,
+      this.host.lookupConfigCommand,
       this.host.lookupChildCommand,
       this.host.lookupDiscardedCommand,
     ]) {

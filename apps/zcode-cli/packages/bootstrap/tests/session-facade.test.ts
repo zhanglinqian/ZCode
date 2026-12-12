@@ -316,6 +316,25 @@ describe("session facade model selection", () => {
     expect(saveSessionEntry).not.toHaveBeenCalled();
     // 每次成功换模型都让 context 组成作废并通知；校验失败的那次不算（context-composition.md §3.4）。
     expect(markContextCompositionChanged).toHaveBeenCalledTimes(2);
+
+    const checkProvider = vi.fn(async (_providerId: string) => {});
+    await expect(facade.prepareNativeEngineSelection(undefined, checkProvider)).resolves.toEqual(
+      modelSelection,
+    );
+    expect(checkProvider).toHaveBeenCalledWith(modelSelection.providerId);
+    checkProvider.mockClear();
+    validateSelection.mockReturnValueOnce({ ok: false });
+    await expect(facade.prepareNativeEngineSelection(undefined, checkProvider)).rejects.toMatchObject({
+      reasonCode: "engine.nativeSelectionRequired",
+    });
+    expect(checkProvider).not.toHaveBeenCalled();
+
+    // 选择期间 Provider 目录更新。最终检查失败时没有调用普通模型写入路径。
+    await expect(facade.prepareNativeEngineSelection(submitted, async () => {
+      validateSelection.mockReturnValueOnce({ ok: false });
+    })).rejects.toMatchObject({ reasonCode: "engine.nativeSelectionInvalid" });
+    expect(modelSelection.options?.reasoningLevel).toBe("high");
+    expect(saveSessionEntry).not.toHaveBeenCalled();
   });
 
   // ZCT-2109847556412547072：App 在 deferred 会话首条消息前设置档位，entry 写入因 session 行未创建

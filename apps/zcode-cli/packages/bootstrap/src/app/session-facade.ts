@@ -29,6 +29,7 @@ import {
   type AgentRuntime,
 } from "@zcode/core";
 import { resolveLocale } from "@zcode/i18n";
+import { isHighspeedProviderId } from "@zcode/shared";
 import { normalizeModelSelection, type ModelSelection } from "@zcode/provider";
 import { listMcpServerStatuses } from "../mcp-config.js";
 import { loadSessionTranscriptFromStore } from "../session-transcript.js";
@@ -45,7 +46,7 @@ import {
   resolveRegistryThoughtLevel,
   type ResolvedRegistrySelection,
 } from "./provider-registry-selection.js";
-import { isClosableSessionStore } from "./session-store.js";
+import { isClosableSessionStore, readSessionModelSelection } from "./session-store.js";
 import { createSubagentObservation } from "./subagent-observation.js";
 import type { PrepareUserExecutionBoundary, ZCodeApp } from "./types.js";
 import type { CliDefaultSelection } from "./cli-default-selection.js";
@@ -96,6 +97,7 @@ type SessionFacade = Pick<
   | "readTarget"
   | "setCustomSessionTitle"
   | "setMode"
+  | "prepareNativeEngineSelection"
   | "setModel"
   | "setThoughtLevel"
   | "setLocale"
@@ -657,6 +659,21 @@ export function createSessionFacade(deps: CreateSessionFacadeDeps): SessionFacad
         previousMode,
         traceId: deps.traceContext.traceId,
       };
+    },
+    prepareNativeEngineSelection: async (requested, ensureProviderReady) => {
+      const selection =
+        requested ??
+        readUserModelSelection(deps) ??
+        await readSessionModelSelection(deps.sessionStore, deps.sessionId);
+      const reasonCode = requested ? "engine.nativeSelectionInvalid" : "engine.nativeSelectionRequired";
+      const invalid = () => Object.assign(new Error("Select an available native model"), { reasonCode });
+      if (!selection || isHighspeedProviderId(selection.providerId) ||
+          !deps.providerRegistry.validateSelection(selection).ok)
+        throw invalid();
+      await ensureProviderReady(selection.providerId);
+      // Provider 准备期间 Registry 可能已被刷新，事务必须以当前完整选型为准。
+      if (!deps.providerRegistry.validateSelection(selection).ok) throw invalid();
+      return selection;
     },
     setModel: async (modelId, options) => {
       // 配置命令已提交完整 Selection；转成字符串会丢档位。先整体校验再一次

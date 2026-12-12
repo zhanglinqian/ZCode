@@ -12,7 +12,13 @@ import {
 } from "../subagent/definitions.js";
 import { DEFAULT_ZCODE_MODEL_CONTEXT_BUDGET_STRATEGY, resolveExecutionState } from "@zcode/shared";
 import type { BackgroundBashOutputResult } from "@zcode/shared";
-import type { ModelRequestSessionFeature } from "@zcode/contracts";
+import {
+  createSessionEvent,
+  SESSION_ENTRY_MODEL_SELECTION,
+  SessionEventType,
+  type ModelRequestSessionFeature,
+  type SessionEntryInfo,
+} from "@zcode/contracts";
 import {
   createDenyPermissionBroker,
   createRootTraceContext,
@@ -164,6 +170,8 @@ import { RuntimeTelemetryFacade } from "../telemetry/runtime-telemetry.js";
 import type { WorkspaceHookRuntimeAdmissionPort } from "../hooks/workspace-hook-runtime-admission.js";
 import { disposeNodeReplSession } from "../tool/handlers/node-repl.js";
 import { cloneModelSelection } from "./model-selection.js";
+import { getPendingSessionPersistence } from "./methods/events.js";
+import { createRuntimeModel } from "./methods/runtime-model.js";
 
 /** session 启动时本 caller 等待 OAuth 授权的上限；授权事务本身继续存活。 */
 const MCP_SESSION_OAUTH_WAIT_MS = 15_000;
@@ -204,23 +212,100 @@ export class AgentRuntime {
       this.executionEngine = value;
     } else this.executionEngine = { kind: "zcode" };
   }
-  async setExecutionEngine(selection: ExecutionEngineSelection): Promise<void> {
+  async setExecutionEngine(
+    selection: ExecutionEngineSelection,
+    command?: {
+      traceContext: TraceContext;
+      prepareNativeSelection?: () => Promise<ModelSelection>;
+      receipt: (nativeSelection: ModelSelection | undefined) => SessionEntryInfo;
+    },
+  ): Promise<void> {
+    const reject = (reasonCode: string, message: string) =>
+      Object.assign(new Error(message), { reasonCode });
+    if (this.foregroundPromotionLease)
+      throw reject("engine.operationConflict", "Execution engine switch conflicts with another operation");
     if (this.hasActiveOrQueuedTurnWork() || this.hasRunningBackgroundTasks())
-      throw new Error("Execution engine switch requires a stopped, idle session");
+      throw reject("engine.sessionBusy", "Execution engine switch requires a stopped, idle session");
     if (selection.kind === "codex" && (!selection.modelId.trim() || !this.executionEngineModelFactory))
-      throw new Error("Codex execution engine is unavailable");
+      throw reject("engine.codexUnavailable", "Codex execution engine is unavailable");
     const leaseId = `engine-switch:${crypto.randomUUID()}`;
     const lease = this.acquireForegroundPromotionLease({ leaseId, mode: "idle-only", promotedInputId: leaseId });
-    if (lease.kind !== "acquired") throw new Error("Execution engine switch conflicts with another operation");
+    if (lease.kind !== "acquired")
+      throw reject("engine.operationConflict", "Execution engine switch conflicts with another operation");
     try {
-    // Bug 原因：草稿选 Codex 后首发时，UI 会先对尚未落过输入的预热会话切换引擎，旧守卫要求
-    // 会话已持久化，首发必然失败。未持久化的会话只改内存——写 entry 会把草稿提前提升为正式任务；
-    // 该选择由首次 persistSession 随模型选型一并补写，冷恢复路径不变。
-    if (this.isSessionPersisted() && this.sessionStore?.saveSessionEntry)
-      await this.sessionStore.saveSessionEntry(buildExecutionEngineEntry(this.sessionId, selection));
-    this.executionEngine = { ...selection };
-    this.executionEngineModel = undefined;
-    } finally { this.releaseForegroundPromotionLease(leaseId); }
+      const runtime = this as unknown as AgentRuntimeInternal;
+      const persistence = getPendingSessionPersistence(runtime);
+      if (persistence) await persistence;
+      const nativeSelection = await command?.prepareNativeSelection?.();
+      if (runtime.foregroundPromotionLease?.leaseId !== leaseId)
+        throw reject("engine.operationConflict", "Execution engine switch lost its lease");
+      if (this.hasActiveOrQueuedTurnWork(leaseId) || this.hasRunningBackgroundTasks())
+        throw reject("engine.sessionBusy", "Execution engine switch requires a stopped, idle session");
+
+      // 先构造模型与发布材料，避免选型或工厂失败时留下已经持久化的半次切换。
+      const model = selection.kind === "codex"
+        ? command && this.executionEngineModelFactory?.(selection, this.config.mode ?? "build")
+        : nativeSelection && createRuntimeModel(runtime, { selection: nativeSelection });
+      const projectedNativeSelection = nativeSelection ?? this.getSessionModelSelection();
+      if (this.isSessionPersisted()) {
+        const engineEntry = buildExecutionEngineEntry(this.sessionId, selection);
+        if (command) {
+          if (!this.sessionStore?.saveSessionEntriesAtomically)
+            throw new Error("Session configuration transaction is unavailable");
+          const entries = [
+            engineEntry,
+            command.receipt(nativeSelection),
+          ];
+          if (nativeSelection) entries.push({
+            ...engineEntry,
+            id: `${this.sessionId}:runtime-model-selection`,
+            type: SESSION_ENTRY_MODEL_SELECTION,
+            touchSession: false,
+            data: nativeSelection,
+          });
+          await this.sessionStore.saveSessionEntriesAtomically(entries);
+        } else {
+          await this.sessionStore?.saveSessionEntry?.(engineEntry);
+        }
+      }
+      if (nativeSelection) this.setSessionModelSelection(nativeSelection);
+      this.executionEngine = { ...selection };
+      this.executionEngineModel = selection.kind === "codex" && model
+        ? { modelId: selection.modelId, mode: this.config.mode ?? "build", model }
+        : undefined;
+      if (command) {
+        this.markContextCompositionChanged();
+        try {
+          if (projectedNativeSelection && model) {
+            await this.emitModelSelected({
+              executionEngine: selection,
+              modelSelection: projectedNativeSelection,
+              model,
+              ...(nativeSelection ? {
+                supportedThoughtLevels: model.optionSpecs.reasoningLevel.values,
+              } : {}),
+              traceContext: command.traceContext,
+            });
+          } else {
+            await this.appendEvent(createSessionEvent(
+              SessionEventType.ExecutionEngineChanged,
+              this.sessionId,
+              { executionEngine: selection },
+              { traceId: command.traceContext.traceId },
+            ), command.traceContext);
+          }
+        } catch (error) {
+          // 配置事务已经提交。投影恢复从 Runtime 真值或冷恢复读取，回执仍表示已提交。
+          this.logger?.warn("Execution engine configuration projection failed", {
+            event: "session.execution_engine.projection_failed",
+            sessionId: this.sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    } finally {
+      this.releaseForegroundPromotionLease(leaseId);
+    }
   }
   controlOffPeakExecution(
     input: import("@zcode/shared").OffPeakControlParams,
@@ -736,7 +821,7 @@ export interface AgentRuntime {
     options?: PromptAdmissionOptions,
   ): Promise<PromptAdmissionReceipt>;
   /** Session 常驻池使用的 runtime busy 权威事实，包含 queue/drain/reservation。 */
-  hasActiveOrQueuedTurnWork(): boolean;
+  hasActiveOrQueuedTurnWork(ownedLeaseId?: string): boolean;
   /** Session 常驻池使用的后台 Bash/Agent/Workflow running 权威事实。 */
   hasRunningBackgroundTasks(): boolean;
   /**

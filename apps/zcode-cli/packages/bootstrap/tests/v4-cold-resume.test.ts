@@ -14,7 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 //   v4 subscribe → snapshot 含历史行（transcript 合成路径）→ sendText 再发一轮成功；
 //   restoreWarning 语义保真（workspace 无可用模型时 sendText 被拒）；
 //   store 无此会话 → fault.subscribe.sessionNotFound。
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
 import { join } from "node:path";
@@ -1208,6 +1208,7 @@ describe("v4 冷恢复（集成：真 sqlite + server + binder）", () => {
       | "workflow_child"
       | "nested_workflow_child"
       | "selection_side_chat" = "interactive",
+    workspacePath = WORKSPACE_PATH,
   ): Promise<void> {
     const store = await createSqliteSessionStore({ dbPath });
     try {
@@ -1218,8 +1219,8 @@ describe("v4 冷恢复（集成：真 sqlite + server + binder）", () => {
         projectID: "project_cold_resume" as ProjectId,
         ...(workspaceIdentity ? { workspaceID: workspaceIdentity } : {}),
         slug: "cold-resume-session",
-        directory: WORKSPACE_PATH,
-        path: WORKSPACE_PATH,
+        directory: workspacePath,
+        path: workspacePath,
         title: "Cold resume session",
         version: "test-version",
         time: { created: 1, updated: 4 },
@@ -1485,13 +1486,326 @@ describe("v4 冷恢复（集成：真 sqlite + server + binder）", () => {
     });
     return {
       server,
+      store,
       apps,
       close: async () => {
-        for (const app of apps) await app.close();
-        store.close();
+        try {
+          await server.shutdown();
+        } finally {
+          server.disposeProjections();
+          store.close();
+        }
       },
     };
   }
+
+  it("撤下原生 Provider 后冷启动，V4 更新 Codex 配置并使用新配置续聊", async () => {
+    const dbPath = join(tempRoot, "sessions.db");
+    const requestPath = join(tempRoot, "codex-requests.jsonl");
+    const script = join(tempRoot, "codex.cjs");
+    const executable = process.platform === "win32" ? join(tempRoot, "codex.cmd") : script;
+    const prompt = "CX06 冷启动后继续 Codex";
+    const answer = "CX06_CODEX_COLD_CONTINUED";
+    const codex = { kind: "codex", modelId: "gpt-fixture", reasoningEffort: "medium" };
+    const updatedCodex = { kind: "codex", modelId: "gpt-fixture-updated", reasoningEffort: "high" };
+    const originalSelection = {
+      providerId: "glm",
+      modelId: "glm-4.6",
+      options: { reasoningLevel: "deep" },
+    };
+    const registry = createColdProviderRegistry();
+    const engineEntryType = "runtime/execution_engine";
+    await seedPersistedSession(dbPath, undefined, "interactive", tempRoot);
+    const seedStore = await createSqliteSessionStore({ dbPath });
+    try {
+      await seedStore.saveSessionEntry({
+        id: `${SESSION_ID}:execution-engine`,
+        sessionID: SESSION_ID,
+        type: engineEntryType,
+        time: { created: 5, updated: 5 },
+        data: codex,
+      });
+      await seedStore.saveSessionEntry({
+        id: `${SESSION_ID}:runtime-model-selection`,
+        sessionID: SESSION_ID,
+        type: SESSION_ENTRY_MODEL_SELECTION,
+        time: { created: 5, updated: 5 },
+        data: originalSelection,
+      });
+    } finally {
+      seedStore.close();
+    }
+
+    async function readSnapshot(server: ZCodeProtocolAgentServer, connectionId: string) {
+      await requestResult(server, {
+        id: connectionId,
+        method: V4_METHODS.conversationSubscribe,
+        params: { ...subscribeParams(SESSION_ID), connectionId },
+      });
+      const frame = conversationTopicFrameSchema.parse(takeInitialFrameParams(server, connectionId));
+      if (frame.payload.kind !== "snapshot") throw new Error("Expected snapshot frame");
+      expect(frame.payload.snapshot.sessionId).toBe(SESSION_ID);
+      return frame.payload.snapshot;
+    }
+
+    const before = await bootRealRestartedServer(dbPath, registry);
+    try {
+      const snapshot = await readSnapshot(before.server, "before-provider-removal");
+      expect(snapshot.config.executionEngine).toEqual(codex);
+      expect(before.apps[0]?.runtime.getSessionModelSelection()).toEqual(originalSelection);
+    } finally {
+      await before.close();
+    }
+    registry.replace([], "fixture-provider-removed");
+
+    // 仅替换外部 app-server，保留生产 Codex adapter 的子进程、请求和流式回复链路。
+    await writeFile(script, `#!${process.execPath}
+const { appendFileSync } = require("node:fs");
+const { createInterface } = require("node:readline");
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) return;
+  appendFileSync(${JSON.stringify(requestPath)}, JSON.stringify({ method, params }) + "\\n");
+  if (method === "thread/start") send({ id, result: { thread: { id: "cold-thread" } } });
+  else if (method === "turn/start") {
+    send({ id, result: { turn: { id: "cold-turn" } } });
+    send({ method: "item/agentMessage/delta", params: { itemId: "answer", delta: ${JSON.stringify(answer)} } });
+    send({ method: "turn/completed", params: { turn: { status: "completed" } } });
+  } else send({ id, result: {} });
+});
+`, { mode: 0o755 });
+    if (process.platform === "win32")
+      await writeFile(executable, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+    else await chmod(executable, 0o755);
+
+    vi.stubEnv("ZCODE_CODEX_BIN", executable);
+    try {
+      const restarted = await bootRealRestartedServer(dbPath, registry);
+      try {
+        expect(restarted.apps).toHaveLength(0);
+        const snapshot = await readSnapshot(restarted.server, "after-provider-removal");
+        expect(snapshot.config.executionEngine).toEqual(codex);
+        expect(restarted.apps[0]?.runtime.getSessionModelSelection()).toBeUndefined();
+        const configAck = await requestResult(restarted.server, {
+          id: "update-codex-config",
+          method: V4_METHODS.command,
+          params: {
+            commandId: "update-codex-config",
+            clientId: "after-provider-removal",
+            sessionId: SESSION_ID,
+            type: "switchExecutionEngine",
+            baseRevision: snapshot.revision,
+            baseLogEpoch: snapshot.logEpoch,
+            issuedAt: Date.now(),
+            payload: { selection: updatedCodex },
+          },
+        });
+        expect(commandAckSchema.parse(configAck)).toMatchObject({ status: "accepted" });
+
+        const updated = await readSnapshot(restarted.server, "after-codex-config-update");
+        expect(updated.config.executionEngine).toEqual(updatedCodex);
+        expect(restarted.apps[0]?.runtime.getSessionModelSelection()).toBeUndefined();
+        const readPersistedEngine = () =>
+          restarted.store.sessionEntries({ sessionID: SESSION_ID, type: engineEntryType });
+        const persistedEngine = await readPersistedEngine();
+        expect(persistedEngine).toMatchObject([{ data: updatedCodex }]);
+
+        const ack = await requestResult(restarted.server, {
+          id: "continue-codex",
+          method: V4_METHODS.command,
+          params: {
+            commandId: "continue-codex",
+            clientId: "after-codex-config-update",
+            sessionId: SESSION_ID,
+            type: "sendText",
+            baseRevision: updated.revision,
+            baseLogEpoch: updated.logEpoch,
+            issuedAt: Date.now(),
+            payload: { text: prompt },
+          },
+        });
+        expect(commandAckSchema.parse(ack)).toMatchObject({ status: "accepted" });
+        await vi.waitFor(async () => {
+          const messages = await restarted.store.messages({ sessionID: SESSION_ID });
+          expect(messages.at(-1)).toMatchObject({
+            info: {
+              role: "assistant",
+              providerId: "codex-engine",
+              modelId: updatedCodex.modelId,
+              time: { completed: expect.any(Number) },
+            },
+            parts: expect.arrayContaining([expect.objectContaining({ type: "text", text: answer })]),
+          });
+        }, { timeout: 8_000 });
+        const requests = (await readFile(requestPath, "utf8")).trim().split("\n")
+          .map((line) => JSON.parse(line));
+        expect(requests.filter(({ method }) => method === "thread/start")).toEqual([
+          expect.objectContaining({
+            params: expect.objectContaining({ model: updatedCodex.modelId, cwd: tempRoot }),
+          }),
+        ]);
+        expect(requests.filter(({ method }) => method === "turn/start")).toEqual([
+          expect.objectContaining({
+            params: {
+              threadId: "cold-thread",
+              effort: updatedCodex.reasoningEffort,
+              input: expect.arrayContaining([expect.objectContaining({ type: "text", text: prompt })]),
+            },
+          }),
+        ]);
+        const finished = await readSnapshot(restarted.server, "after-codex-reply");
+        expect(finished.config.executionEngine).toEqual(updatedCodex);
+        expect(finished.rows.window).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ kind: "userInput", text: prompt }),
+            expect.objectContaining({ kind: "assistantText", text: answer }),
+          ]),
+        );
+        expect(restarted.apps[0]?.runtime.getSessionModelSelection()).toBeUndefined();
+        await expect(restarted.store.sessionEntries({
+          sessionID: SESSION_ID,
+          type: SESSION_ENTRY_MODEL_SELECTION,
+        })).resolves.toMatchObject([{ data: originalSelection, time: { created: 5, updated: 5 } }]);
+        await expect(readPersistedEngine()).resolves.toEqual(persistedEngine);
+      } finally {
+        await restarted.close();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 15_000);
+
+  it("补选切回的首次 ACK 丢失后，冷重试从 SQLite 返回原配置且不重写", async () => {
+    const dbPath = join(tempRoot, "sessions.db");
+    await seedPersistedSession(dbPath);
+    const codex = { kind: "codex", modelId: "gpt-fixture", reasoningEffort: "low" };
+    const oldSelection = { providerId: "glm", modelId: "removed-model" };
+    const selection = { kind: "zcode" };
+    const nativeModelSelection = {
+      providerId: "glm",
+      modelId: "glm-4.6",
+      options: { reasoningLevel: "deep" },
+    };
+    const commandId = "cold-recovery-switch";
+    const result = { type: "switchExecutionEngine", selection, nativeModelSelection };
+    const engineType = "runtime/execution_engine";
+    const factType = "v4/command_fact";
+
+    const seedStore = await createSqliteSessionStore({ dbPath });
+    try {
+      await seedStore.saveSessionEntry({
+        id: `${SESSION_ID}:execution-engine`,
+        sessionID: SESSION_ID,
+        type: engineType,
+        time: { created: 5, updated: 5 },
+        data: codex,
+      });
+      await seedStore.saveSessionEntry({
+        id: `${SESSION_ID}:runtime-model-selection`,
+        sessionID: SESSION_ID,
+        type: SESSION_ENTRY_MODEL_SELECTION,
+        time: { created: 5, updated: 5 },
+        data: oldSelection,
+      });
+    } finally {
+      seedStore.close();
+    }
+
+    async function subscribe(server: ZCodeProtocolAgentServer) {
+      const id = "open-engine-recovery";
+      await requestResult(server, {
+        id,
+        method: V4_METHODS.conversationSubscribe,
+        params: subscribeParams(SESSION_ID),
+      });
+      const frame = conversationTopicFrameSchema.parse(takeInitialFrameParams(server, id));
+      if (frame.payload.kind !== "snapshot") throw new Error("Expected snapshot frame");
+      return frame.payload.snapshot;
+    }
+
+    function readConfigRows() {
+      const db = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        return db
+          .prepare(
+            "select id, type, data, time_created, time_updated from session_entry " +
+              "where session_id = ? and type in (?, ?, ?) order by id",
+          )
+          .all(SESSION_ID, engineType, SESSION_ENTRY_MODEL_SELECTION, factType);
+      } finally {
+        db.close();
+      }
+    }
+
+    const first = await bootRealRestartedServer(dbPath);
+    const params = await (async () => {
+      try {
+        const snapshot = await subscribe(first.server);
+        expect(snapshot.config.executionEngine).toEqual(codex);
+        expect(first.apps[0]?.runtime.getSessionModelSelection()).toBeUndefined();
+        const envelope = {
+          commandId,
+          clientId: "cold-engine-client",
+          sessionId: SESSION_ID,
+          type: "switchExecutionEngine",
+          baseRevision: snapshot.revision,
+          baseLogEpoch: snapshot.logEpoch,
+          issuedAt: Date.now(),
+          payload: { selection, nativeModelSelection },
+        };
+        // 模拟接收端断线。请求已交给真实 V4 Server，首次响应不交给客户端。
+        await first.server.handleMessage({
+          id: "lost-engine-ack",
+          method: V4_METHODS.command,
+          params: envelope,
+        });
+        expect(first.apps[0]?.runtime.getExecutionEngine()).toEqual(selection);
+        return envelope;
+      } finally {
+        await first.close();
+      }
+    })();
+
+    const committed = readConfigRows();
+    expect(committed.map(({ type, data }) => [type, JSON.parse(String(data))])).toEqual([
+      [engineType, selection],
+      [SESSION_ENTRY_MODEL_SELECTION, { modelSelection: nativeModelSelection }],
+      [factType, {
+        source: "config",
+        ack: { commandId, status: "accepted", revisionAtDecision: params.baseRevision, result },
+      }],
+    ]);
+    const restarted = await bootRealRestartedServer(dbPath);
+    const atomicWrites = vi.spyOn(restarted.store, "saveSessionEntriesAtomically");
+    const entryWrites = vi.spyOn(restarted.store, "saveSessionEntry");
+    try {
+      expect(restarted.apps).toHaveLength(0);
+      const received = await requestResult(restarted.server, {
+        id: "retry-engine-ack",
+        method: V4_METHODS.command,
+        params,
+      });
+      expect(commandAckSchema.parse(received)).toEqual({
+        commandId,
+        status: "duplicate",
+        revisionAtDecision: params.baseRevision,
+        result,
+      });
+      expect(restarted.apps).toHaveLength(0);
+      const restored = await subscribe(restarted.server);
+      expect(restored.config).toMatchObject({
+        executionEngine: selection,
+        modelSelection: nativeModelSelection,
+        thought: "deep",
+      });
+      expect(atomicWrites).not.toHaveBeenCalled();
+      expect(entryWrites).not.toHaveBeenCalled();
+    } finally {
+      await restarted.close();
+    }
+    expect(readConfigRows()).toEqual(committed);
+  });
 
   it.each(["desktop-continuous", "web-remote-replayable"] as const)(
     "%s fork 回滚后的独立会话可通过真实协议冷订阅",

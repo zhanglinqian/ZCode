@@ -53,6 +53,31 @@
           "text": "upstream-e2e-ok"
         }
       }
+    },
+    {
+      "id": "codex-native-recovery-main",
+      "description": "CX06 冷恢复后使用补选模型发送。",
+      "metadata": {
+        "kind": "main",
+        "source": "synthetic",
+        "timingPolicy": "fast-text",
+        "syntheticReason": "用本地响应验证冷恢复后选择的 Provider 与模型确实执行下一轮。"
+      },
+      "maxMatches": 1,
+      "match": {
+        "method": "POST",
+        "pathIncludes": "/chat/completions",
+        "lastUserMessageIncludes": ["E2E_CODEX_NATIVE_RECOVERY"],
+        "bodyIncludes": ["engine-recovery-model"],
+        "bodyExcludes": ["Generate a concise title"]
+      },
+      "response": {
+        "statusCode": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": "data: {\"id\":\"codex-native-recovery-main\",\"object\":\"chat.completion.chunk\",\"model\":\"engine-recovery-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"CX06_NATIVE_RECOVERED\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"codex-native-recovery-main\",\"object\":\"chat.completion.chunk\",\"model\":\"engine-recovery-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+      }
     }
   ]
 }

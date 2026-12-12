@@ -1,11 +1,23 @@
-import { refreshSeededOpenAIProvidersThroughSettings } from "#e2e/helpers/custom-openai-provider";
+import { BufferReader, BufferWriter, deserialize, serialize, VSBuffer } from "@zcode/rpc";
+import { chromium, type WebSocketRoute } from "playwright-core";
+import { openMobilePairingPage, seedMobileFixtureLogin } from "#e2e/helpers/mobile-pairing";
+import { obtainUnreadPairingUrl, showMobileTaskHome, waitMobileTaskView } from "#e2e/helpers/web-remote-unread";
+import { DatabaseSync } from "node:sqlite";
+import {
+  refreshSeededOpenAIProvidersThroughSettings,
+  restartWithSeededOpenAIProviders,
+} from "#e2e/helpers/custom-openai-provider";
+import { encodeCustomModelValue } from "@zcode/shared";
+import { TID_CHAT_MODEL_SELECT_ITEM, testId } from "@zcode/shared/test-ids";
 import { removeCustomProviderFromPersonalConfig } from "#e2e/helpers/custom-openai-provider-store";
 import {
   clearAppData,
+  getE2EAppDataPaths,
+  readModelProviders,
   waitForDefaultWorkspaceReady,
   DEFAULT_WORKSPACE,
 } from "#e2e/helpers/desktop-app";
-import { access, readFile } from "node:fs/promises";
+import { access, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { reloadElectronSessionPreservingBrowserProfile } from "#e2e/helpers/e2e-electron-reload";
 import {
@@ -17,11 +29,121 @@ import {
   waitForV4ConversationState,
   selectV4TaskById,
   getV4Messages,
+  waitForLatestV4CommandAck,
   getV4ModelConfig,
+  getV4PaneSnapshot,
   approveV4Permission,
   denyV4PermissionWithFeedback,
   waitForV4PermissionDialogInComposerDock,
 } from "#e2e/helpers/v4-conversation";
+
+interface LegacyEngineHostProbe {
+  requests: number[][];
+  reply(bytes: number[]): void;
+  restore(): void;
+}
+
+declare global {
+  interface Window {
+    __legacyEngineHostProbe?: LegacyEngineHostProbe;
+  }
+}
+
+async function replayLegacyRecoveryAck(sessionId: string, providerId: string, modelId: string) {
+  const artifacts = process.env.ZCODE_E2E_ARTIFACT_DIR;
+  if (!artifacts) throw new Error("CX06 requires an isolated E2E artifact directory");
+  const before = await getV4ModelConfig();
+  await browser.execute(() => {
+    const original = MessagePort.prototype.postMessage;
+    const probe: LegacyEngineHostProbe = {
+      requests: [],
+      reply() {
+        throw new Error("CX06 recovery request not captured");
+      },
+      restore() {
+        MessagePort.prototype.postMessage = original;
+        delete window.__legacyEngineHostProbe;
+      },
+    };
+    window.__legacyEngineHostProbe = probe;
+    MessagePort.prototype.postMessage = function (message: unknown, options?: unknown) {
+      if (message instanceof Uint8Array) {
+        const wire = new TextDecoder().decode(message);
+        if (
+          wire.includes("sendConversationCommandV4") &&
+          wire.includes('"type":"switchExecutionEngine"') &&
+          wire.includes('"nativeModelSelection":')
+        ) {
+          probe.requests.push(Array.from(message));
+          probe.reply = (bytes) => {
+            this.dispatchEvent(new MessageEvent("message", { data: Uint8Array.from(bytes) }));
+          };
+          return;
+        }
+      }
+      Reflect.apply(original, this, options === undefined ? [message] : [message, options]);
+    };
+  });
+  try {
+    const confirm = $('[data-testid="native-engine-recovery-confirm"]');
+    await confirm.click();
+    const readRequests = () => browser.execute(() => window.__legacyEngineHostProbe!.requests);
+    await browser.waitUntil(async () => (await readRequests()).length === 1);
+    const [raw] = await readRequests();
+    const reader = new BufferReader(VSBuffer.wrap(Uint8Array.from(raw!)));
+    const header = deserialize(reader) as [number, number, string, string];
+    const [{ envelope }] = deserialize(reader);
+    expect(header[3]).toBe("sendConversationCommandV4");
+    expect(envelope).toMatchObject({
+      sessionId,
+      type: "switchExecutionEngine",
+      payload: {
+        selection: { kind: "zcode" },
+        nativeModelSelection: { providerId, modelId, options: { reasoningLevel: expect.any(String) } },
+      },
+    });
+
+    // 旧 Host 在执行边界只识别 selection，通用 accepted 不带完整选型或配置增量。
+    const { nativeModelSelection, ...legacyPayload } = envelope.payload;
+    expect(legacyPayload).toEqual({ selection: { kind: "zcode" } });
+    const ack = {
+      commandId: envelope.commandId,
+      status: "accepted",
+      revisionAtDecision: envelope.baseRevision,
+    };
+    const writer = new BufferWriter();
+    serialize(writer, [201, header[1]]);
+    serialize(writer, ack);
+    await browser.execute(
+      (bytes) => window.__legacyEngineHostProbe!.reply(bytes),
+      Array.from(writer.buffer.buffer),
+    );
+
+    const feedback = await browser.waitUntil(() =>
+      browser.execute(() =>
+        document.body.innerText.match(
+          /目标设备未确认已应用所选模型，请检查会话配置。|The target device did not confirm the selected model\. Check the session configuration\./u,
+        )?.[0],
+      ),
+    );
+    await confirm.waitForEnabled();
+    expect(await $('[data-testid="native-engine-recovery"]').isDisplayed()).toBe(true);
+    const projectedEngine = await $('[data-testid="execution-engine-select"]').getAttribute(
+      "data-engine-kind",
+    );
+    expect(projectedEngine).toBe("codex");
+    expect((await getV4PaneSnapshot()).sessionId).toBe(sessionId);
+    expect(await getV4ModelConfig()).toEqual(before);
+    expect(await readRequests()).toHaveLength(1);
+    await browser.saveScreenshot(join(artifacts, "cx06-legacy-host-ack.png"));
+    await writeFile(
+      join(artifacts, "cx06-legacy-host-ack.json"),
+      JSON.stringify({ sessionId, nativeModelSelection, legacyPayload, ack, feedback, projectedEngine }, null, 2),
+    );
+  } finally {
+    await browser.execute(() => window.__legacyEngineHostProbe?.restore());
+  }
+}
 
 describe("CX01 Codex engine switch projection and recovery", () => {
   after(async () => {
@@ -282,7 +404,221 @@ describe("CX01 Codex engine switch projection and recovery", () => {
     expect(restored.sessionId).toBe(sessionId);
     expect((await getV4Messages()).map((m) => m.text)).toEqual(before.map((m) => m.text));
 
-    if (process.env.FENJUE_E2E_CODEX_REAL !== "1") return;
+    if (process.env.FENJUE_E2E_CODEX_REAL !== "1") {
+      // CX06：撤下闲置模型后重启 Host。取消补选保持 Codex，随后选择合成模型验证真实发送。
+      await selectEngine("codex");
+      const nativeConfig = await getV4ModelConfig();
+      if (!nativeConfig.provider) throw new Error("CX06 missing inactive native provider");
+      const emptyCatalog = process.env.FENJUE_E2E_CODEX_EMPTY_CATALOG === "1";
+      if (emptyCatalog) {
+        // 回放夹具还会 seed 备用 Provider。只撤下当前模型会留下可选项。
+        for (const { id } of await readModelProviders()) {
+          await removeCustomProviderFromPersonalConfig(id);
+        }
+        expect(await readModelProviders()).toEqual([]);
+      } else {
+        await removeCustomProviderFromPersonalConfig(nativeConfig.provider);
+      }
+      await refreshSeededOpenAIProvidersThroughSettings([]);
+      await reloadElectronSessionPreservingBrowserProfile(browser);
+      await waitForDefaultWorkspaceReady(30_000);
+      await selectV4TaskById(sessionId);
+      const providerId = "engine-recovery-provider";
+      const modelId = "engine-recovery-model";
+      const openRecovery = async () => {
+        await picker().waitForClickable({ timeout: 30_000 });
+        expect(await picker().getAttribute("data-engine-kind")).toBe("codex");
+        await picker().click();
+        await $('[data-testid="execution-engine-option-zcode"]').click();
+        await $('[data-testid="native-engine-recovery"]').waitForDisplayed();
+      };
+      // Electron 冷重启会替换 WebDriver session，重新取得弹窗按钮，不能复用上一个 element handle。
+      const confirm = () => $('[data-testid="native-engine-recovery-confirm"]');
+      if (emptyCatalog) {
+        const artifacts = process.env.ZCODE_E2E_ARTIFACT_DIR;
+        if (!artifacts) throw new Error("CX06 requires an isolated E2E artifact directory");
+        const db = new DatabaseSync(
+          join(getE2EAppDataPaths().storageRoot, "cli", "db", "db.sqlite"),
+          { readOnly: true },
+        );
+        try {
+          const readEngine = db.prepare(
+            "select data, time_updated from session_entry where session_id = ? and type = 'runtime/execution_engine'",
+          );
+          const beforeEngine = readEngine.get(sessionId);
+          expect(JSON.parse(String(beforeEngine?.data))).toMatchObject({ kind: "codex" });
+          await openRecovery();
+          const ack = await waitForLatestV4CommandAck("switchExecutionEngine", 30_000, "failed");
+          expect(ack?.reasonCode).toBe("engine.nativeSelectionRequired");
+          const empty = $('[data-testid="native-engine-recovery-empty"]');
+          await empty.waitForDisplayed({
+            timeout: 30_000,
+            timeoutMsg: "CX06 target Host did not return a ready, empty native model directory",
+          });
+          const emptyMessage = await empty.getText();
+          expect(emptyMessage).toMatch(
+            /^(目标设备暂无可用模型，请先配置模型。|Configure an available model on the target device first\.)$/u,
+          );
+          const confirmEnabled = await confirm().isEnabled();
+          expect(confirmEnabled).toBe(false);
+          const projectedEngine = await picker().getAttribute("data-engine-kind");
+          expect(projectedEngine).toBe("codex");
+          const afterEngine = readEngine.get(sessionId);
+          expect(afterEngine).toEqual(beforeEngine);
+          await browser.saveScreenshot(join(artifacts, "cx06-empty-catalog.png"));
+          await writeFile(
+            join(artifacts, "cx06-empty-catalog.json"),
+            JSON.stringify(
+              {
+                sessionId,
+                ack,
+                emptyMessage,
+                confirmEnabled,
+                projectedEngine,
+                persistedEngine: JSON.parse(String(afterEngine?.data)),
+                persistedEntryUnchanged: true,
+              },
+              null,
+              2,
+            ),
+          );
+        } finally {
+          db.close();
+        }
+      } else {
+        await openRecovery();
+      }
+      expect(await confirm().isEnabled()).toBe(false);
+      await $('[data-testid="native-engine-recovery-cancel"]').click();
+      await $('[data-testid="native-engine-recovery"]').waitForDisplayed({ reverse: true });
+      expect(await picker().getAttribute("data-engine-kind")).toBe("codex");
+      await restartWithSeededOpenAIProviders([
+        { providerId, providerName: "Engine Recovery", modelId },
+      ]);
+      await selectV4TaskById(sessionId);
+      if (process.env.FENJUE_E2E_CODEX_MOBILE_RECOVERY === "1") {
+        const endpoint = process.env.ZCODE_WEB_REMOTE_CONTROL_URL;
+        const artifacts = process.env.ZCODE_E2E_ARTIFACT_DIR;
+        if (!endpoint || !artifacts) throw new Error("CX06 requires an isolated mobile relay");
+        const pairingUrl = await obtainUnreadPairingUrl(new URL(endpoint).origin);
+        const executablePath = process.env.ZCODE_E2E_MOBILE_BROWSER_EXECUTABLE;
+        const chrome = await chromium.launch(executablePath ? { executablePath } : { channel: "chrome" });
+        try {
+          const context = await chrome.newContext({
+            viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+          });
+          await seedMobileFixtureLogin(context);
+          const page = await context.newPage();
+          let connections = 0;
+          let disconnect: (() => Promise<void>) | undefined;
+          await page.routeWebSocket(/\/api\/v1\/remote\/ws2(?:\?|$)/u, (route: WebSocketRoute) => {
+            const relay = route.connectToServer();
+            connections++;
+            disconnect = async () => {
+              await Promise.all([
+                route.close({ code: 4001, reason: "CX06 transport interruption" }),
+                relay.close({ code: 4001, reason: "CX06 transport interruption" }),
+              ]);
+            };
+          });
+          await openMobilePairingPage(page, pairingUrl, {
+            artifactDir: artifacts, caseMarker: "CX06-mobile", phase: "cx06-mobile-pairing",
+            readySelector: '[data-testid="sidebar"], [data-mobile-page="chat"]',
+          });
+          await showMobileTaskHome(page);
+          const toggles = page.getByTestId("virtual-project-toggle");
+          for (const toggle of await toggles.all()) {
+            if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+          }
+          await page.getByTestId(`task-item-${sessionId}`).first().click();
+          const timeline = page.getByTestId("v4-timeline");
+          await timeline.getByText(E2E_REPLY_TOKEN, { exact: true }).first().waitFor();
+          await waitMobileTaskView({ taskId: sessionId, workspacePath: DEFAULT_WORKSPACE });
+          const engine = page.getByTestId("execution-engine-select");
+          await engine.locator('xpath=self::*[@data-engine-kind="codex"]').waitFor();
+          await engine.click();
+          await page.getByTestId("execution-engine-option-zcode").click();
+          await page.getByTestId("native-engine-recovery-model").click();
+          const option = page.getByTestId(testId(TID_CHAT_MODEL_SELECT_ITEM, encodeCustomModelValue(providerId, modelId)));
+          if (!(await option.isVisible()))
+            await page.locator(`[data-model-provider-key="registry-provider:${providerId}"]`).click();
+          await option.click();
+          await page.getByTestId("native-engine-recovery-confirm").click();
+          const nativeEngine = page.locator('[data-testid="execution-engine-select"][data-engine-kind="zcode"]');
+          await nativeEngine.waitFor();
+          await browser.waitUntil(async () => {
+            const model = await getV4ModelConfig();
+            return model.provider === providerId && model.model === modelId;
+          }, { timeout: 30_000 });
+          const connectionBefore = connections;
+          if (!disconnect) throw new Error("CX06 mobile relay socket missing");
+          await disconnect();
+          await browser.waitUntil(() => connections > connectionBefore, {
+            timeout: 30_000, timeoutMsg: "CX06 mobile relay did not reconnect",
+          });
+          await waitMobileTaskView({ taskId: sessionId, workspacePath: DEFAULT_WORKSPACE });
+          await nativeEngine.waitFor();
+          await timeline.getByText(E2E_REPLY_TOKEN, { exact: true }).first().waitFor();
+          await page.getByTestId("v4-composer-input").fill('E2E_CODEX_NATIVE_RECOVERY: Reply with exactly "CX06_NATIVE_RECOVERED".');
+          await page.getByTestId("v4-composer-send").click();
+          await timeline.getByText("CX06_NATIVE_RECOVERED", { exact: true }).waitFor();
+          await waitForV4AssistantMessageContaining("CX06_NATIVE_RECOVERED");
+          await waitForV4ConversationState(
+            (state) => state.sessionId === sessionId && state.state === "idle",
+            "CX06 target Host did not settle the mobile turn",
+          );
+          const db = new DatabaseSync(join(getE2EAppDataPaths().storageRoot, "cli", "db", "db.sqlite"), {
+            readOnly: true,
+          });
+          let execution;
+          try {
+            execution = db.prepare(
+              "select provider_id as providerId, model_id as modelId from model_usage where session_id = ? and query_source = 'main_turn' order by started_at desc limit 1",
+            ).get(sessionId);
+          } finally {
+            db.close();
+          }
+          expect(execution).toMatchObject({ providerId, modelId });
+          await page.screenshot({ path: join(artifacts, "cx06-mobile-recovery.png") });
+          await writeFile(join(artifacts, "cx06-mobile-recovery.json"), JSON.stringify({
+            sessionId, providerId, modelId, viewport: 390, connectionBefore, connections,
+            reply: "CX06_NATIVE_RECOVERED", execution,
+          }, null, 2));
+        } finally {
+          await chrome.close();
+        }
+        return;
+      }
+      await openRecovery();
+      await $('[data-testid="native-engine-recovery-model"]').click();
+      const model = $(
+        `[data-testid="${testId(TID_CHAT_MODEL_SELECT_ITEM, encodeCustomModelValue(providerId, modelId))}"]`,
+      );
+      if (!(await model.isDisplayed()))
+        await $('[data-model-provider-key="registry-provider:engine-recovery-provider"]').moveTo();
+      await model.waitForClickable();
+      await model.click();
+      if (process.env.FENJUE_E2E_CODEX_LEGACY_ACK === "1")
+        await replayLegacyRecoveryAck(sessionId, providerId, modelId);
+      await confirm().click();
+      await browser.waitUntil(
+        async () =>
+          (await picker().getAttribute("data-engine-kind")) === "zcode" &&
+          (await getV4ModelConfig()).model === modelId,
+      );
+      await reloadElectronSessionPreservingBrowserProfile(browser);
+      await waitForDefaultWorkspaceReady(30_000);
+      await selectV4TaskById(sessionId);
+      await browser.waitUntil(
+        async () =>
+          (await picker().getAttribute("data-engine-kind")) === "zcode" &&
+          (await getV4ModelConfig()).model === modelId,
+      );
+      expect((await getV4Messages()).map((m) => m.text)).toEqual(before.map((m) => m.text));
+      await sendV4Prompt('E2E_CODEX_NATIVE_RECOVERY: Reply with exactly "CX06_NATIVE_RECOVERED".');
+      await waitForV4AssistantMessageContaining("CX06_NATIVE_RECOVERED");
+      return;
+    }
     await selectEngine("codex");
     await browser.waitUntil(
       async () => (await picker().getAttribute("data-engine-kind")) === "codex" && (await picker().isEnabled()),

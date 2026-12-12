@@ -2,7 +2,7 @@
 // loader 每 session 只执行一次；新 transcript/marker/child/discarded 事实用 record 增量并入。
 import type { CommandAck, CommandKey } from "@zcode/shared/zcode-protocol-v4";
 
-export type PersistentCommandFactSource = "transcript" | "timeline" | "child" | "discarded";
+export type PersistentCommandFactSource = "transcript" | "timeline" | "child" | "discarded" | "config";
 
 export interface PersistentCommandIndexSeed {
   workspacePath: string;
@@ -34,6 +34,7 @@ function emptyFacts(): SessionIndex["facts"] {
     timeline: new Map(),
     child: new Map(),
     discarded: new Map(),
+    config: new Map(),
   };
 }
 
@@ -76,7 +77,7 @@ export class PersistentCommandIndex {
       pending = this.host.loadSession(sessionId).then((seed) => {
         if (!seed) return null;
         const facts = emptyFacts();
-        for (const source of ["transcript", "timeline", "child", "discarded"] as const) {
+        for (const source of ["transcript", "timeline", "child", "discarded", "config"] as const) {
           for (const ack of seed.facts?.[source] ?? []) facts[source].set(ack.commandId, ack);
         }
         return { workspaceKey: workspaceKey(seed), facts };

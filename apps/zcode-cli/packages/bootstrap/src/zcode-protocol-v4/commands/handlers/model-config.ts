@@ -11,6 +11,7 @@ import type {
 } from "@zcode/shared/zcode-protocol-v4";
 import { V4CommandNoopError } from "../../v4-gateway.js";
 import { runSessionModelConfigMutation } from "../../model-config-mutation.js";
+import { V4_COMMAND_FACT_SESSION_ENTRY } from "../../persistent-command-facts.js";
 import { requireRecord } from "../record-access.js";
 import type { V4CommandCoreHost, V4SessionRecordView } from "../types.js";
 
@@ -262,17 +263,47 @@ export async function applyRequestedSessionConfig(
   }
 }
 
-async function switchExecutionEngine(host: V4CommandCoreHost, envelope: CommandEnvelope): Promise<CommandResult | undefined> {
+async function switchExecutionEngine(
+  host: V4CommandCoreHost,
+  envelope: CommandEnvelope,
+): Promise<CommandResult | undefined> {
   const record = requireRecord(host, envelope.sessionId);
-  const { selection } = envelope.payload as CommandPayloadMap["switchExecutionEngine"];
-  const nativeSelection = record.app.runtime.getSessionModelSelection();
-  if (!nativeSelection) throw new Error("Configure a native model before switching execution engines");
-  await record.app.runtime.setExecutionEngine(selection);
-  await record.app.runtime.emitModelSelected({
-    modelSelection: nativeSelection, executionEngine: selection,
-    model: record.app.runtime.getExecutionEngineModel(),
-    traceContext: record.traceContext,
+  const { selection, nativeModelSelection } = envelope.payload as CommandPayloadMap["switchExecutionEngine"];
+  return runSessionModelConfigMutation(record.app, async () => {
+    const result: Extract<CommandResult, { type: "switchExecutionEngine" }> = {
+      type: "switchExecutionEngine",
+      selection,
+    };
+    await record.app.runtime.setExecutionEngine(selection, {
+      traceContext: record.traceContext,
+      prepareNativeSelection: selection.kind === "zcode"
+        ? () => record.app.prepareNativeEngineSelection(
+            nativeModelSelection,
+            (providerId) => ensureProviderClientReady(host, record.app.sessionId, providerId),
+          )
+        : undefined,
+      receipt: (committedNativeSelection) => {
+        if (committedNativeSelection) result.nativeModelSelection = committedNativeSelection;
+        const now = Date.now();
+        return {
+          id: `v4_command_fact:config:${record.app.sessionId}:${envelope.commandId}`,
+          sessionID: record.app.sessionId,
+          type: V4_COMMAND_FACT_SESSION_ENTRY,
+          time: { created: now, updated: now },
+          touchSession: false,
+          data: {
+            source: "config",
+            ack: {
+              commandId: envelope.commandId,
+              status: "accepted",
+              revisionAtDecision: envelope.baseRevision ?? 0,
+              ...(nativeModelSelection ? { result } : {}),
+            },
+          },
+        };
+      },
+    });
+    return nativeModelSelection ? result : undefined;
   });
-  return undefined;
 }
 export const modelConfigHandlers = { switchModelConfig, switchCollaborationMode, switchExecutionEngine };

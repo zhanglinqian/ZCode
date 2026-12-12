@@ -1990,10 +1990,36 @@ export function createConversationV4Gateway(
         : null,
     // 回落面已清零（20 命令全部原生）：supports 未命中（未知命令类型）→
     // notImplemented → ACK failed fault.command.notImplemented。
-    executeCommand: (envelope, admission) =>
-      nativeExecutor.supports(envelope.type)
-        ? nativeExecutor.execute(envelope, admission)
-        : Promise.reject(new V4CommandNotImplementedError(envelope.type)),
+    executeCommand: async (envelope, admission) => {
+      if (!nativeExecutor.supports(envelope.type))
+        throw new V4CommandNotImplementedError(envelope.type);
+      const result = await nativeExecutor.execute(envelope, admission);
+      if (envelope.type === "switchExecutionEngine" && envelope.sessionId) {
+        const record = context.sessions.get(envelope.sessionId);
+        if (record) {
+          try {
+            if (record.app.runtime.isSessionPersisted()) {
+              await persistentCommands.record(record.workspace, envelope.sessionId, "config", {
+                commandId: envelope.commandId,
+                status: "accepted",
+                revisionAtDecision: envelope.baseRevision ?? 0,
+                ...(result ? { result } : {}),
+              });
+            }
+            context.v4Gateway?.recoverCommittedEngineProjection(record.app.sessionId);
+          } catch (error) {
+            // 配置已提交。查询可重读持久回执，冷恢复仍以保存配置为准。
+            persistentCommands.invalidate(envelope.sessionId);
+            log?.warn("Committed engine configuration reconciliation failed", {
+              commandId: envelope.commandId,
+              sessionId: envelope.sessionId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+      }
+      return result;
+    },
     admitCommandInput: async (envelope, admission) => {
       // 仅隐藏 composer 不能阻止旧 child 标签页续聊。类型准入必须早于
       // ledger/输入历史写入；detached child 没有 record 时只查元数据，不激活第二个 runtime。
@@ -2038,6 +2064,7 @@ export function createConversationV4Gateway(
         ? lookupGlobalCreateSessionCommand(context.deps.sessionStore, key.commandId)
         : persistentCommands.lookup("transcript", key),
     lookupTimelineCommand: (key) => persistentCommands.lookup("timeline", key),
+    lookupConfigCommand: (key) => persistentCommands.lookup("config", key),
     lookupChildCommand: (key) => persistentCommands.lookup("child", key),
     lookupDiscardedCommand: (key) => persistentCommands.lookup("discarded", key),
     invalidatePersistentCommandFacts: (sessionId) => persistentCommands.invalidate(sessionId),

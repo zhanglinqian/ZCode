@@ -21,6 +21,13 @@
       "source": "synthetic",
       "timingPolicy": "fast-text",
       "syntheticReason": "核心断言在草稿工具栏配置、请求 body/model/thought 和 UI 回复；响应只需稳定完成并包含约定文本。"
+    },
+    {
+      "id": "codex-native-recovery-main",
+      "kind": "main",
+      "source": "synthetic",
+      "timingPolicy": "fast-text",
+      "syntheticReason": "用本地响应验证冷恢复后选择的 Provider 与模型确实执行下一轮。"
     }
   ]
 }

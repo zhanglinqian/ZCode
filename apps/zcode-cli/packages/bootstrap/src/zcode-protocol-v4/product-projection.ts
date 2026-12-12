@@ -2213,6 +2213,14 @@ export class ProductProjection {
         return this.onStreamRecoveryRetryStarted(event);
       case SessionEventType.ModelSelected:
         return this.onModelSelected(event);
+      case SessionEventType.ExecutionEngineChanged: {
+        const executionEngine = (event.payload as {
+          executionEngine: NonNullable<SessionConfigSeed["executionEngine"]>;
+        }).executionEngine;
+        return [{ op: "state.updated", patch: {
+          config: { ...this.snapshot.config, executionEngine },
+        } }];
+      }
       case SessionEventType.ModelComplete:
         return this.onModelComplete(event);
       case SessionEventType.ToolCallScheduled:

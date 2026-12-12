@@ -1463,6 +1463,44 @@ describe("SQLite session store", () => {
     }
   });
 
+  it("rolls back all engine configuration entries when a subsequent entry cannot be saved", async () => {
+    const tempRoot = await mkdtemp(join(tmpdir(), "zcode-engine-commit-"));
+    const dbPath = join(tempRoot, "session.sqlite");
+    const sessionID = createSessionId("engine-config-transaction");
+    const store = await createSqliteSessionStore({ dbPath });
+    try {
+      await store.createSession({
+        id: sessionID,
+        projectID: createProjectId("engine-config-transaction"),
+        slug: "engine-config-transaction",
+        directory: tempRoot,
+        title: "Engine configuration",
+        version: "0.1.0",
+      });
+      const entry = {
+        id: `${sessionID}:execution-engine`,
+        sessionID,
+        type: "runtime/execution_engine",
+        time: { created: 1, updated: 1 },
+        data: { kind: "codex", modelId: "fixture" },
+      };
+      await store.saveSessionEntry(entry);
+      const nextEngine = { ...entry, data: { kind: "zcode" } };
+      const receipt = { ...entry, id: "engine-config-receipt", type: "v4/command_fact" };
+
+      await expect(store.saveSessionEntriesAtomically([
+        nextEngine,
+        { ...receipt, data: 1n },
+      ])).rejects.toThrow();
+      await expect(store.sessionEntries({ sessionID })).resolves.toMatchObject([entry]);
+      await store.saveSessionEntriesAtomically([nextEngine, receipt]);
+      await expect(store.sessionEntries({ sessionID })).resolves.toMatchObject([nextEngine, receipt]);
+    } finally {
+      store.close();
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
   it("overwrites the prompt snapshot row in place, including the cleared tombstone", async () => {
     const tempRoot = await mkdtemp(join(tmpdir(), "zcode-prompt-snapshot-"));
     const dbPath = join(tempRoot, "session.sqlite");

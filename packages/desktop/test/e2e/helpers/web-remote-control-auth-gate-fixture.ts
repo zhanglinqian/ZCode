@@ -11,7 +11,11 @@ export async function prepareWebRemoteControlAuthGateFixture(options: {
   workspacePath: string;
   webUrl?: string;
 }): Promise<(() => Promise<void>) | null> {
+  const mobileEngineRecovery =
+    process.env.FENJUE_E2E_CODEX_MOBILE_RECOVERY === "1" &&
+    options.specs.some((spec) => spec.endsWith("conversation-session-codex-engine-switch.test.ts"));
   if (
+    mobileEngineRecovery ||
     options.specs.some(
       (spec) =>
         spec.endsWith("conversation-session-virtual-project-mobile.test.ts") ||
@@ -77,7 +81,7 @@ export async function prepareWebRemoteControlAuthGateFixture(options: {
       // 新回归使用独立端口；既有手机用例仍保留固定入口。
       webUrl:
         options.webUrl ??
-        (options.specs.some(
+        (mobileEngineRecovery || options.specs.some(
           (spec) =>
             spec.endsWith("conversation-session-web-remote-terminal.test.ts") ||
             spec.endsWith("conversation-session-web-remote-terminal-ssh.test.ts") ||

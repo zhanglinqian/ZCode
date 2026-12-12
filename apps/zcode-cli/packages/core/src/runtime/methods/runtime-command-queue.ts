@@ -129,9 +129,13 @@ function runtimeCommandInputId(command: RuntimeCommand): string | undefined {
   return undefined;
 }
 
-export function hasActiveOrQueuedTurnWork(this: AgentRuntimeInternal): boolean {
+export function hasActiveOrQueuedTurnWork(
+  this: AgentRuntimeInternal,
+  ownedLeaseId?: string,
+): boolean {
   return (
-    this.foregroundPromotionLease !== undefined ||
+    (this.foregroundPromotionLease !== undefined &&
+      this.foregroundPromotionLease.leaseId !== ownedLeaseId) ||
     this.activeForegroundExecution !== undefined ||
     this.runtimeCommandDrainActive ||
     this.runtimeCommandQueue.hasPending() ||
