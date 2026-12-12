@@ -11,14 +11,7 @@ const enUS: Record<string, string> = {
   "chat.engine.nativeSelectionInvalid":
     "The selected Fen Jue model is unavailable. Refresh the catalog and choose again.",
   "chat.engine.conflict": "The session configuration changed. Review it and try again.",
-  "chat.engine.recoveryUnsupported":
-    "The target device did not confirm the selected model. Check the session configuration.",
-  "chat.engine.recoveryTitle": "Choose a Fen Jue model",
-  "chat.engine.recoveryDescription":
-    "The previous Fen Jue model is unavailable. Choose a model to switch back to Fen Jue Agent.",
-  "chat.engine.chooseNativeModel": "Choose a model",
   "chat.engine.noNativeModels": "Configure an available model on the target device first.",
-  "chat.engine.nativeModelsUnavailable": "The target device’s model catalog is currently unavailable.",
 
   "codingPlan.credits.title": "Credits packs",
   "codingPlan.credits.info": "Credits usage information",

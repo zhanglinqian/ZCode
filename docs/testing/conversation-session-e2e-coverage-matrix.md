@@ -8334,3 +8334,5 @@ TIS-01、TLR-01、TLR-02（pending，未转正、未进 CI）在 Linux aarch64 E
 
 未覆盖：Windows/macOS、手机远控（远控执行侧不调用 `noteInterruptIntent`，记 `unknown`）、IM 机器人话题；`callback_failed`、
 `setup_failed` 两个原因码当前不可达（见 business-monitoring「登录结局」），没有用例。原始产物只在本机，未归档。
+
+2026-12-12 直接切回交互：替换 CX06 弹窗步骤为无弹窗直接切回；有效记录、默认、首个可用模型的优先级由 CLI 回归验证。桌面回放 1/1（`packages/desktop/.e2e-artifacts/desktop-e2e-20261212-151953-213`）覆盖空目录无弹窗且保留配置、直接切回后冷启动与新模型续聊；手机回放 1/1（`packages/desktop/.e2e-artifacts/desktop-e2e-20261212-151748-335`）覆盖目标 Host 自动选模、直切、重连及新模型请求。CLI 冷恢复 129/129 与选型定向 11/11 通过。以上弹窗证据属于历史版本，候选仍 pending。

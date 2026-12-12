@@ -10,12 +10,7 @@ const zhCN: Record<string, string> = {
   "chat.engine.codexUnavailable": "目标设备的 Codex CLI 运行时不可用。",
   "chat.engine.nativeSelectionInvalid": "所选焚诀模型已失效，请刷新目录后重选。",
   "chat.engine.conflict": "会话配置已变化，请确认后重试。",
-  "chat.engine.recoveryUnsupported": "目标设备未确认已应用所选模型，请检查会话配置。",
-  "chat.engine.recoveryTitle": "选择焚诀模型",
-  "chat.engine.recoveryDescription": "此前的焚诀模型已不可用。选定模型后即可切回焚诀 Agent。",
-  "chat.engine.chooseNativeModel": "选择模型",
   "chat.engine.noNativeModels": "目标设备暂无可用模型，请先配置模型。",
-  "chat.engine.nativeModelsUnavailable": "目标设备的模型目录暂不可用。",
 
   "codingPlan.credits.title": "加油包",
   "codingPlan.credits.info": "加油包使用说明",

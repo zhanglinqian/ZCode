@@ -1,3 +1,4 @@
+import { ProviderRegistry } from "@zcode/provider";
 import { describe, expect, it, vi } from "vitest";
 import {
   DefaultRuntimeConfig,
@@ -324,10 +325,10 @@ describe("session facade model selection", () => {
     expect(checkProvider).toHaveBeenCalledWith(modelSelection.providerId);
     checkProvider.mockClear();
     validateSelection.mockReturnValueOnce({ ok: false });
-    await expect(facade.prepareNativeEngineSelection(undefined, checkProvider)).rejects.toMatchObject({
-      reasonCode: "engine.nativeSelectionRequired",
+    await expect(facade.prepareNativeEngineSelection(undefined, checkProvider)).resolves.toEqual({
+      providerId: provider.providerId, modelId: provider.models[0]!.modelId,
+      options: { reasoningLevel: "low" },
     });
-    expect(checkProvider).not.toHaveBeenCalled();
 
     // 选择期间 Provider 目录更新。最终检查失败时没有调用普通模型写入路径。
     await expect(facade.prepareNativeEngineSelection(submitted, async () => {
@@ -485,4 +486,69 @@ it("lists and connects the current MCP configuration instead of the initial map"
   await expect(facade.connectMcpServer("old")).rejects.toThrow("not configured");
   await facade.connectMcpServer("next");
   expect(connectServer).toHaveBeenCalledWith("next", configured.next, expect.anything());
+});
+
+
+describe("native engine automatic selection", () => {
+  const first = { providerId: "first", modelId: "first-model", options: { reasoningLevel: "low" } };
+  const second = { providerId: "second", modelId: "second-model", options: { reasoningLevel: "high" } };
+  function setup(current?: ModelSelection, saved?: ModelSelection, configuredDefault?: ModelSelection) {
+    const providers = [first, second].map((selection) => ({
+      providerId: selection.providerId,
+      config: { visibility: "visible" },
+      models: [{ modelId: selection.modelId, config: {
+        optionSpecs: { reasoningLevel: { values: ["disabled", "low", "high"] } },
+      } }],
+    }));
+    const registry = new ProviderRegistry(providers as never);
+    const saveSessionEntry = vi.fn();
+    const facade = createSessionFacade({
+      configResult: { config: DefaultRuntimeConfig },
+      providerRegistry: registry, configuredDefaultModelSelection: configuredDefault,
+      runtime: { getSessionModelSelection: () => current },
+      sessionStore: { sessionEntries: async () => saved ? [{ data: saved }] : [], saveSessionEntry },
+      sessionId: createSessionId("auto-engine"),
+    } as never);
+    const ready = vi.fn(async (_providerId: string) => {});
+    return { facade, registry, providers, ready, saveSessionEntry };
+  }
+  it.each([
+    ["current", second, first, first, second],
+    ["saved", undefined, second, first, second],
+    ["default", undefined, undefined, second, second],
+    ["first registry model", undefined, undefined, undefined, first],
+    ["invalid saved and default", undefined, { ...second, modelId: "removed" }, { ...first, modelId: "removed" }, first],
+  ] as const)("uses %s without writing before Runtime commits", async (_label, current, saved, configured, expected) => {
+    const test = setup(current, saved, configured);
+    await expect(test.facade.prepareNativeEngineSelection(undefined, test.ready)).resolves.toEqual(expected);
+    expect(test.ready).toHaveBeenCalledWith(expected.providerId);
+    expect(test.saveSessionEntry).not.toHaveBeenCalled();
+  });
+  it("skips hidden and empty providers", async () => {
+    const test = setup();
+    test.registry.replace([
+      { ...test.providers[0]!, config: { visibility: "hidden" } },
+      { ...test.providers[0]!, providerId: "empty", models: [] },
+      test.providers[1]!,
+    ] as never, "fixture");
+    await expect(test.facade.prepareNativeEngineSelection(undefined, test.ready)).resolves.toEqual({
+      ...second, options: { reasoningLevel: "low" },
+    });
+  });
+  it("rejects an empty catalog and an invalid explicit selection", async () => {
+    const test = setup();
+    await expect(test.facade.prepareNativeEngineSelection({ ...first, modelId: "removed" }, test.ready))
+      .rejects.toMatchObject({ reasonCode: "engine.nativeSelectionInvalid" });
+    test.registry.replace([], "empty");
+    await expect(test.facade.prepareNativeEngineSelection(undefined, test.ready))
+      .rejects.toMatchObject({ reasonCode: "engine.nativeSelectionRequired" });
+    expect(test.ready).not.toHaveBeenCalled();
+  });
+  it("rejects a registry change during preparation without choosing another model", async () => {
+    const test = setup();
+    await expect(test.facade.prepareNativeEngineSelection(undefined, async () => {
+      test.registry.replace([test.providers[1]!] as never, "removed first");
+    })).rejects.toMatchObject({ reasonCode: "engine.nativeSelectionRequired" });
+    expect(test.saveSessionEntry).not.toHaveBeenCalled();
+  });
 });

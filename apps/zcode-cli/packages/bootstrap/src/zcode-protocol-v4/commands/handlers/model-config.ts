@@ -297,13 +297,13 @@ async function switchExecutionEngine(
               commandId: envelope.commandId,
               status: "accepted",
               revisionAtDecision: envelope.baseRevision ?? 0,
-              ...(nativeModelSelection ? { result } : {}),
+              ...(result.nativeModelSelection ? { result } : {}),
             },
           },
         };
       },
     });
-    return nativeModelSelection ? result : undefined;
+    return result.nativeModelSelection ? result : undefined;
   });
 }
 export const modelConfigHandlers = { switchModelConfig, switchCollaborationMode, switchExecutionEngine };

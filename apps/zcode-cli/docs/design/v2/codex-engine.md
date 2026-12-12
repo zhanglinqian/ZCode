@@ -138,3 +138,7 @@ Codex turn/completed(completed) → 收齐已开始条目的完成事件（≤1s
 冷恢复后原生绑定为空时，通过 V4 `switchExecutionEngine` 更新 Codex 模型和档位。下一次发送前，权威快照和 SQLite 引擎条目应已记录新配置，原生选型条目应保留。下一轮的 `thread/start` 应使用新模型，`turn/start` 应使用新档位。
 
 验收时以真实 V4 请求提交补选，在服务端提交后丢弃首次 ACK。关闭旧 Server、Runtime 和 SQLite 连接，重建 Server 后原样重试同一 `commandId`，应返回原提交的引擎、Provider、模型和档位。冷订阅应恢复同一配置，重试不得再次写入配置或命令回执。
+
+## 直接切回原生引擎（2026-12-12）
+
+普通切回不显示恢复弹窗。Session Facade 在 Runtime lease 内依次验证当前绑定、持久记录、目标 Host 默认选择；均无效时按目标 Registry 顺序取第一个可见普通供应商的第一个可用模型，并按既有规则补齐默认档位。显式提交的选择仍严格校验。空目录返回 `engine.nativeSelectionRequired`，保留 Codex。准备前后校验、最终忙碌守卫、配置事务和幂等回执保持原合同。此规则替代前述要求用户手工补选的交互。

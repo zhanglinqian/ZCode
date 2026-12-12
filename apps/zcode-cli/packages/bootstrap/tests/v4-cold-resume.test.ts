@@ -1676,7 +1676,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
   }, 15_000);
 
-  it("补选切回的首次 ACK 丢失后，冷重试从 SQLite 返回原配置且不重写", async () => {
+  it.each([false, true])("切回首次 ACK 丢失后，冷重试从 SQLite 返回原配置且不重写（自动选择=%s）", async (automatic) => {
     const dbPath = join(tempRoot, "sessions.db");
     await seedPersistedSession(dbPath);
     const codex = { kind: "codex", modelId: "gpt-fixture", reasoningEffort: "low" };
@@ -1684,8 +1684,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const selection = { kind: "zcode" };
     const nativeModelSelection = {
       providerId: "glm",
-      modelId: "glm-4.6",
-      options: { reasoningLevel: "deep" },
+      modelId: automatic ? "glm-4-air" : "glm-4.6",
+      options: { reasoningLevel: automatic ? "medium" : "deep" },
     };
     const commandId = "cold-recovery-switch";
     const result = { type: "switchExecutionEngine", selection, nativeModelSelection };
@@ -1752,7 +1752,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           baseRevision: snapshot.revision,
           baseLogEpoch: snapshot.logEpoch,
           issuedAt: Date.now(),
-          payload: { selection, nativeModelSelection },
+          payload: { selection, ...(automatic ? {} : { nativeModelSelection }) },
         };
         // 模拟接收端断线。请求已交给真实 V4 Server，首次响应不交给客户端。
         await first.server.handleMessage({
@@ -1797,7 +1797,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       expect(restored.config).toMatchObject({
         executionEngine: selection,
         modelSelection: nativeModelSelection,
-        thought: "deep",
+        thought: nativeModelSelection.options.reasoningLevel,
       });
       expect(atomicWrites).not.toHaveBeenCalled();
       expect(entryWrites).not.toHaveBeenCalled();

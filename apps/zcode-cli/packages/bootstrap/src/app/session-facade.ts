@@ -30,7 +30,7 @@ import {
 } from "@zcode/core";
 import { resolveLocale } from "@zcode/i18n";
 import { isHighspeedProviderId } from "@zcode/shared";
-import { normalizeModelSelection, type ModelSelection } from "@zcode/provider";
+import { completeNewModelSelection, normalizeModelSelection, type ModelSelection } from "@zcode/provider";
 import { listMcpServerStatuses } from "../mcp-config.js";
 import { loadSessionTranscriptFromStore } from "../session-transcript.js";
 import { getLocaleConfigPath } from "./locale-selection.js";
@@ -661,15 +661,38 @@ export function createSessionFacade(deps: CreateSessionFacadeDeps): SessionFacad
       };
     },
     prepareNativeEngineSelection: async (requested, ensureProviderReady) => {
-      const selection =
-        requested ??
-        readUserModelSelection(deps) ??
-        await readSessionModelSelection(deps.sessionStore, deps.sessionId);
+      const isValid = (selection: ModelSelection | undefined): selection is ModelSelection =>
+        !!selection && !isHighspeedProviderId(selection.providerId) &&
+        deps.providerRegistry.validateSelection(selection).ok;
+      let selection = requested;
+      if (!requested) {
+        // 用户主动切回时按记录、Host 默认、目录顺序恢复；不能让失效旧记录继续锁死引擎。
+        const current = readUserModelSelection(deps);
+        if (isValid(current)) selection = current;
+        else {
+          const saved = await readSessionModelSelection(deps.sessionStore, deps.sessionId);
+          selection = [saved, deps.configuredDefaultModelSelection].find(isValid);
+        }
+        if (!selection) {
+          const view = deps.providerRegistry.getView();
+          for (const provider of view.providers) {
+            if (provider.config.visibility === "hidden" || isHighspeedProviderId(provider.providerId)) continue;
+            for (const model of provider.models) {
+              const candidate = completeNewModelSelection(view, {
+                providerId: provider.providerId, modelId: model.modelId,
+              });
+              if (isValid(candidate)) {
+                selection = candidate;
+                break;
+              }
+            }
+            if (selection) break;
+          }
+        }
+      }
       const reasonCode = requested ? "engine.nativeSelectionInvalid" : "engine.nativeSelectionRequired";
       const invalid = () => Object.assign(new Error("Select an available native model"), { reasonCode });
-      if (!selection || isHighspeedProviderId(selection.providerId) ||
-          !deps.providerRegistry.validateSelection(selection).ok)
-        throw invalid();
+      if (!isValid(selection)) throw invalid();
       await ensureProviderReady(selection.providerId);
       // Provider 准备期间 Registry 可能已被刷新，事务必须以当前完整选型为准。
       if (!deps.providerRegistry.validateSelection(selection).ok) throw invalid();

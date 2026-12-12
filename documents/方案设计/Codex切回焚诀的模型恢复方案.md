@@ -20,65 +20,34 @@
 
 12 月 11 日 14:20:27 的压缩请求使用的是 Codex 适配模型。流式摘要先因历史附件原件不可用而失败，随后回退到非流式请求，触发适配器的流式执行约束。主回合随后完成。该日志支持这一次压缩失败的因果链，压缩处理留在原有专项中调查。
 
-## 推荐方案
+## 当前产品规则（2026-12-12：去掉恢复弹窗）
 
-用户在原 Agent 选择器点「焚诀 Agent」时，优先使用当前 Host Registry 验证通过的原生选型。若已保存选型失效，保持 Codex 可用，在此次切换流程中调用已有原生模型选择组件。用户确认有效 Provider、模型和所需档位后，一次提交选型与引擎切换。取消、目录为空、选型验证失败或提交前冲突时，继续显示当前权威配置。
+用户在原 Agent 选择器点击「焚诀 Agent」后直接提交切换，不再显示模型补选弹窗。选择由目标 Host 的 Session Facade 在 Runtime 独占 lease 内准备，Renderer 不维护恢复选择状态。
 
-| 场景 | Host / Runtime 行为 |
-| --- | --- |
-| 切向焚诀，保存的选型仍有效 | 复用该选型。若 Runtime 尚未绑定，按完整选型重新绑定。 |
-| 切向焚诀，选型失效或缺失 | 返回可恢复原因码。提交替代选型时，重新校验其当前 Registry 归属、Provider 准备状态、模型及档位。目录为空时提示先配置可用模型。 |
-| 切向 Codex 或调整 Codex 模型、档位 | 校验目标 Codex 运行时和选型。闲置的原生绑定无需就绪。原生保存值保留；Codex 的模型 ID 只写入 Codex 配置。 |
-| 前台运行、排队、后台任务、owner/lease 冲突或 revision 过期 | 继续由目标 Runtime 和现有 V4 admission 裁决。保留状态并反馈实际拒绝原因。 |
-
-单纯加回旧 ID 依赖实际路由、档位和 Registry 重新就绪，只能作为经验证后的临时恢复手段。自动按同名模型替换可能改变 Provider 路由。先切到焚诀再要求选模型会让会话进入已切换但无法发送的状态。仅改 toast 能解释失败，恢复流程仍缺一步。
-
-## 接口、状态所有者和提交顺序
-
-- 保留 V4 `switchExecutionEngine` 入口和已有引擎选型字段。提议为切向焚诀的请求增加可选的完整原生 `ModelSelection`，由命令 schema 严格校验。兼容缺省字段的现有客户端；实现前验证新客户端访问旧 Host 时收到明确结果，避免旧 Host 丢弃补选字段后被客户端误认成恢复成功。
-- Renderer 只持有恢复选择过程中的临时输入。已生效状态以目标会话 snapshot 为准。Host 沿用现有会话路由和 Registry；模型目录、校验、写入使用同一 Host 和会话身份，远程链路延续 `workspaceIdentity` 与 `remoteSessionId`。
-- Runtime 是配置提交的所有者。沿用 config barrier 与 CAS，和常规模型配置写入使用同一会话串行边界，在独占 foreground promotion lease 内完成最终守卫及提交。抽取或复用已有完整选型校验流程。`app.setModel` 与 `setExecutionEngine` 目前各自更新状态，直接顺序调用会留下半次修改。
-- 持久会话的原生选择与引擎条目须有同一次 durable commit。现有 [Store 单条写入接口](../../apps/zcode-cli/packages/adapters/src/storage/session-store/sqlite-session-store.ts#L838) 无法提供此保证。提议在 Store port 增加会话配置的事务写入能力，沿用现有 entry 和恢复格式。草稿只在同一会话内更新内存，由现有首发持久化流程落库。
-- 投影需要一次发布完整的新配置。现有 [`ModelSelected` reducer](../../apps/zcode-cli/packages/bootstrap/src/zcode-protocol-v4/product-projection.ts#L5997) 需要 `modelSelection`。切向焚诀可在同一次配置事件中发布已校验选型和引擎。Codex 配置变化需支持缺少原生绑定的事件形态，并延续协议、实时投影和重放的兼容性。禁止伪造原生选型以满足 schema。
-- 首版实现门槛是明确提交点、幂等键和投影恢复合同。提交前失败保留旧配置。提交后发布、ACK 丢失或进程退出时，使用已提交配置及同一命令事实恢复或重新物化权威投影，避免重复写入和把已提交结果当作未提交。实现前核对现有命令回执、冷合并与 replay 能否覆盖这个窗口。若回执与配置目前不能一起确认，应在同一事务写入可关联命令的提交事实，并验证重放。
+- 显式完整选型（兼容已有协议调用方）必须严格验证，非法时拒绝，不自动替换。
+- 普通切回依次使用：有效的当前原生绑定、有效的持久原生记录、有效的目标 Host 配置默认模型；没有有效记录或默认时，按 Registry 顺序取第一个可见普通供应商的第一个可用模型。跳过隐藏、Highspeed、空供应商和无法补齐合法档位的模型。
+- 已有完整选型保留档位；自动选择新模型沿用现有默认档位规则。切回后可在输入框原有模型选择器调整。
+- 没有可用模型时返回 `engine.nativeSelectionRequired`，提示先配置模型并保留 Codex。Provider 准备期间目录变化、任务占用或 CAS 冲突时拒绝本次切换，不继续尝试其他模型掩盖失败。
+- Runtime 继续作为唯一配置提交者，原子保存原生模型、引擎与命令事实。保留 owner/lease、revision、幂等、提交后投影恢复和旧协议字段。目标 Host Registry 是唯一目录源，不读取客户端本机目录。
 
 ```mermaid
 sequenceDiagram
-    participant UI as Composer
+    participant UI as 桌面 continuous / 手机 replayable
     participant Host as 目标 Host / V4
     participant RT as Session Runtime
-    participant Store as 会话存储
-    UI->>Host: switchExecutionEngine + 会话 revision
-    Host->>RT: 当前 owner 路由、串行化及最终守卫
-    alt 切向焚诀且缺少有效选型
-        RT-->>UI: 结构化 ACK，当前引擎仍为 Codex
-        Note over UI: 用户选定有效原生模型
-        UI->>Host: 重取当前 revision，提交引擎与完整选型
-        Host->>RT: 重新校验及获取独占 lease
+    participant Store as SQLite
+    UI->>Host: switchExecutionEngine(zcode)，当前 revision
+    Host->>RT: CommandInbox / config barrier / owner 路由
+    RT->>Host: lease 内准备有效记录 → 默认 → 首个可用模型
+    alt 无可用模型或准备失败
+        Host-->>UI: 失败回执，保留 Codex
+    else 准备成功且最终守卫通过
+        RT->>Store: 同事务保存选型、引擎、commandId 回执
+        RT-->>UI: 权威配置（桌面连续事件 / 手机快照与补帧）
     end
-    RT->>Store: 持久会话事务提交配置及可恢复的命令事实
-    RT-->>Host: 更新 Runtime 事实并发布配置投影
-    Host-->>UI: ACK 与权威 snapshot
 ```
 
-## 错误反馈与验收
-
-已有 [V4 网关](../../apps/zcode-cli/packages/bootstrap/src/zcode-protocol-v4/v4-gateway.ts#L2889) 能将领域 `reasonCode` 放入 ACK。为原生选择缺失、提交选择无效、会话忙碌、Codex 不可用、操作冲突分别返回稳定原因码，UI 映射为本地化文案；未知错误使用通用提示，技术详情保留在诊断侧。诊断记录命令名、命令 ID、会话 ID、目标引擎种类和拒绝码，方便关联截图和单次请求。
-
-实施先更新双向切换规格及 [现有桌面 E2E](../../packages/desktop/test/e2e/conversation-session/models/manual-review/pending/conversation-session-codex-engine-switch.test.ts)。验收使用隔离数据根和合成 Provider，在不触碰真实会话的条件下记录命令、ACK、配置投影及冷恢复结果。
-
-| 验收场景 | 预期 |
-| --- | --- |
-| 正常双向切换、Codex 模型与档位切换、草稿首发 | 保持既有语义与同一会话历史。草稿切换期间不创建正式任务。 |
-| 移除闲置原生选型后冷启动 | Codex 仍可发送和调整自身配置。点击切回先得到明确原因；取消和目录为空时保留 Codex。 |
-| 选择有效模型切回，再次冷启动并续聊 | 最终配置同时包含焚诀引擎和所选原生模型。下一轮确实由目标模型执行。 |
-| 旧 Host 忽略补选字段并返回缺少完整选型的 accepted | 明确提示目标设备未确认所选模型。当前权威配置仍从 Host 投影读取。 |
-| 选择期间 Registry 变化、任务入队、后台占用、stale revision、重复命令 | 校验以提交时事实为准。确定性拒绝保留原配置，重复请求不会重复提交。 |
-| 提交前写入失败、提交后投影或 ACK 中断 | 持久配置只出现完整旧态或完整新态。重试可查明结果；冷启动和重连由权威配置收敛。 |
-| 桌面 `desktop-continuous` 与手机 `web-remote-replayable` | 桌面连续投影与手机断线重放分别验收。跨端指向同一 Host/会话，且不会读本机替代目录。 |
-
-原始故障只读复核见上文。截图对应点击仍缺关联 ACK。
-
+验收：有效原选择优先；失效或无记录时默认优先；默认失效时首个供应商首个模型；空目录无弹窗且 Codex 不变；准备中 Registry 变化拒绝；忙碌与事务回滚保留旧态；桌面直接切回后冷恢复并用新模型续聊；手机直接切回、断线重连与新模型续聊。以下历史补选弹窗验证只代表上一版本，不作为当前交互验收。
 
 ## 施工验证
 
@@ -90,7 +59,7 @@ sequenceDiagram
 
 macOS 隔离桌面回放 1/1 通过，退出码 0。用例在 Renderer 的 Host RPC 边界捕获实际补选请求，重放旧 Host 忽略 `nativeModelSelection` 时的 `accepted` 回执。回执匹配同一 `commandId`，缺少 `result`，且回放未推送配置增量。客户端显示「目标设备未确认已应用所选模型，请检查会话配置。」，补选弹窗保持打开，同一会话仍显示 Codex。撤去注入后，从同一弹窗重试，当前 Host 应用选型，冷重启后同一会话使用所选模型续聊。
 
-在标准 CX01/CX06 隔离桌面回放命令上增加 `FENJUE_E2E_CODEX_LEGACY_ACK=1` 可复现。产物目录为 `packages/desktop/.e2e-artifacts/desktop-e2e-20261212135130289-p78124-3c65e4b8da1b34e1/`，含 `summary.md`、`cx06-legacy-host-ack.json` 和 `cx06-legacy-host-ack.png`。
+此弹窗专用注入入口随直接切回交互移除，以下仅保留历史证据。产物目录为 `packages/desktop/.e2e-artifacts/desktop-e2e-20261212135130289-p78124-3c65e4b8da1b34e1/`，含 `summary.md`、`cx06-legacy-host-ack.json` 和 `cx06-legacy-host-ack.png`。
 
 ### 撤下原生 Provider 后继续 Codex
 
@@ -127,3 +96,14 @@ SQLite 中引擎、原生选型和配置回执各一条。重试与冷订阅均�
 重放 CX01/CX06 时同时设置 `FENJUE_E2E_CODEX_EMPTY_CATALOG=1` 和 `FENJUE_E2E_CODEX_MOBILE_RECOVERY=1`。后者启用现有本地测试登录，避免冷启动时无模型的未登录实例停在登录页。将 `config/provider/zcode-builtin.json` 复制到新临时目录，在副本中置空 `config.providerConfigRules` 的 `providerRules` 和 `templateRules`，保留模型规则并通过 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` 指向该副本。测试在建立历史后移除隔离实例内的全部个人 Provider，继续使用 common 和 CX01/CX06 的 case-local replay fixture。
 
 产物目录 `packages/desktop/.e2e-artifacts/desktop-e2e-20261212123109057-p60672-43099c58cf0f60d1/`，含 `summary.md`、`cx06-empty-catalog.json`、`cx06-empty-catalog.png` 和 `cx06-mobile-recovery.json`。
+
+## 无弹窗直接切回验证
+
+- 自动选模定向回归 8/8，通过有效当前记录、持久记录、Host 默认、首个模型、无效记录与默认、隐藏及空供应商、空目录、显式非法选择和准备期间 Registry 变化。与现有 model selection 回归组合 11/11 通过。
+- V4 网关 116 项、完整冷恢复 129 项通过。自动及显式选择均覆盖首次 ACK 丢失后关闭真实 SQLite、重建 Server 并用同一 commandId 重试；自动分支选择夹具目录第一模型 `glm-4-air / medium`，回执、SQLite 和冷订阅一致且无重复写入。并行构建期间完整文件曾有三条超时，独立复跑在原阈值下 129/129 通过，没有放宽断言。
+- 桌面隔离回放 1/1 通过：`packages/desktop/.e2e-artifacts/desktop-e2e-20261212-151953-213`。空目录显示提示、无弹窗、Codex 与 SQLite 不变；补入合成供应商后直接切回、冷重启、同会话使用新模型续聊。
+- 手机 Web 隔离回放 1/1 通过：`packages/desktop/.e2e-artifacts/desktop-e2e-20261212-151748-335`。390px 浏览器直接切回，无恢复弹窗，relay 连接数 1 → 2 后续聊完成。`model_usage` 确认目标 Host 使用 `engine-recovery-provider / engine-recovery-model`。已查看截图。
+- 复现桌面分支：沿用 CX01/CX06 隔离回放，启用 `FENJUE_E2E_CODEX_EMPTY_CATALOG=1 FENJUE_E2E_CODEX_MOBILE_RECOVERY=1 FENJUE_E2E_CODEX_DESKTOP_RECOVERY=1`；手机分支不设置最后一个开关。空 builtin 副本和 case-local replay fixture 沿用上述空目录准备方式。
+- 根 `pnpm typecheck`、Bootstrap 与 E2E 类型检查、`pnpm lint`、架构检查和差分空白检查通过。Lint 为 1449 个已有告警、0 错误；已复核本次切换回调的 Hooks 依赖，无新增诊断。fixture check 通过，仍有真实 Codex 分支既有 marker 未匹配警告。
+- Session Facade 全文件复跑为 15 通过、1 失败：既有 `timeout reports failure but retains store until the actual owner drain completes` 仍在 5 秒超时；本次选模相关 11 项均通过，未改关闭流程或超时断言。
+- 本轮未生成或发布新安装包，未提交代码；候选仍为 manual-review/pending，未做新版本实体设备安装验收。
