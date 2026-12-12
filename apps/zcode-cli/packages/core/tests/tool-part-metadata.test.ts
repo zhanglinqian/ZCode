@@ -49,3 +49,44 @@ describe("completed tool part metadata", () => {
     );
   });
 });
+
+// 会话导出 Markdown（documents/方案设计/会话导出Markdown方案.md §2.2、§4 1b）：
+// 原件定位键只有 store 写入成功才有。truncate 策略与落盘失败都没有 uri，此时不能伪造一个。
+describe("completed tool part serialization metadata", () => {
+  const serializationBase = {
+    content: "preview",
+    originalBytes: 5_000_000,
+    returnedBytes: 30_000,
+    truncated: true,
+    budgetStrategy: "artifact" as const,
+  };
+
+  it("persists artifactUri when the store returned one", () => {
+    const metadata = completedToolPartMetadata({
+      ...result("Bash", "x"),
+      serialization: {
+        ...serializationBase,
+        artifactPath: "/data/cli/artifacts/sess_1/call_Bash-tool-result-a1.txt",
+        artifactUri: "zcode-artifact://sess_1/tool-result-a1",
+      },
+    });
+    expect(metadata.serialization).toEqual({
+      truncated: true,
+      originalBytes: 5_000_000,
+      returnedBytes: 30_000,
+      budgetStrategy: "artifact",
+      artifactPath: "/data/cli/artifacts/sess_1/call_Bash-tool-result-a1.txt",
+      artifactUri: "zcode-artifact://sess_1/tool-result-a1",
+    });
+  });
+
+  it("omits artifactUri when no store artifact was written", () => {
+    // 截断发生了但原件没落盘：只有 artifactPath 可能来自工具输出对象，与 store 无关。
+    const metadata = completedToolPartMetadata({
+      ...result("Read", "x"),
+      serialization: { ...serializationBase, budgetStrategy: "truncate" },
+    });
+    expect(metadata.serialization).not.toHaveProperty("artifactUri");
+    expect(metadata.serialization).not.toHaveProperty("artifactPath");
+  });
+});

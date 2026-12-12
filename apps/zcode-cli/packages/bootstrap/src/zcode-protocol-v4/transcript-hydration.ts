@@ -33,6 +33,7 @@ import {
   SessionEventType,
   STREAM_RECOVERY_DISCARDED_ERROR_NAME,
 } from "@zcode/contracts";
+import type { CompletedToolPartMetadata } from "@zcode/contracts";
 import {
   getConversationModelOnlyTurnTriggerSource,
   getConversationMessageProjectionPolicy,
@@ -71,6 +72,28 @@ type PushEvent = (
 ) => void;
 
 type TurnResultForHydration = "success" | "cancelled" | "error_during_execution";
+
+/**
+ * 把 part 上已落库的 serialization 还原为 ToolCallResult.result 的截断字段。
+ *
+ * 修复原因：这几个字段一直写在 part.metadata.serialization 里，但冷恢复合成事件时只带回
+ * display，于是重启后的会话不知道哪些工具输出被截过、原件在 artifact store 的哪个位置。
+ * 会话导出要据它取回原件（documents/方案设计/会话导出Markdown方案.md §2.2）。
+ * 缺失的 part（上线前的数据）返回空对象，不能凭空补出 truncated 或空 uri。
+ */
+function serializationResultFields(
+  serialization: CompletedToolPartMetadata["serialization"],
+): Record<string, unknown> {
+  if (!serialization) return {};
+  return {
+    truncated: serialization.truncated,
+    originalBytes: serialization.originalBytes,
+    returnedBytes: serialization.returnedBytes,
+    budgetStrategy: serialization.budgetStrategy,
+    ...(serialization.artifactPath ? { artifactPath: serialization.artifactPath } : {}),
+    ...(serialization.artifactUri ? { artifactUri: serialization.artifactUri } : {}),
+  };
+}
 
 interface AssistantSynthesisState {
   toolCallCount: number;
@@ -925,6 +948,7 @@ function synthesizeToolPart(
           success: true,
           content: part.state.output,
           ...(persistedMetadata?.display ? { display: persistedMetadata.display } : {}),
+          ...serializationResultFields(persistedMetadata?.serialization),
         },
       },
       turnId,
@@ -945,6 +969,7 @@ function synthesizeToolPart(
             type: "fault.runtime.toolFailed",
             message: part.state.error,
           },
+          ...serializationResultFields(persistedMetadata?.serialization),
         },
       },
       turnId,

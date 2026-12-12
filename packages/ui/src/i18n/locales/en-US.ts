@@ -10310,6 +10310,63 @@ const enUS: Record<string, string> = {
   "voiceInput.error.failed": "Speech recognition failed. Try again.",
   ...requestSecurityMessagesEnUS,
   "pairedDevices.code.qr": "Scan this pairing code on your phone",
+  // Export conversation as Markdown (documents/方案设计/会话导出Markdown方案.md)
+  "taskList.exportMarkdown": "Export as Markdown",
+  "conversationExport.label.user": "User",
+  "conversationExport.label.assistant": "Assistant",
+  "conversationExport.label.reasoning": "Reasoning",
+  "conversationExport.label.reasoningWithDuration": "Reasoning ({seconds}s)",
+  "conversationExport.label.toolCall": "Tool call",
+  "conversationExport.label.toolInput": "Input",
+  "conversationExport.label.toolOutput": "Output",
+  "conversationExport.label.subagent": "Subagent",
+  "conversationExport.label.turn": "Turn {index}",
+  "conversationExport.label.attachments": "Attachments",
+  "conversationExport.label.attachmentEntry": "{name} ({mime}, {bytes})",
+  "conversationExport.label.outputTruncatedUnavailable":
+    "Tool output was truncated; original size {bytes}, the full output cannot be recovered.",
+  "conversationExport.label.outputPartiallyLost":
+    "The tool output became unavailable partway through; the code block below is incomplete.",
+  "conversationExport.label.outputBashTruncated":
+    "The command output was too long; the following is only the beginning. The full output is saved on this machine: {path}",
+  "conversationExport.label.toolInProgress": "In progress",
+  "conversationExport.label.toolError": "Error: {code} — {message}",
+  "conversationExport.label.toolCancelled": "Cancelled",
+  "conversationExport.label.assistantInterrupted": "Response interrupted",
+  "conversationExport.label.assistantFailed": "Response failed",
+  "conversationExport.label.inputOrigin": "Source: {origin}",
+  "conversationExport.label.unreadableRow":
+    "This row cannot be read by the current version (type: {kind})",
+  "conversationExport.label.turnStats":
+    "Took {activeSeconds}s · {outputTokens} tokens · +{additions} −{deletions} ({files} files)",
+  "conversationExport.marker.compact": "Context compaction ({origin}, {status})",
+  "conversationExport.marker.forkNotice": "Forked from {sessionId} (row {rowId})",
+  "conversationExport.marker.forkCreated": "Forked to session {sessionId}",
+  "conversationExport.marker.modelChange": "Model changed: {from} → {to}",
+  "conversationExport.marker.worktreeCreated": "Worktree created: {path}",
+  "conversationExport.marker.goalSet": "Goal: {objective}",
+  "conversationExport.marker.goalVerify": "Goal check #{iteration}: {outcome}{detail}",
+  "conversationExport.marker.retry": "Retry #{attempt} ({reason})",
+  "conversationExport.marker.checkpointRestored": "Checkpoint restored: {checkpointId}",
+  "conversationExport.hook.summary": "Hook: {event} ({state})",
+  "conversationExport.hook.execution": "{name} ({state}, {outcome}, {seconds}s)",
+  "conversationExport.artifact.entry": "Artifact: {name} ({type}, {bytes}, sha256 {sha256})",
+  "conversationExport.subagent.unavailable":
+    "The subagent session {sessionId} cannot be read right now.",
+  "conversationExport.subagent.omitted":
+    "Subagent session {sessionId} was omitted (nesting limit reached).",
+  "conversationExport.header.meta":
+    "> Exported: {exportedAt} · Workspace: {workspace} · Session ID: {sessionId}",
+  "conversationExport.toast.started": "Exporting as Markdown…",
+  "conversationExport.toast.progress": "{written} written",
+  "conversationExport.toast.succeeded": "Exported \"{title}\"",
+  "conversationExport.toast.showInFileManager": "Show in file manager",
+  "conversationExport.toast.failed": "Export failed: {error}",
+  "conversationExport.toast.unavailable":
+    "Exporting as Markdown is not available in this environment.",
+  "conversationExport.toast.alreadyRunning": "This task is already being exported.",
+  "conversationExport.toast.remoteNotReady":
+    "The remote workspace is not connected yet; cannot export right now.",
 };
 
 export default enUS;

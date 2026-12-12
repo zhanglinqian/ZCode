@@ -85,6 +85,7 @@ import type {
   V4ConversationWorkflowRunEventsResult,
   V4ConversationWorkflowRunsResult,
   V4ConversationRowsRangeResult,
+  V4ConversationToolOutputReadResult,
   CodexModelCatalog,
   WorkspaceConfigState,
   WorkspaceConfigTopicFrame,
@@ -134,6 +135,8 @@ import {
   v4ConversationWorkflowRunNodeResultResultSchema,
   v4ConversationWorkflowRunWorkspaceParamsSchema,
   v4ConversationWorkflowRunWorkspaceResultSchema,
+  v4ConversationToolOutputReadParamsSchema,
+  v4ConversationToolOutputReadResultSchema,
   WORKFLOW_WORKSPACE_LIMITS,
   WORKFLOW_RUN_EVENTS_PAGE_LIMITS,
   v4ConversationWorkflowRunEventsParamsSchema,
@@ -484,6 +487,18 @@ export interface V4GatewayHost {
     sessionId: string,
     input: { runId: string; artifactId: string; version: number },
   ): Promise<DynamicWorkflowRunArtifactBytes | undefined>;
+  /**
+   * 按 offset/limit 读工具结果原件的一片（会话导出）。**本端口不做授权**：调用前网关必须在
+   * 该会话的权威投影里确认 toolCallId 存在，并用**行上**的 `output.truncated.artifactUri` 作为 uri。
+   * 宿主回 `undefined` = store 不支持分片读 / 文件不存在。
+   */
+  readToolResultArtifactRange?(
+    sessionId: string,
+    input: { uri: string; offset: number; limit: number },
+  ): Promise<
+    | { bytes: Uint8Array; contentType: string; totalBytes: number; nextOffset: number | null }
+    | undefined
+  >;
   /**
    * workflow run 的工作区 transcript：两条一起在场、
    * 一起缺席。授权在宿主侧（run 属于本会话）；拒绝与未知都回 `undefined`。
@@ -2113,6 +2128,69 @@ export class ConversationV4Gateway {
       mediaType: artifact.mediaType,
       totalBytes,
       nextOffset: end < totalBytes ? end : null,
+    });
+  }
+
+  /**
+   * 工具结果原件的分片（会话导出取回被截断的大工具输出）：一次一块、≤ 512 KiB。
+   *
+   * **授权全在这里**，三步缺一不可：
+   *   1. 定位到的 publisher 必须是 `sessionId` 这个会话的（冷会话走与 rowsRange 相同的恢复管线）；
+   *   2. `toolCallId` 必须出现在该会话的**权威投影**里；
+   *   3. 读取用的 uri 只能取自**行上的** `output.truncated.artifactUri`。
+   * renderer 传来的 toolCallId 只用于查行，绝不成为路径；它从不携带 uri 或路径。
+   *
+   * 查行必须用 `publisher.getSnapshot().rows.window`——投影内部快照的窗口是**全量行**
+   * （`conversationRowsRange` 就是在它上面游标分页的）。不能用 `getWireSnapshot()`：
+   * 它在打帧边界把同一份行截成尾部 60 行（`conversationWireSnapshot` 的 `slice(-limit)`）。
+   * 现有附件授权 `resolveReadableMediaAttachment` 搜的是下发窗口，照抄它只能命中最近
+   * 几十行里的工具调用，长会话里绝大多数原件会查不到。
+   *
+   * 三种失败（不是本会话 / 行上无定位键 / store 缺文件）归一成 `{ state: "unavailable" }`：
+   * 对调用方是同一个业务事实，归一后也不告诉越权者猜中了哪一半。
+   * `offset` 越界不是错误：由 store 返回空块 + `nextOffset: null`。
+   */
+  async toolOutputRead(rawParams: unknown): Promise<V4ConversationToolOutputReadResult> {
+    const params = v4ConversationToolOutputReadParamsSchema.parse(rawParams);
+    if (!this.host.readToolResultArtifactRange) {
+      return { state: "unavailable" };
+    }
+    const existingReady = this.readyFlights.get(params.sessionId);
+    const publisher = this.historyOpenings.has(params.sessionId)
+      ? await this.historyOpenings.get(params.sessionId)!.history
+      : this.publishers.get(params.sessionId)?.getSnapshot().runtimeInitialization?.status ===
+          "failed"
+        ? this.publishers.get(params.sessionId)!
+        : existingReady
+          ? await existingReady
+          : !this.hasLiveConversation(params.sessionId)
+            ? await this.ensureColdReadyPublisher(params.sessionId, undefined, params.workspace)
+            : await this.hydratePublisher(params.sessionId);
+    // 权威投影的全量行（见上方关于不能用下发窗口的说明）。
+    const row = publisher
+      .getSnapshot()
+      .rows.window.find(
+        (candidate): candidate is Extract<typeof candidate, { kind: "toolCall" }> =>
+          candidate.kind === "toolCall" && candidate.toolCallId === params.toolCallId,
+      );
+    const artifactUri = row?.output?.truncated?.artifactUri;
+    if (!artifactUri) {
+      return { state: "unavailable" };
+    }
+    const chunk = await this.host.readToolResultArtifactRange(params.sessionId, {
+      uri: artifactUri,
+      offset: params.offset,
+      limit: params.limit,
+    });
+    if (!chunk) {
+      return { state: "unavailable" };
+    }
+    return v4ConversationToolOutputReadResultSchema.parse({
+      state: "chunk",
+      dataBase64: Buffer.from(chunk.bytes).toString("base64"),
+      contentType: chunk.contentType,
+      totalBytes: chunk.totalBytes,
+      nextOffset: chunk.nextOffset,
     });
   }
 

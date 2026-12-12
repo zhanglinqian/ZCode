@@ -27,6 +27,9 @@ export function completedToolPartMetadata(result: ToolExecutionResult): Complete
         ...(result.serialization.artifactPath
           ? { artifactPath: result.serialization.artifactPath }
           : {}),
+        ...(result.serialization.artifactUri
+          ? { artifactUri: result.serialization.artifactUri }
+          : {}),
       }
     : undefined;
   return {

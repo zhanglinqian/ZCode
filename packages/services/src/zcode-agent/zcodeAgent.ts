@@ -136,6 +136,7 @@ import type {
   V4ConversationWorkflowRunEventsResult,
   V4ConversationWorkflowRunArtifactDataResult,
   V4ConversationWorkflowRunArtifactReadResult,
+  V4ConversationToolOutputReadResult,
   V4ConversationWorkflowRunArtifactsResult,
   V4ConversationWorkflowRunNodeResultResult,
   V4ConversationWorkflowRunWorkspaceResult,
@@ -530,6 +531,17 @@ export interface ZCodeAgentConversationWorkflowRunArtifactReadParams extends ZCo
   artifactId: string;
   version: number;
   offset: number;
+  limit: number;
+}
+
+/**
+ * 工具结果原件的分片（会话导出取回被截断的大工具输出），一次一块（≤ 512 KiB）。
+ * 只传 toolCallId：原件定位键由 CLI 从该会话权威投影的行上读取，调用方不携带 uri 或路径。
+ */
+export interface ZCodeAgentConversationToolOutputReadParams extends ZCodeAgentSessionTarget {
+  toolCallId: string;
+  offset: number;
+  /** 1..attachmentChunkMaxBytes（512 KiB）。 */
   limit: number;
 }
 
@@ -1056,6 +1068,13 @@ export interface IZCodeAgentService {
   conversationWorkflowRunArtifactReadV4(
     params: ZCodeAgentConversationWorkflowRunArtifactReadParams,
   ): Promise<V4ConversationWorkflowRunArtifactReadResult>;
+  /**
+   * 工具结果原件的分片；授权在 CLI 侧（toolCallId 须在本会话权威投影里且行上带原件定位键）。
+   * 不满足时返回 `{ state: "unavailable" }`，不是错误。
+   */
+  conversationToolOutputReadV4(
+    params: ZCodeAgentConversationToolOutputReadParams,
+  ): Promise<V4ConversationToolOutputReadResult>;
   /** dwf 工作区 transcript 的清单。 */
   conversationWorkflowRunWorkspaceV4(
     params: ZCodeAgentConversationWorkflowRunWorkspaceParams,

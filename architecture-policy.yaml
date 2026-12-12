@@ -2945,3 +2945,14 @@ exceptions:
     rule: unmanaged-new-file
     paths: [packages/desktop/src/main/desktopWindowTransform.ts]
     reason: v4.2.0 已合入的 Linux 窗口缩放/拖动状态跟踪器（commit 3f367f4680），位于既有的 desktopWindowChrome.ts 同目录并仅由其调用以在非拖动期间移除外壳 clip-path；原提交漏登架构例外，不新增模块边界，接管整个 desktop 主进程目录不在本次开源同步范围内。
+  - id: conversation-export-markdown-unmanaged-new-files
+    rule: unmanaged-new-file
+    paths:
+      - packages/ui/src/conversation-export/collectConversationExport.ts
+      - packages/ui/src/conversation-export/exportFileName.ts
+      - packages/ui/src/conversation-export/exportLabels.ts
+      - packages/ui/src/conversation-export/renderConversationMarkdown.ts
+      - packages/ui/src/conversation-export/saveConversationExport.ts
+      - packages/ui/src/conversation-export/useConversationExport.ts
+      - packages/desktop/src/main/exportFileTransaction.ts
+    reason: 会话导出为 Markdown（documents/方案设计/会话导出Markdown方案.md）。UI 侧六个文件是只读的取数编排与纯函数渲染，经既有的 acquireWorkspaceConnection 与 v4/conversation/rowsRange、toolOutputRead、attachmentReadRange 取数，入口挂在既有的 TaskActionMenuContent 与分组侧栏菜单上，不新增状态 owner；main 侧 exportFileTransaction 是分块写入事务，形状照附件上传的 begin/chunk/commit/abort，与既有 desktopSaveFile.ts 同目录。接管 packages/ui/src 与 packages/desktop/src/main 两个未受管模块各自需要独立的边界重构，不属于本次范围。

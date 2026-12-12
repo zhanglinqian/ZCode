@@ -373,6 +373,27 @@ export interface SaveFileResult {
   success: boolean;
 }
 
+/** 会话导出写入事务：文件分块落到系统下载目录（documents/方案设计/会话导出Markdown方案.md §3d）。 */
+export type ExportFileBeginResult =
+  | { success: true; exportId: string }
+  /** invalid_file_name / no_sender_window / open_failed */
+  | { success: false; error: string; detail?: string };
+
+export type ExportFileChunkResult =
+  | { success: true; receivedChunks: number }
+  /** invalid_chunk_payload / chunk_too_large / chunk_out_of_order / chunk_conflict / write_failed / export_not_found */
+  | { success: false; error: string };
+
+export type ExportFileCommitResult =
+  | { success: true; path: string }
+  /** commit_failed / export_not_found */
+  | { success: false; error: string; detail?: string };
+
+/** abort 尽力而为：exportId 无效或事务已结束都不算错误。 */
+export interface ExportFileAbortResult {
+  success: boolean;
+}
+
 export interface PrintPageToPdfResult {
   success: boolean;
   /** PDF 字节；success 时存在 */
@@ -881,6 +902,23 @@ export interface IPlatformService {
 
   /** 桌面通过原生另存为对话框写入；Web 在当前浏览器发起下载。 */
   saveFile?(payload: SaveFileRequest): Promise<SaveFileResult>;
+
+  /**
+   * 会话导出的分块写入事务（仅桌面端）。与 saveFile 的区别：不弹对话框、不设总量上限，
+   * 内容分片写入系统下载目录，目录由 main 自取——**入参不接受任何路径**。
+   * 四个方法成组出现：begin 拿 exportId → 逐片 chunk → commit 落成最终文件；任一步失败或
+   * 放弃时调 abort，main 删除临时文件。
+   */
+  exportFileBegin?(payload: { fileName: string }): Promise<ExportFileBeginResult>;
+  exportFileChunk?(payload: {
+    exportId: string;
+    /** 从 0 起严格递增；重发刚写入的那一片（字节相同）是幂等成功。 */
+    chunkIndex: number;
+    /** 独立 ArrayBuffer（非更大 buffer 的视图），解码后 ≤ 512 KiB。 */
+    data: ArrayBuffer;
+  }): Promise<ExportFileChunkResult>;
+  exportFileCommit?(payload: { exportId: string }): Promise<ExportFileCommitResult>;
+  exportFileAbort?(payload: { exportId: string }): Promise<ExportFileAbortResult>;
 
   /**
    * 用 Chromium 打印引擎把当前 webContents 的 print 媒体版面输出为 PDF（矢量文本）。

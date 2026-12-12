@@ -1,0 +1,533 @@
+// 会话导出的取数编排（非 React）。只读：不订阅、不下发命令、不建第二条写入路径。
+//
+// 产出是按文档顺序排好的文本片段（AsyncGenerator）：调用方拿到一片就写一片，整份 Markdown
+// 从头到尾不在内存里攒齐。两类「大内容」都不经渲染器整段拼接，由这里顺序展开：
+//   - 工具输出原件：渲染器在该行正文位置留占位符，这里逐块取回、解码、直写
+//   - 子代理会话：在配对的 Agent 工具行之后递归展开，子会话同样逐片产出
+import { PROTOCOL_V4_LIMITS } from "@zcode/shared/zcode-protocol-v4";
+import type {
+  ConversationRow,
+  SubagentRow,
+  ToolCallRow,
+} from "@zcode/shared/zcode-protocol-v4";
+import { pairSubagentRows } from "@/v4/conversationAssistantWorkItems.js";
+import type { AssistantWorkRow } from "@/v4/conversationTurnFlowItems.js";
+import type { ConversationAttachmentReadParams, ConversationTransport } from "@/v4/transport.js";
+import {
+  STREAMED_ARTIFACT_FENCE,
+  STREAMED_ARTIFACT_PLACEHOLDER,
+  renderConversationRows,
+  type ConversationExportLabels,
+  type RenderedToolContent,
+} from "./renderConversationMarkdown.js";
+
+/** 递归深度上限（顶层 = 1）与子会话总数上限；超限在对应位置写明，不静默截断。 */
+export const SUBAGENT_MAX_DEPTH = 8;
+export const SUBAGENT_MAX_SESSIONS = 200;
+/** 运行中的会话边导边涨：翻页水位不一致时整批重取的次数上限。 */
+const MAX_ROWS_PAGINATION_ATTEMPTS = 2;
+/** 原件与附件的分块大小（协议同一常量）。 */
+const READ_CHUNK_BYTES = PROTOCOL_V4_LIMITS.attachmentChunkMaxBytes;
+
+export interface ConversationExportScope {
+  workspacePath: string;
+  workspaceIdentity?: string;
+  remoteSessionId?: string;
+}
+
+/** 编排层需要的全部用语。文档正文标签来自渲染器；以下几条是取数过程中的说明/省略文案。 */
+export interface ConversationExportCollectLabels extends ConversationExportLabels {
+  /** {sessionId}；Agent 行配对到了子会话，但读不到它的行。 */
+  subagentUnavailable: string;
+  /** {sessionId}；达到深度或总数上限，子会话内容未展开。 */
+  subagentOmitted: string;
+  /** 工具原件读到一半消失，下面的内容不完整。 */
+  outputPartiallyLost: string;
+}
+
+export interface ConversationExportRequest {
+  scope: ConversationExportScope;
+  sessionId: string;
+  /** 用户可见标题（文档 H1）。 */
+  title: string;
+  labels: ConversationExportCollectLabels;
+  /** 顶层文档头（导出时间 / 工作区 / 会话 ID），排在标题之后；由调用方按界面语言拼好。 */
+  headerMeta: string;
+  signal?: AbortSignal;
+}
+
+/** 导出器对传输面的依赖（= ConversationTransport 的只读子集，便于测试注入）。 */
+export type ConversationExportTransport = Pick<
+  ConversationTransport,
+  "rowsRange" | "toolOutputRead" | "attachmentReadRange"
+>;
+
+/** 取数失败、或会话在重试上限内持续变化。调用方据此中止并清理临时文件。 */
+export class ConversationExportCollectError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "ConversationExportCollectError";
+    this.code = code;
+  }
+}
+
+const TERMINAL_TOOL_STATUSES = new Set<ToolCallRow["status"]>([
+  "success",
+  "error",
+  "cancelled",
+]);
+
+function isAssistantWorkRow(row: ConversationRow): row is AssistantWorkRow {
+  return row.kind !== "turnHeader" && row.kind !== "userInput";
+}
+
+function scopeParams(scope: ConversationExportScope) {
+  return {
+    workspacePath: scope.workspacePath,
+    ...(scope.workspaceIdentity ? { workspaceIdentity: scope.workspaceIdentity } : {}),
+    ...(scope.remoteSessionId ? { remoteSessionId: scope.remoteSessionId } : {}),
+  };
+}
+
+function decodeBase64(value: string): Uint8Array {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
+}
+
+function fill(template: string, values: Record<string, string | number>): string {
+  return template.replace(/\{(\w+)\}/gu, (match, key: string) =>
+    Object.hasOwn(values, key) ? String(values[key]) : match,
+  );
+}
+
+// ── 翻页 ──
+
+/** 翻页取全一个会话的行。水位（atRevision / atLogEpoch）跨页不一致 → 整批重取，最多两次。 */
+async function loadAllRows(
+  transport: ConversationExportTransport,
+  scope: ConversationExportScope,
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<ConversationRow[]> {
+  for (let attempt = 1; attempt <= MAX_ROWS_PAGINATION_ATTEMPTS; attempt += 1) {
+    try {
+      return await loadAllRowsOnce(transport, scope, sessionId, signal);
+    } catch (error) {
+      const changed =
+        error instanceof ConversationExportCollectError && error.code === "rows_changed";
+      if (!changed || attempt === MAX_ROWS_PAGINATION_ATTEMPTS) {
+        throw error;
+      }
+    }
+  }
+  // 循环必在内部 return 或 throw；这里只为类型完备。
+  throw new ConversationExportCollectError("rows_unstable", "unreachable");
+}
+
+// 与 conversationShareService.loadAllRows 同一翻页形状，差异只在水位不一致时：
+// 分享直接拒绝（发出去的必须是一致快照），导出整批重取（运行中任务允许导出快照）。
+async function loadAllRowsOnce(
+  transport: ConversationExportTransport,
+  scope: ConversationExportScope,
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<ConversationRow[]> {
+  const pages: ConversationRow[][] = [];
+  let beforeRowId: number | undefined;
+  let logEpoch: string | undefined;
+  let revision: number | undefined;
+  for (;;) {
+    signal?.throwIfAborted();
+    const result = await transport.rowsRange({
+      ...scopeParams(scope),
+      sessionId,
+      ...(beforeRowId === undefined ? {} : { beforeRowId }),
+      limit: PROTOCOL_V4_LIMITS.rowsRangeMaxLimit,
+    });
+    if (
+      (logEpoch !== undefined && result.atLogEpoch !== logEpoch) ||
+      (revision !== undefined && result.atRevision !== revision)
+    ) {
+      throw new ConversationExportCollectError("rows_changed", "Conversation changed while paging");
+    }
+    logEpoch = result.atLogEpoch;
+    revision = result.atRevision;
+    pages.unshift(result.rows);
+    if (!result.hasMore) break;
+    const firstRowId = result.rows[0]?.rowId;
+    if (firstRowId === undefined || firstRowId === beforeRowId) {
+      throw new ConversationExportCollectError(
+        "pagination_stalled",
+        "Conversation row pagination did not advance",
+      );
+    }
+    beforeRowId = firstRowId;
+  }
+  return pages.flat();
+}
+
+// ── 工具输出原件 ──
+
+/**
+ * streamToolArtifact 的终态。
+ * - complete：原件读完。
+ * - unavailable：**一块都没让出**就发现读不到（首块即 unavailable / 空原件 0 字节除外）。
+ *   此时调用方还没写出任何东西，可以整行改按「不可恢复」渲染。
+ * - lost：已经让出部分正文后原件消失。此时代码块已开头，调用方必须把围栏闭合并标注。
+ */
+type ArtifactStreamResult = "complete" | "unavailable" | "lost";
+
+/**
+ * 读完整一个工具输出原件，每取回一块就解码让出（调用方立刻写盘，不在内存里攒整份）。
+ * 原件按 UTF-8 解码；非 UTF-8 字节由 TextDecoder 替换成 U+FFFD，导出不因二进制输出失败。
+ * 结果用返回值表达而不是「是否让出过」：空原件（0 字节）合法，不能被当成读不到。
+ */
+async function* streamToolArtifact(
+  transport: ConversationExportTransport,
+  scope: ConversationExportScope,
+  sessionId: string,
+  toolCallId: string,
+  signal?: AbortSignal,
+): AsyncGenerator<string, ArtifactStreamResult, void> {
+  let offset = 0;
+  let totalBytes: number | undefined;
+  const decoder = new TextDecoder();
+  for (;;) {
+    signal?.throwIfAborted();
+    const chunk = await transport.toolOutputRead({
+      ...scopeParams(scope),
+      sessionId,
+      toolCallId,
+      offset,
+      limit: READ_CHUNK_BYTES,
+    });
+    signal?.throwIfAborted();
+    if (chunk.state === "unavailable") {
+      // 首块就读不到：调用方尚未写出任何东西，可整行改按不可恢复渲染。
+      // 中途才读不到：部分正文已写出、代码块已开头，调用方需闭合围栏并标注。
+      return offset === 0 ? "unavailable" : "lost";
+    }
+    totalBytes ??= chunk.totalBytes;
+    const bytes = decodeBase64(chunk.dataBase64 ?? "");
+    const nextOffset = offset + bytes.byteLength;
+    if (chunk.totalBytes !== totalBytes) {
+      throw new ConversationExportCollectError(
+        "artifact_changed_during_read",
+        "Tool output artifact changed while reading",
+      );
+    }
+    if (chunk.nextOffset !== null && chunk.nextOffset !== nextOffset) {
+      throw new ConversationExportCollectError(
+        "artifact_offset_mismatch",
+        "Tool output artifact chunk offset mismatch",
+      );
+    }
+    const text = decoder.decode(bytes, { stream: true });
+    if (text) yield text;
+    if (chunk.nextOffset === null) {
+      const tail = decoder.decode();
+      if (tail) yield tail;
+      if (nextOffset !== totalBytes) {
+        throw new ConversationExportCollectError(
+          "artifact_truncated",
+          "Tool output artifact ended before its declared size",
+        );
+      }
+      return "complete";
+    }
+    if (bytes.byteLength === 0) {
+      throw new ConversationExportCollectError(
+        "artifact_empty_chunk",
+        "Tool output artifact returned an empty chunk",
+      );
+    }
+    offset = chunk.nextOffset;
+  }
+}
+
+/** 一行工具调用的原件导出方式。只在终态判定：进行中的行还没有完整的输出事实。 */
+function truncatedBytesForTerminalRow(row: ToolCallRow): number | undefined {
+  const truncated = row.output?.truncated;
+  if (!truncated || !TERMINAL_TOOL_STATUSES.has(row.status)) return undefined;
+  return truncated.totalBytes;
+}
+
+// ── 附件图片 ──
+
+/**
+ * 分块读完一个图片附件，编成 data URL。图片必须整体内嵌，无法逐块直写，所以这一处攒在内存。
+ * 读到一半发现不一致（大小/类型变了、offset 错位、空块）返回 undefined：不内嵌，不阻断导出。
+ */
+async function readAttachmentDataUrl(
+  transport: ConversationExportTransport,
+  params: ConversationAttachmentReadParams,
+): Promise<string | undefined> {
+  let offset = 0;
+  const parts: Uint8Array[] = [];
+  let totalBytes: number | undefined;
+  let mediaType: string | undefined;
+  for (;;) {
+    params.signal?.throwIfAborted();
+    const result = await transport.attachmentReadRange({
+      ...params,
+      offset,
+      limit: READ_CHUNK_BYTES,
+    });
+    params.signal?.throwIfAborted();
+    totalBytes ??= result.totalBytes;
+    mediaType ??= result.mediaType;
+    const nextOffset = offset + result.bytes.byteLength;
+    if (
+      result.totalBytes !== totalBytes ||
+      result.mediaType !== mediaType ||
+      (result.nextOffset !== null && result.nextOffset !== nextOffset) ||
+      nextOffset > result.totalBytes
+    ) {
+      return undefined;
+    }
+    parts.push(result.bytes);
+    if (result.nextOffset === null) {
+      if (nextOffset !== totalBytes) return undefined;
+      const bytes = new Uint8Array(totalBytes);
+      let writeOffset = 0;
+      for (const part of parts) {
+        bytes.set(part, writeOffset);
+        writeOffset += part.byteLength;
+      }
+      // base64 必须按字节算：btoa 只认 Latin-1 字符串。
+      let binary = "";
+      for (const byte of bytes) binary += String.fromCharCode(byte);
+      return `data:${mediaType};base64,${btoa(binary)}`;
+    }
+    if (result.bytes.byteLength === 0) return undefined;
+    offset = result.nextOffset;
+  }
+}
+
+/** 行上的附件里挑出图片，逐个读成 data URL。读不到的图片不阻断导出，只是不内嵌。 */
+async function collectImageDataUrls(
+  transport: ConversationExportTransport,
+  scope: ConversationExportScope,
+  sessionId: string,
+  rows: readonly ConversationRow[],
+  signal?: AbortSignal,
+): Promise<Map<string, string>> {
+  const dataUrls = new Map<string, string>();
+  for (const row of rows) {
+    if (row.kind !== "userInput") continue;
+    for (const [index, attachment] of (row.attachments ?? []).entries()) {
+      const mime = attachment.mime.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+      if (!mime.startsWith("image/")) continue;
+      signal?.throwIfAborted();
+      // 授权全在 CLI 侧：target 与 attachmentIndex 取自权威行本身，不是 renderer 自报。
+      // entityId 在旧快照上缺省；缺省时不带 target，CLI 走 ref-only 兼容分支（图片在该分支内放行）。
+      const dataUrl = await readAttachmentDataUrl(transport, {
+        sessionId,
+        ref: attachment.previewRef ?? attachment.ref,
+        mediaType: attachment.mime,
+        ...(row.entityId ? { target: { rowId: row.rowId, entityId: row.entityId } } : {}),
+        attachmentIndex: index,
+        ...(signal ? { signal } : {}),
+      }).catch(() => undefined);
+      if (dataUrl) dataUrls.set(`${row.rowId}\0${index}`, dataUrl);
+    }
+  }
+  return dataUrls;
+}
+
+/** 把一片渲染结果按原件占位符切成 [头, 尾]；不含占位符时尾为空串。 */
+function splitAroundArtifactPlaceholder(markdown: string): [string, string] {
+  const index = markdown.indexOf(STREAMED_ARTIFACT_PLACEHOLDER);
+  if (index < 0) return [markdown, ""];
+  return [
+    markdown.slice(0, index),
+    markdown.slice(index + STREAMED_ARTIFACT_PLACEHOLDER.length),
+  ];
+}
+
+function isRecoverableToolRow(row: ToolCallRow): boolean {
+  return (
+    truncatedBytesForTerminalRow(row) !== undefined &&
+    row.output?.truncated?.artifactUri !== undefined
+  );
+}
+
+/** 内部片段：continuation = true 表示它是上一片的延续（同一行内），拼接时前面不空行。 */
+interface Draft {
+  text: string;
+  continuation: boolean;
+}
+
+/**
+ * 导出一个会话：产出按文档顺序的 Markdown 片段，片段之间空一行（与整会话渲染的
+ * parts.join("\n\n") 一致）。流式原件的头 / 各块 / 尾属于同一行，之间不空行。
+ */
+export async function* collectConversationExport(
+  transport: ConversationExportTransport,
+  request: ConversationExportRequest,
+): AsyncGenerator<string, void, void> {
+  const { scope, labels, signal } = request;
+  const visitedSessionIds = new Set<string>([request.sessionId]);
+  let expandedSessions = 0;
+
+  async function* collectSession(
+    sessionId: string,
+    depth: number,
+  ): AsyncGenerator<Draft, void, void> {
+    signal?.throwIfAborted();
+    const rows = await loadAllRows(transport, scope, sessionId, signal);
+    // 与界面同一份配对（按 parentToolCallId 精确配对）：决定哪些 Agent 行后面展开子会话。
+    const { subagentByAgentToolRowId, claimedSubagentRowIds } = pairSubagentRows(
+      rows.filter(isAssistantWorkRow),
+    );
+    const toolContent = new Map<string, RenderedToolContent>();
+    for (const row of rows) {
+      if (row.kind !== "toolCall") continue;
+      if (isRecoverableToolRow(row)) toolContent.set(row.toolCallId, { streamed: true });
+      else {
+        const truncatedUnavailableBytes = truncatedBytesForTerminalRow(row);
+        if (truncatedUnavailableBytes !== undefined) {
+          toolContent.set(row.toolCallId, { truncatedUnavailableBytes });
+        }
+      }
+    }
+    // 没配对到 Agent 行的 subagent 行：有 childSessionId 也无法按界面语义归位，原位写明。
+    const orphanSubagentNotes = new Map<number, string>();
+    for (const row of rows) {
+      if (row.kind !== "subagent" || claimedSubagentRowIds.has(row.rowId)) continue;
+      orphanSubagentNotes.set(row.rowId, row.summaryText);
+    }
+    const imageDataUrls = await collectImageDataUrls(transport, scope, sessionId, rows, signal);
+
+    for (const piece of renderConversationRows({
+      rows,
+      labels,
+      depth,
+      ...(depth === 1 ? { title: request.title, headerMeta: request.headerMeta } : {}),
+      toolContent,
+      imageDataUrls,
+      orphanSubagentNotes,
+    })) {
+      const { row } = piece;
+      if (row?.kind === "toolCall" && toolContent.get(row.toolCallId)?.streamed) {
+        const [head, tail] = splitAroundArtifactPlaceholder(piece.markdown);
+        const stream = streamToolArtifact(transport, scope, sessionId, row.toolCallId, signal);
+        let next = await stream.next();
+        if (next.done) {
+          // 一个正文片都没让出就结束了：unavailable（读不到）或 complete（空原件）。
+          if (next.value === "unavailable") {
+            // 还什么都没写出 → 整行按「已截断、原件不可恢复」渲染，不留半截代码块。
+            toolContent.set(row.toolCallId, {
+              truncatedUnavailableBytes: truncatedBytesForTerminalRow(row),
+            });
+            yield* rerenderRow(row, rows, depth, toolContent, imageDataUrls, orphanSubagentNotes);
+            continue;
+          }
+          if (head) yield { text: head, continuation: false };
+          if (tail) yield { text: tail, continuation: true };
+        } else {
+          // 首块可读：此后才写 head（含代码块开头），再逐块写正文。
+          if (head) yield { text: head, continuation: false };
+          for (;;) {
+            yield { text: next.value, continuation: true };
+            next = await stream.next();
+            if (next.done) break;
+          }
+          if (next.value === "lost") {
+            // 部分正文已写出、代码块已开头：闭合并标注，不让后面的文档被吞进代码块。
+            yield { text: `\n${STREAMED_ARTIFACT_FENCE}\n`, continuation: true };
+            yield {
+              text: `> ⚠ ${fill(labels.outputPartiallyLost, {})}`,
+              continuation: false,
+            };
+          } else if (tail) {
+            yield { text: tail, continuation: true };
+          }
+        }
+      } else {
+        yield { text: piece.markdown, continuation: false };
+      }
+      // 配对的子会话在 Agent 工具行之后展开（占位符机制只用于原件，见文件头）。
+      if (row?.kind === "toolCall") {
+        const subagent = subagentByAgentToolRowId.get(row.rowId);
+        if (subagent) yield* expandSubagent(subagent, depth);
+      }
+    }
+  }
+
+  function* rerenderRow(
+    row: ToolCallRow,
+    rows: readonly ConversationRow[],
+    depth: number,
+    toolContent: ReadonlyMap<string, RenderedToolContent>,
+    imageDataUrls: ReadonlyMap<string, string>,
+    orphanSubagentNotes: ReadonlyMap<number, string>,
+  ): Generator<Draft, void, void> {
+    // 复用逐行渲染器，只取这一行的那一片。它是 head 的延续（同一行内不空行）。
+    const iter = renderConversationRows({
+      rows,
+      labels,
+      depth,
+      toolContent,
+      imageDataUrls,
+      orphanSubagentNotes,
+    });
+    for (const piece of iter) {
+      if (piece.row === row) {
+        yield { text: piece.markdown, continuation: true };
+        return;
+      }
+    }
+  }
+
+  async function* expandSubagent(
+    subagent: SubagentRow,
+    depth: number,
+  ): AsyncGenerator<Draft, void, void> {
+    const childSessionId = subagent.childSessionId;
+    if (!childSessionId) return;
+    if (visitedSessionIds.has(childSessionId)) return; // 防环：同一子会话只展开一次
+    visitedSessionIds.add(childSessionId);
+    if (depth + 1 > SUBAGENT_MAX_DEPTH || expandedSessions >= SUBAGENT_MAX_SESSIONS) {
+      yield { text: `> ${fill(labels.subagentOmitted, { sessionId: childSessionId })}`, continuation: false };
+      return;
+    }
+    expandedSessions += 1;
+    try {
+      yield* collectSession(childSessionId, depth + 1);
+    } catch (error) {
+      // 单个子会话读不到不拖垮整份导出：在对应位置写明，继续。
+      if (error instanceof ConversationExportCollectError || isRowsReadFailure(error)) {
+        yield {
+          text: `> ${fill(labels.subagentUnavailable, { sessionId: childSessionId })}`,
+          continuation: false,
+        };
+        return;
+      }
+      throw error;
+    }
+  }
+
+  // 最外层是唯一负责片段分隔的地方：行与行之间空一行，行内延续原样相接。
+  let started = false;
+  for await (const draft of collectSession(request.sessionId, 1)) {
+    if (!draft.text) continue;
+    if (started && !draft.continuation) yield "\n\n";
+    yield draft.text;
+    started = true;
+  }
+  // 文件以换行结尾（POSIX 文本文件惯例；末行恰好是流式原件时原件自身可能不以 \n 结束）。
+  if (started) yield "\n";
+}
+
+/** 子会话行读取失败的形态：CLI 的 proto.* / fault.* 业务错误。AbortSignal 的中止不在此列。 */
+function isRowsReadFailure(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.name === "AbortError") return false;
+  return /^(proto|fault)\./u.test(error.message);
+}

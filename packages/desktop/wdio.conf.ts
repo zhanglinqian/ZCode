@@ -711,6 +711,10 @@ process.env.ZCODE_E2E_RUN_ID = E2E_RUN_ID;
 process.env.ZCODE_DATA_BASE_DIR = E2E_HOME_DIR;
 process.env.ZCODE_DESKTOP_APPLICATION_NAME = "ZCode E2E";
 process.env.ZCODE_DESKTOP_HOME_DIR = E2E_HOME_DIR;
+// 修复原因：macOS 上 downloads 目录按登录用户解析，既不跟随 HOME 也不跟随 home 覆盖
+// （实测 Electron 44.7.0）。会话导出不弹对话框直接落 downloads，不显式隔离就会把测试
+// 导出写进开发者真实的 ~/Downloads。指进隔离 home，随 home 一起清理。
+process.env.ZCODE_DESKTOP_DOWNLOADS_DIR = resolve(E2E_HOME_DIR, "Downloads");
 process.env.ZCODE_DESKTOP_USE_ELECTRON_DEFAULT_USER_DATA = "1";
 // 修复原因：从 ZCode 客户端拉起的 shell 里带有应用自身环境（ZCODE_ENV=production、
 // ZCODE_BASE_URL=https://zcode.z.ai）。它们会被 onPrepare 的 agent 构建读走并固化进产物，

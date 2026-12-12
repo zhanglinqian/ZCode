@@ -261,6 +261,12 @@ export class ReplaceableConversationTransport implements ConversationTransport {
     return this.current.attachmentReadRange(params);
   }
 
+  toolOutputRead(
+    params: Parameters<ConversationTransport["toolOutputRead"]>[0],
+  ): ReturnType<ConversationTransport["toolOutputRead"]> {
+    return this.current.toolOutputRead(params);
+  }
+
   onFrame(listener: FrameListener): () => void {
     this.frameListeners.add(listener);
     this.bindFrameListener();

@@ -3106,6 +3106,8 @@ export class ProductProjection {
     const next: ToolCallRow = {
       ...row,
       status,
+      // 后台任务通知只带一段有界的摘要正文，没有执行器层的截断事实可透传，所以这里
+      // 刻意不产出 output.truncated：通知文本本身不是被截断的原件。
       ...(content
         ? {
             output: buildToolOutput({ success: status === "success", content }, parsed.toolUseId),

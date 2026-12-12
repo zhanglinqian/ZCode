@@ -1614,6 +1614,27 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
             }) =>
               dynamicWorkflowRunPort.readArtifact!(input.runId, input.artifactId, input.version),
           }),
+      // 工具结果原件的分片读（会话导出）。授权在网关：它先在本会话权威投影里找到 toolCall 行、
+      // 取**行上**的 output.truncated.artifactUri，再调这里；本方法只按 uri 读字节。
+      // 能力缺席条件：store 是可选成员，方法不在时本能力不注册。
+      ...(typeof artifactStore.readToolResultArtifactRange !== "function"
+        ? {}
+        : {
+            readToolResultArtifactRange: async (input: {
+              uri: string;
+              offset: number;
+              limit: number;
+            }) => {
+              const chunk = await artifactStore.readToolResultArtifactRange!(input);
+              if (!chunk) return undefined;
+              return {
+                bytes: chunk.bytes,
+                contentType: chunk.contentType,
+                totalBytes: chunk.totalBytes,
+                nextOffset: chunk.nextOffset,
+              };
+            },
+          }),
       // workflow run 的工作区 transcript：两条一起
       // 注册、一起缺席，理由同产物的三条。
       ...(dynamicWorkflowRunPort === undefined ||

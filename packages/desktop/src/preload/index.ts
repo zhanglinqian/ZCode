@@ -102,6 +102,10 @@ import type {
   SaveCliMcpToUserDirectoryRequest,
   SaveFileRequest,
   SaveFileResult,
+  ExportFileAbortResult,
+  ExportFileBeginResult,
+  ExportFileChunkResult,
+  ExportFileCommitResult,
   PrintPageToPdfResult,
   MicrophoneAccessResetResult,
   MicrophoneAccessResult,
@@ -444,6 +448,24 @@ contextBridge.exposeInMainWorld("zcode", {
   /** 通过 main process 的原生另存为对话框明确落盘 */
   saveFile: (payload: SaveFileRequest): Promise<SaveFileResult> =>
     ipcRenderer.invoke(PlatformChannels.SaveFile, payload),
+  /** 会话导出写入事务：在系统下载目录建临时文件，返回 exportId（不弹对话框） */
+  exportFileBegin: (payload: { fileName: string }): Promise<ExportFileBeginResult> =>
+    ipcRenderer.invoke(PlatformChannels.ExportFileBegin, payload),
+  /** 会话导出写入事务：追加一片（独立 ArrayBuffer，≤ 512 KiB） */
+  exportFileChunk: (payload: {
+    exportId: string;
+    chunkIndex: number;
+    data: ArrayBuffer;
+  }): Promise<ExportFileChunkResult> =>
+    ipcRenderer.invoke(PlatformChannels.ExportFileChunk, payload),
+  /** 会话导出写入事务：把临时文件落成最终文件，返回路径 */
+  exportFileCommit: (payload: {
+    exportId: string;
+  }): Promise<ExportFileCommitResult> =>
+    ipcRenderer.invoke(PlatformChannels.ExportFileCommit, payload),
+  /** 会话导出写入事务：中止并删除临时文件 */
+  exportFileAbort: (payload: { exportId: string }): Promise<ExportFileAbortResult> =>
+    ipcRenderer.invoke(PlatformChannels.ExportFileAbort, payload),
   /** 将当前页面的 print 媒体版面导出为 PDF（Chromium 打印引擎，矢量文本） */
   printPageToPdf: (): Promise<PrintPageToPdfResult> =>
     ipcRenderer.invoke(PlatformChannels.PrintToPdf),

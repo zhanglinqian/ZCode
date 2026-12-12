@@ -810,6 +810,14 @@ export function createZCodeAgentConnectionScope(
         withTrustedConnection(params, forwardedConnection(params)),
       );
     },
+    async conversationToolOutputReadV4(params) {
+      assertReady();
+      // 只读查询，无订阅所有权，与 rowsRange 同一条可信连接转发路径。授权（toolCallId 必须
+      // 属于本会话、原件 uri 只取自投影行）全在 CLI 侧，这里不持有任何路径或 uri。
+      return base.conversationToolOutputReadV4(
+        withTrustedConnection(params, forwardedConnection(params)),
+      );
+    },
     async attachmentBeginV4(params) {
       assertReady();
       const forwarded = forwardedConnection(params);

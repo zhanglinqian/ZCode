@@ -184,6 +184,15 @@ export function mapGoalStatus(status: GoalStatus): GoalState["status"] {
 
 // 终态截断全档统一：head+tail 各 32K，超出部分以 truncated.ref 按需拉取。
 // 阶段 ref 先用 toolCallId 占位（artifact 存取属传输外壳期）。
+//
+// truncated 节点在两种情况下产出，任一成立即可：
+//   1. content 自身超过 head+tail 上限（显示层裁剪，ref 仍是占位符）；
+//   2. 执行器层已报告截断（result.truncated）。
+// 修复原因：此前只有第 1 条判据。执行器层 resultBudget 截断后 content 可能只有 30 KB，
+// 低于 64 KiB，节点根本不产出，会话导出无从得知这件工具输出被截过、原件在
+// artifact store 的哪个位置（documents/方案设计/会话导出Markdown方案.md §2.2）。
+// artifactUri 只透传执行器给的 store 寻址键，绝不从 artifactPath 推导——后者可能来自
+// 工具输出对象而与 store 无关。
 export function buildToolOutput(result: ToolResultPayload, toolCallId: string): ToolOutput {
   const text = result.content;
   // 模型可见文本只保留图片占位符，若 V4 output 不独立携带 display，
@@ -192,15 +201,31 @@ export function buildToolOutput(result: ToolResultPayload, toolCallId: string): 
   const headBytes = PROTOCOL_V4_LIMITS.toolOutputFinalHeadBytes;
   const tailBytes = PROTOCOL_V4_LIMITS.toolOutputFinalTailBytes;
   const totalBytes = Buffer.byteLength(text, "utf8");
-  if (totalBytes <= headBytes + tailBytes) {
+  const exceedsDisplayLimit = totalBytes > headBytes + tailBytes;
+  if (!exceedsDisplayLimit && !result.truncated) {
     return { text, ...(display ? { display } : {}) };
   }
-  const buffer = Buffer.from(text, "utf8");
-  const head = buffer.subarray(0, headBytes).toString("utf8");
-  const tail = buffer.subarray(buffer.length - tailBytes).toString("utf8");
+  const budgetStrategy = readBudgetStrategy(result.budgetStrategy);
+  const buffer = exceedsDisplayLimit ? Buffer.from(text, "utf8") : null;
+  const head = buffer?.subarray(0, headBytes).toString("utf8");
+  const tail = buffer?.subarray(buffer.length - tailBytes).toString("utf8");
   return {
-    text: `${head}\n…\n${tail}`,
+    // 未超显示上限时正文原样保留，只补截断事实；超了才裁成 head+tail。
+    text: buffer ? `${head}\n…\n${tail}` : text,
     ...(display ? { display } : {}),
-    truncated: { totalBytes, ref: `tool-output/${toolCallId}` },
+    truncated: {
+      // 执行器截断时以它记录的原始字节数为准：那才是被丢掉的中段加上保留部分的总和。
+      totalBytes: result.truncated ? (result.originalBytes ?? totalBytes) : totalBytes,
+      ref: `tool-output/${toolCallId}`,
+      ...(result.artifactUri ? { artifactUri: result.artifactUri } : {}),
+      ...(budgetStrategy ? { budgetStrategy } : {}),
+    },
   };
+}
+
+/** 事件 payload 上是 string；协议行只接受三个已知策略，未知值不写入。 */
+function readBudgetStrategy(
+  value: string | undefined,
+): NonNullable<ToolOutput["truncated"]>["budgetStrategy"] {
+  return value === "inline" || value === "truncate" || value === "artifact" ? value : undefined;
 }

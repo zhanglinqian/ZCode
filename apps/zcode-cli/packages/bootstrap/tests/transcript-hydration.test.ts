@@ -1627,6 +1627,103 @@ describe("transcript→event 合成", () => {
     }
   });
 
+  // 会话导出 Markdown（documents/方案设计/会话导出Markdown方案.md §2.2）：
+  // 截断标志与原件定位键落在 part.metadata.serialization 里并已落库，但冷恢复合成 ToolCallResult
+  // 时只带回 display，serialization 整体丢失——重启后的会话不知道哪些工具输出被截过、原件在哪。
+  describe("cold hydration 恢复工具结果的 serialization", () => {
+    const serialization = {
+      truncated: true,
+      originalBytes: 5_000_000,
+      returnedBytes: 30_000,
+      budgetStrategy: "artifact",
+      artifactPath: "/data/cli/artifacts/s1/call-big-tool-result-a1.txt",
+      artifactUri: "zcode-artifact://s1/tool-result-a1",
+    };
+
+    function toolPart(
+      status: "completed" | "error",
+      metadata: Record<string, unknown>,
+    ): MessagePart {
+      return {
+        id: "a1-tool-big" as never,
+        sessionID: "s1" as never,
+        messageID: "a1" as never,
+        type: "tool",
+        callID: "call-big",
+        tool: "Bash",
+        state: {
+          status,
+          input: { command: "yes | head -c 5000000" },
+          ...(status === "completed" ? { output: "preview" } : { error: "boom" }),
+          title: "Bash",
+          metadata,
+          time: { start: 1001, end: 1002 },
+        },
+      } as MessagePart;
+    }
+
+    function synthesizedResult(
+      part: MessagePart,
+    ): (Record<string, unknown> | undefined)[] {
+      const { events } = reduce([
+        userMessage("u1", "run it", 1000),
+        assistantMessageWithParts("a1", "u1", [part], 1001),
+      ]);
+      return events
+        .filter((event) => event.type === SessionEventType.ToolCallResult)
+        .map((event) => (event.payload as { result?: Record<string, unknown> }).result);
+    }
+
+    it("成功结果带回截断事实与原件定位键", () => {
+      const [result] = synthesizedResult(toolPart("completed", { schemaVersion: 1, serialization }));
+      expect(result).toMatchObject({
+        success: true,
+        truncated: true,
+        originalBytes: 5_000_000,
+        returnedBytes: 30_000,
+        budgetStrategy: "artifact",
+        artifactPath: serialization.artifactPath,
+        artifactUri: serialization.artifactUri,
+      });
+    });
+
+    it("失败结果同样带回——失败的工具调用也可能落了原件", () => {
+      const [result] = synthesizedResult(toolPart("error", { schemaVersion: 1, serialization }));
+      expect(result).toMatchObject({
+        success: false,
+        truncated: true,
+        originalBytes: 5_000_000,
+        artifactUri: serialization.artifactUri,
+      });
+    });
+
+    it("上线前的 part 没有 serialization，合成结果不带任何截断字段", () => {
+      // 旧数据缺失即视为「无原件」，不能凭空补出 truncated:false 或空 uri。
+      const [result] = synthesizedResult(toolPart("completed", { schemaVersion: 1 }));
+      expect(result).not.toHaveProperty("truncated");
+      expect(result).not.toHaveProperty("originalBytes");
+      expect(result).not.toHaveProperty("artifactUri");
+      expect(result).not.toHaveProperty("artifactPath");
+    });
+
+    it("serialization 整段无效时整份 metadata 作废，display 一并丢失（既有行为，非本次引入）", () => {
+      // 记录现状而非期望：parseCompletedToolPartMetadata 对无效的 serialization 返回
+      // undefined，同在一处的 display 也读不回来。tool-result-metadata.ts 的注释记过同类事故。
+      // 放宽它（例如只丢 serialization、保留 display）是独立决定，不在本次范围内；
+      // 本用例钉住现状，使那次改动必须显式改这里。
+      const display = { kind: "task_stop", taskId: "t1", taskType: "background_bash" };
+      const [result] = synthesizedResult(
+        toolPart("completed", {
+          schemaVersion: 1,
+          display,
+          serialization: { ...serialization, artifactUri: "" },
+        }),
+      );
+      expect(result).not.toHaveProperty("display");
+      expect(result).not.toHaveProperty("artifactUri");
+    });
+  });
+
   it("BG26：cold hydration 保留 background notification 原文并恢复 Agent 失败终态", () => {
     const toolCallId = "call-agent-rate-limit";
     const error = "Requests are too frequent. Request id: bg26-cold";

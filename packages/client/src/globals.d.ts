@@ -143,6 +143,21 @@ declare global {
       saveFile?(
         payload: import("@zcode/shared").SaveFileRequest,
       ): Promise<import("@zcode/shared").SaveFileResult>;
+      /** 会话导出写入事务：开始 / 追加一片 / 落成最终文件 / 中止（不弹对话框，目录由 main 自取） */
+      exportFileBegin?(payload: {
+        fileName: string;
+      }): Promise<import("@zcode/shared").ExportFileBeginResult>;
+      exportFileChunk?(payload: {
+        exportId: string;
+        chunkIndex: number;
+        data: ArrayBuffer;
+      }): Promise<import("@zcode/shared").ExportFileChunkResult>;
+      exportFileCommit?(payload: {
+        exportId: string;
+      }): Promise<import("@zcode/shared").ExportFileCommitResult>;
+      exportFileAbort?(payload: {
+        exportId: string;
+      }): Promise<import("@zcode/shared").ExportFileAbortResult>;
       /** 将当前页面的 print 媒体版面导出为 PDF（Chromium 打印引擎，矢量文本） */
       printPageToPdf?(): Promise<import("@zcode/shared").PrintPageToPdfResult>;
       /** 在 main 截取内置浏览器 guest 当前视口为 PNG（renderer 侧 <webview>.capturePage 会崩溃） */

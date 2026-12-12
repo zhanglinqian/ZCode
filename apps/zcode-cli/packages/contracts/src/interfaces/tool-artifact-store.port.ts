@@ -70,6 +70,26 @@ export interface ToolBinaryArtifactReadResult {
   path?: string;
 }
 
+export interface ToolArtifactRangeReadRequest {
+  uri: string;
+  /** 起始字节偏移；到达或越过文件末尾时返回空块。 */
+  offset: number;
+  /** 最多读取的字节数，正整数。 */
+  limit: number;
+  trace?: TraceContext;
+}
+
+export interface ToolArtifactRangeReadResult {
+  uri: string;
+  /** `[offset, offset + limit)` 内的原始字节；末块可以短于 limit。 */
+  bytes: Uint8Array;
+  contentType: string;
+  /** 文件总字节数，每块都带，调用方据此算进度。 */
+  totalBytes: number;
+  /** 下一块的起始偏移；本块已到文件末尾时为 null。 */
+  nextOffset: number | null;
+}
+
 export interface ToolArtifactStatRequest {
   uri: string;
   trace?: TraceContext;
@@ -132,6 +152,14 @@ export interface ToolArtifactStorePort {
     request: ToolArtifactReadRequest,
     options?: { signal?: AbortSignal },
   ): Promise<ToolBinaryArtifactReadResult>;
+  /**
+   * 按 offset/limit 定位读取原件的一片，不把整个文件读进内存（供会话导出取回大工具输出）。
+   * 可选：与两条整体读回同规，不支持的 store 实现不必陪跑。
+   */
+  readToolResultArtifactRange?(
+    request: ToolArtifactRangeReadRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<ToolArtifactRangeReadResult>;
   statToolResultArtifact?(
     request: ToolArtifactStatRequest,
     options?: { signal?: AbortSignal },

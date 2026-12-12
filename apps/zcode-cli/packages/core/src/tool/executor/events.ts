@@ -82,6 +82,7 @@ export async function emitToolCallResult(
         returnedBytes: serialization.returnedBytes,
         budgetStrategy: serialization.budgetStrategy,
         artifactPath: serialization.artifactPath,
+        ...(serialization.artifactUri ? { artifactUri: serialization.artifactUri } : {}),
       },
       duration: durationMs,
     },

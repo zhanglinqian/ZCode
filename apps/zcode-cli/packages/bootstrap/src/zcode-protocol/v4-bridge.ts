@@ -2166,6 +2166,18 @@ export function createConversationV4Gateway(
       }
       return record.app.readDynamicWorkflowRunArtifact(input);
     },
+    // 工具结果原件的分片读（会话导出）。授权已在上游网关完成（toolCallId 属于本会话、
+    // 定位键取自行上的 output.truncated），这里只做会话查找与能力判定。
+    readToolResultArtifactRange: async (sessionId, input) => {
+      const record = context.sessions.get(sessionId);
+      if (!record) {
+        throw new Error(`fault.toolOutputRead.sessionNotFound: ${sessionId}`);
+      }
+      if (!record.app.readToolResultArtifactRange) {
+        throw new V4CapabilityUnsupportedError("readToolResultArtifactRange", sessionId);
+      }
+      return record.app.readToolResultArtifactRange(input);
+    },
     // dwf 工作区 transcript 的两个读面：能力条件同上。
     listDynamicWorkflowRunWorkspaceNodes: async (sessionId, input) => {
       const record = context.sessions.get(sessionId);

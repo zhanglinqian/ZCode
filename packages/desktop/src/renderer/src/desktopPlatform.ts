@@ -272,5 +272,26 @@ export function createDesktopPlatform(options: {
             window.zcode.onPairedDeviceInboundPeersChanged!(handler),
         }
       : {}),
+    // 会话导出的写入事务：必须在这里映射，否则右键菜单拿不到能力、导出项不渲染。
+    // 与 printPageToPdf 同理按 preload 是否提供决定能力是否存在——UI 据此判定能否导出，
+    // 旧 preload 下保持 undefined，而不是把「桥接缺失」当成「导出失败」。
+    ...(window.zcode.exportFileBegin &&
+    window.zcode.exportFileChunk &&
+    window.zcode.exportFileCommit &&
+    window.zcode.exportFileAbort
+      ? {
+          exportFileBegin: (payload: { fileName: string }) =>
+            window.zcode.exportFileBegin!(payload),
+          exportFileChunk: (payload: {
+            exportId: string;
+            chunkIndex: number;
+            data: ArrayBuffer;
+          }) => window.zcode.exportFileChunk!(payload),
+          exportFileCommit: (payload: { exportId: string }) =>
+            window.zcode.exportFileCommit!(payload),
+          exportFileAbort: (payload: { exportId: string }) =>
+            window.zcode.exportFileAbort!(payload),
+        }
+      : {}),
   };
 }

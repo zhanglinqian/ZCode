@@ -33,6 +33,8 @@ import {
   type V4ConversationRowsRangeResult,
   type V4ConversationSubscribeResult,
   type V4ConversationResyncResult,
+  type V4ConversationToolOutputReadParams,
+  type V4ConversationToolOutputReadResult,
 } from "@zcode/shared/zcode-protocol-v4";
 import type { ConversationTransport } from "@/v4/transport.js";
 import { ensureAgentV4ConnectionHandshake } from "@/v4/agentV4ConnectionHandshake.js";
@@ -62,6 +64,7 @@ type ConversationV4AgentService = Pick<
   | "sendConversationCommandV4"
   | "queryConversationCommandsV4"
   | "conversationRowsRangeV4"
+  | "conversationToolOutputReadV4"
   | "conversationPlansV4"
   | "conversationWorkflowRunEventsV4"
   | "conversationWorkflowRunsV4"
@@ -489,6 +492,20 @@ export function createAgentConversationTransport(
         ...workspace,
         sessionId: params.sessionId,
         ...(params.beforeRowId !== undefined ? { beforeRowId: params.beforeRowId } : {}),
+        limit: params.limit,
+      });
+    },
+    // 工具结果原件的分片（会话导出）：只读、无状态、无订阅所有权，握手后即可调。
+    // 冷会话由 CLI 侧在 handler 内做冷恢复，这里不预先订阅——导出全程不建订阅。
+    async toolOutputRead(
+      params: V4ConversationToolOutputReadParams,
+    ): Promise<V4ConversationToolOutputReadResult> {
+      await ensureHandshake();
+      return agentService.conversationToolOutputReadV4({
+        ...workspace,
+        sessionId: params.sessionId,
+        toolCallId: params.toolCallId,
+        offset: params.offset,
         limit: params.limit,
       });
     },

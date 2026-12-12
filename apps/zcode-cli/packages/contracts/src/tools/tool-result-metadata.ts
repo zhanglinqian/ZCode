@@ -337,6 +337,12 @@ export const toolResultSerializationMetadataSchema = z
     returnedBytes: z.number().int().nonnegative(),
     budgetStrategy: z.enum(["inline", "truncate", "artifact"]),
     artifactPath: z.string().min(1).optional(),
+    /**
+     * 工具结果原件在 artifact store 里的稳定寻址键（`zcode-artifact://<sessionId>/<artifactId>`），
+     * 仅在 store 写入成功时在场。artifactPath 是磁盘绝对路径，远程工作区下指向另一台机器，
+     * 且其回落值可能来自工具输出对象而与 store 无关，不能用作读取原件的依据。
+     */
+    artifactUri: z.string().min(1).optional(),
   })
   .strict();
 

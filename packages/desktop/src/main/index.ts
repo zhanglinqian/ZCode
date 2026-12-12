@@ -244,6 +244,7 @@ import {
   desktopRuntimeEnv,
   resolvePreinstalledEntryShimPath,
   runtimeApplicationName,
+  runtimeDownloadsPath,
   runtimeHomePath,
   runtimeSessionDataPath,
   runtimeUserDataPath,
@@ -452,6 +453,9 @@ if (
 app.setName(runtimeApplicationName);
 if (runtimeHomePath) {
   app.setPath("home", runtimeHomePath);
+}
+if (runtimeDownloadsPath) {
+  app.setPath("downloads", runtimeDownloadsPath);
 }
 if (!shouldUseElectronDefaultUserDataPath) {
   if (!runtimeUserDataPath || !runtimeSessionDataPath) {

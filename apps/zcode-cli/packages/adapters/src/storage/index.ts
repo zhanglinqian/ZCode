@@ -10,6 +10,8 @@ import type {
   MediaAttachmentPathEnsureRequest,
   MediaAttachmentPathResult,
   ToolBinaryArtifactWriteRequest,
+  ToolArtifactRangeReadRequest,
+  ToolArtifactRangeReadResult,
   ToolArtifactStorePort,
   ToolArtifactReadRequest,
   ToolArtifactReadResult,
@@ -184,10 +186,11 @@ export class NodeToolArtifactStore implements ToolArtifactStorePort {
     return { uri: request.uri, path, bytes: new Uint8Array(bytes), contentType };
   }
 
-  /** 两条读回共用的定位 + 读文件：uri → 会话目录里含 artifactId 的那个文件。 */
-  private async readArtifactFile(
-    uri: string,
-  ): Promise<{ path: string; contentType: string; bytes: Buffer }> {
+  /**
+   * 定位 artifact 文件但不读取内容。uri → 会话目录里含 artifactId 的那个文件。
+   * 整体读回与分块读共用这一份寻址，避免两处各判一次归属。
+   */
+  private async locateArtifactFile(uri: string): Promise<{ path: string; contentType: string }> {
     const { artifactId, sessionId } = parseArtifactUri(uri);
     const sessionDir = join(this.rootDir, sanitizePathSegment(sessionId));
     const entries = await readdir(sessionDir);
@@ -195,8 +198,74 @@ export class NodeToolArtifactStore implements ToolArtifactStorePort {
     if (!fileName) {
       throw new Error(`Tool artifact not found: ${uri}`);
     }
-    const path = join(sessionDir, fileName);
-    return { path, contentType: contentTypeForFileName(fileName), bytes: await readFile(path) };
+    return { path: join(sessionDir, fileName), contentType: contentTypeForFileName(fileName) };
+  }
+
+  /** 整体读回：定位后把文件全部读入。分块读走 locateArtifactFile + readToolResultArtifactRange。 */
+  private async readArtifactFile(
+    uri: string,
+  ): Promise<{ path: string; contentType: string; bytes: Buffer }> {
+    const { path, contentType } = await this.locateArtifactFile(uri);
+    return { path, contentType, bytes: await readFile(path) };
+  }
+
+  /**
+   * 按偏移读取原件的一片。readArtifactFile 把整个文件读进内存，一个几十 MB 的 Bash 原件
+   * 就会在会话导出时被整体加载；这里用 open + read 只取请求的字节区间。
+   * offset 到达或越过末尾返回空块 + nextOffset:null，与读到尾同形态，不是错误。
+   */
+  async readToolResultArtifactRange(
+    request: ToolArtifactRangeReadRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<ToolArtifactRangeReadResult> {
+    if (!Number.isSafeInteger(request.offset) || request.offset < 0) {
+      throw new Error(`Tool artifact range offset must be a non-negative integer: ${request.offset}`);
+    }
+    if (!Number.isSafeInteger(request.limit) || request.limit <= 0) {
+      throw new Error(`Tool artifact range limit must be a positive integer: ${request.limit}`);
+    }
+    if (options?.signal?.aborted) {
+      throw options.signal.reason instanceof Error
+        ? options.signal.reason
+        : new Error("Tool artifact read cancelled");
+    }
+    const { path, contentType } = await this.locateArtifactFile(request.uri);
+    const handle = await open(path, "r");
+    try {
+      const totalBytes = (await handle.stat()).size;
+      const start = Math.min(request.offset, totalBytes);
+      const length = Math.min(request.limit, totalBytes - start);
+      const bytes = Buffer.alloc(length);
+      if (length > 0) {
+        // 短读在读到文件末尾以外的区间时合法；循环直到读满或确实无更多字节。
+        let readSoFar = 0;
+        while (readSoFar < length) {
+          options?.signal?.throwIfAborted();
+          const { bytesRead } = await handle.read(bytes, readSoFar, length - readSoFar, start + readSoFar);
+          if (bytesRead === 0) break;
+          readSoFar += bytesRead;
+        }
+        if (readSoFar < length) {
+          return {
+            uri: request.uri,
+            bytes: new Uint8Array(bytes.subarray(0, readSoFar)),
+            contentType,
+            totalBytes,
+            nextOffset: null,
+          };
+        }
+      }
+      const end = start + length;
+      return {
+        uri: request.uri,
+        bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+        contentType,
+        totalBytes,
+        nextOffset: end < totalBytes ? end : null,
+      };
+    } finally {
+      await handle.close();
+    }
   }
 
   async statToolResultArtifact(

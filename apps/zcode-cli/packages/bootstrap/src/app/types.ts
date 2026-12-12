@@ -652,6 +652,28 @@ export interface ZCodeApp {
     version: number;
   }): Promise<DynamicWorkflowRunArtifactBytes | undefined>;
   /**
+   * 按 offset/limit 读工具结果原件的一片（会话导出取回被截断的大工具输出）。
+   *
+   * **本方法不做授权**：它只按 uri 读字节，调用方（v4 网关）负责先在权威投影里确认
+   * 该 toolCallId 属于本会话、且定位键取自**行上**的 output.truncated.artifactUri。
+   * 工具结果原件没有体积上限（Bash 可产出几十 MB），所以这里直接分片，不像
+   * {@link readDynamicWorkflowRunArtifact} 那样整体读回再由网关切分。
+   * store 不支持分片读 / 文件不存在回 `undefined`。
+   */
+  readToolResultArtifactRange?(input: {
+    uri: string;
+    offset: number;
+    limit: number;
+  }): Promise<
+    | {
+        bytes: Uint8Array;
+        contentType: string;
+        totalBytes: number;
+        nextOffset: number | null;
+      }
+    | undefined
+  >;
+  /**
    * workflow run 的工作区 transcript：`files.*` /
    * `git.*` / `world.run` 的 journal 行，两条一起注册、一起缺席（清单 + 一个节点的有界正文）。
    * 授权在端口实现侧（run 必须属于本会话）；不是你的 run / 未知 run 都回 `undefined`。

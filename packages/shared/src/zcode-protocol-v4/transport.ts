@@ -406,6 +406,10 @@ export const V4_METHODS = {
   attachmentAbort: "v4/attachment/abort",
   // 已发送图片预览：只读、按 session row 授权，响应仍按 512KiB 分块。
   attachmentRead: "v4/attachment/read",
+  // 工具结果原件的分片：会话导出取回被截断的大工具输出。只读、无状态、超时重发安全；
+  // 授权在 CLI 侧（toolCallId 必须在本会话权威投影里且行上带原件定位键）。
+  // 旧 CLI 返回 method-not-found，调用方降级为导出已截断内容。
+  conversationToolOutputRead: "v4/conversation/toolOutputRead",
   // Share 读取 userInput 附件：允许 text/plain 等非媒体类型，仍按 row/index 授权并分块返回。
   conversationAttachmentRead: "v4/conversation/attachmentRead",
   // Share 预检 userInput 附件元数据：只做 row/index 授权和 stat，不读取完整文件。
@@ -587,6 +591,99 @@ export const v4ConversationRowsRangeResultSchema = z.object({
   hasMore: z.boolean(),
 });
 export type V4ConversationRowsRangeResult = z.infer<typeof v4ConversationRowsRangeResultSchema>;
+
+// ── toolOutputRead（工具结果原件的分片）──
+// **逐字照 `workflowRunArtifactRead` 的分块形状**：≤ 512 KiB 一块（attachmentChunkMaxBytes，
+// 同一个常量，不另铸），host→CLI 每请求 ≤ 1 MiB 的既有证明因此原样沿用。
+//
+// 刻意不复用 attachmentRead：它按 conversation 的 user row 授权，而工具原件挂在 toolCall 行上。
+// 授权链在 CLI 侧：toolCallId 必须出现在 **sessionId 这个会话的权威投影**里，且该 toolCall 行的
+// output.truncated 带 artifactUri，才拿**行上的** uri 去 artifact store 读。
+// renderer 传来的任何 id / 路径 / uri **绝不**直接成为读取目标——与 attachmentRead 同一条纪律。
+// 不满足时返回 `{ state: "unavailable" }` 而不是抛错：三种原因（不是本会话 / 无定位键 / store 缺文件）
+// 对调用方是同一个业务事实，归一后也不告诉越权者猜对了哪一半。
+export const v4ConversationToolOutputReadParamsSchema = z
+  .object({
+    workspace: v4ColdResumeWorkspaceSchema,
+    sessionId: z.string().min(1),
+    clientMode: z.enum(["desktop-continuous", "web-remote-replayable"]).optional(),
+    toolCallId: z.string().min(1),
+    offset: z.number().int().nonnegative(),
+    limit: z.number().int().positive().max(PROTOCOL_V4_LIMITS.attachmentChunkMaxBytes),
+  })
+  .strict();
+export type V4ConversationToolOutputReadParams = z.infer<
+  typeof v4ConversationToolOutputReadParamsSchema
+>;
+
+export const v4ConversationToolOutputReadResultSchema = z
+  .object({
+    /**
+     * `unavailable`：该 toolCallId 不在本会话、行上没有原件定位键、或 store 里找不到文件。
+     * 不带原因，调用方按「原件不可恢复」导出已截断内容。
+     */
+    state: z.enum(["chunk", "unavailable"]),
+    /** base64（不带 data: 前缀）；解码后 ≤ attachmentChunkMaxBytes。仅 `chunk` 在场。 */
+    dataBase64: z.string().optional(),
+    /** 原件写入时记录的 contentType。仅 `chunk` 在场。 */
+    contentType: z.string().min(1).max(128).optional(),
+    /** 原件总字节数，每块都带。仅 `chunk` 在场。 */
+    totalBytes: z.number().int().nonnegative().optional(),
+    /** 下一块的 offset；本块读到尾时为 null。仅 `chunk` 在场。 */
+    nextOffset: z.number().int().positive().nullable().optional(),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (value.state === "unavailable") {
+      for (const key of ["dataBase64", "contentType", "totalBytes", "nextOffset"] as const) {
+        if (value[key] !== undefined) {
+          context.addIssue({
+            code: "custom",
+            message: `${key} must be absent when state is unavailable`,
+            path: [key],
+          });
+        }
+      }
+      return;
+    }
+    if (typeof value.dataBase64 !== "string") {
+      context.addIssue({ code: "custom", message: "dataBase64 is required", path: ["dataBase64"] });
+      return;
+    }
+    if (typeof value.contentType !== "string" || typeof value.totalBytes !== "number") {
+      context.addIssue({
+        code: "custom",
+        message: "contentType and totalBytes are required",
+        path: ["state"],
+      });
+      return;
+    }
+    const decodedBytes = decodedBase64ByteLength(value.dataBase64);
+    if (decodedBytes === null) {
+      context.addIssue({ code: "custom", message: "invalid base64", path: ["dataBase64"] });
+      return;
+    }
+    if (decodedBytes > PROTOCOL_V4_LIMITS.attachmentChunkMaxBytes) {
+      context.addIssue({
+        code: "too_big",
+        maximum: PROTOCOL_V4_LIMITS.attachmentChunkMaxBytes,
+        origin: "string",
+        inclusive: true,
+        message: "tool output read chunk exceeds decoded byte limit",
+        path: ["dataBase64"],
+      });
+    }
+    if (value.nextOffset !== undefined && value.nextOffset !== null && value.nextOffset > value.totalBytes) {
+      context.addIssue({
+        code: "custom",
+        message: "nextOffset exceeds totalBytes",
+        path: ["nextOffset"],
+      });
+    }
+  });
+export type V4ConversationToolOutputReadResult = z.infer<
+  typeof v4ConversationToolOutputReadResultSchema
+>;
 
 // ── conversation plans directory ──
 // 目录来自 CLI 完整有效 projection，不能用 renderer 的有界 tail window 推导。

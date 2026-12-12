@@ -40,8 +40,11 @@ function shouldDeferUnclassifiedShellToolCall(row: AssistantWorkRow): boolean {
  * 同一轮并发 Agent 工具的 tool call 行按模型输出顺序出现，但 SubagentSpawned
  * 事件按异步调度顺序到达；旧 FIFO 会把一个 Agent 的标题与另一个 childSessionId 拼在一起。
  * 仅对缺少新字段的历史数据保留“同 turn 唯一剩余一对”的无歧义兼容。
+ *
+ * 会话导出（conversation-export）复用同一份配对，不另写：两处规则一旦漂移，
+ * 导出文件里的子代理内容就会挂到错误的 Agent 调用下。
  */
-function pairSubagentRows(rows: readonly AssistantWorkRow[]): {
+export function pairSubagentRows(rows: readonly AssistantWorkRow[]): {
   subagentByAgentToolRowId: Map<number, SubagentRow>;
   claimedSubagentRowIds: Set<number>;
 } {

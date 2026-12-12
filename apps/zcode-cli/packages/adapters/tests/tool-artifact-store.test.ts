@@ -517,4 +517,141 @@ describe("Node tool artifact store", () => {
       await rm(rootDir, { force: true, recursive: true });
     }
   });
+
+  // 会话导出 Markdown（documents/方案设计/会话导出Markdown方案.md §4 1e）：
+  // readToolResultArtifact / readToolResultBinaryArtifact 都把整个文件读进内存，一个几十 MB 的
+  // Bash 原件就会在导出时被整体加载。分块读按 offset/limit 定位读取，供 v4/conversation/toolOutputRead
+  // 一次取一片。
+  describe("readToolResultArtifactRange", () => {
+    async function storeWithContent(content: string) {
+      const rootDir = await mkdtemp(join(tmpdir(), "zcode-tool-artifact-range-"));
+      const store = createNodeToolArtifactStore({
+        imageCacheRootDir: join(rootDir, "image-cache"),
+        rootDir,
+        videoCacheRootDir: join(rootDir, "video-cache"),
+      });
+      const written = await store.writeToolResultArtifact({
+        sessionId: createSessionId("range-session"),
+        toolCallId: createToolCallId("range-call"),
+        toolName: "Bash",
+        content,
+        contentType: "text/plain",
+        retention: "session",
+      });
+      return { rootDir, store, uri: written.uri };
+    }
+
+    it("reassembles the original bytes when read chunk by chunk", async () => {
+      const chunkBytes = 384 * 1024;
+      // 多字节字符让字节边界落在字符中间：分块必须按字节切，拼回后与原字节逐一相等。
+      // 内容量要确定超过两片，否则这条用例退化成「读了一整块」。
+      const content = "汉字输出line\n".repeat(120_000);
+      const { rootDir, store, uri } = await storeWithContent(content);
+      try {
+        const original = Buffer.from(content, "utf8");
+        expect(original.byteLength).toBeGreaterThan(2 * chunkBytes);
+        const reassembled: Uint8Array[] = [];
+        let offset = 0;
+        for (;;) {
+          const chunk = await store.readToolResultArtifactRange({ uri, offset, limit: chunkBytes });
+          reassembled.push(chunk.bytes);
+          if (chunk.nextOffset === null) break;
+          expect(chunk.nextOffset).toBe(offset + chunk.bytes.byteLength);
+          offset = chunk.nextOffset;
+        }
+        expect(reassembled.length).toBeGreaterThan(2);
+        expect(Buffer.concat(reassembled).equals(original)).toBe(true);
+      } finally {
+        await rm(rootDir, { force: true, recursive: true });
+      }
+    });
+
+    it("reports the artifact's content type and total size on every chunk", async () => {
+      const { rootDir, store, uri } = await storeWithContent("hello world");
+      try {
+        const chunk = await store.readToolResultArtifactRange({ uri, offset: 0, limit: 4 });
+        expect(chunk).toEqual({
+          uri,
+          bytes: Uint8Array.from(Buffer.from("hell")),
+          contentType: "text/plain",
+          totalBytes: 11,
+          nextOffset: 4,
+        });
+      } finally {
+        await rm(rootDir, { force: true, recursive: true });
+      }
+    });
+
+    it("returns a short final chunk and a null nextOffset at the end", async () => {
+      const { rootDir, store, uri } = await storeWithContent("0123456789");
+      try {
+        const chunk = await store.readToolResultArtifactRange({ uri, offset: 7, limit: 384 * 1024 });
+        expect(Buffer.from(chunk.bytes).toString("utf8")).toBe("789");
+        expect(chunk.nextOffset).toBeNull();
+      } finally {
+        await rm(rootDir, { force: true, recursive: true });
+      }
+    });
+
+    it("treats an offset at or past the end as an empty chunk, not an error", async () => {
+      // 与读到尾同形态：调用方不必区分「正好读完」和「多读了一次」。
+      const { rootDir, store, uri } = await storeWithContent("abc");
+      try {
+        for (const offset of [3, 4, 10_000]) {
+          const chunk = await store.readToolResultArtifactRange({ uri, offset, limit: 8 });
+          expect(chunk.bytes.byteLength).toBe(0);
+          expect(chunk.totalBytes).toBe(3);
+          expect(chunk.nextOffset).toBeNull();
+        }
+      } finally {
+        await rm(rootDir, { force: true, recursive: true });
+      }
+    });
+
+    it("rejects a non-positive or non-integer limit before touching the file", async () => {
+      const { rootDir, store, uri } = await storeWithContent("abc");
+      try {
+        for (const limit of [0, -1, 1.5, Number.NaN]) {
+          await expect(store.readToolResultArtifactRange({ uri, offset: 0, limit })).rejects.toThrow(
+            /limit/iu,
+          );
+        }
+        for (const offset of [-1, 0.5]) {
+          await expect(
+            store.readToolResultArtifactRange({ uri, offset, limit: 1 }),
+          ).rejects.toThrow(/offset/iu);
+        }
+      } finally {
+        await rm(rootDir, { force: true, recursive: true });
+      }
+    });
+
+    it("reports a missing artifact as not found, not a bare ENOENT", async () => {
+      const { rootDir, store, uri } = await storeWithContent("abc");
+      try {
+        await expect(
+          store.readToolResultArtifactRange({
+            uri: uri.replace(/tool-result-[^/]+$/, "tool-result-missing"),
+            offset: 0,
+            limit: 1,
+          }),
+        ).rejects.toThrow(/not found/);
+      } finally {
+        await rm(rootDir, { force: true, recursive: true });
+      }
+    });
+
+    it("honors an already-aborted signal without reading", async () => {
+      const { rootDir, store, uri } = await storeWithContent("abc");
+      try {
+        const controller = new AbortController();
+        controller.abort(new Error("export cancelled"));
+        await expect(
+          store.readToolResultArtifactRange({ uri, offset: 0, limit: 1 }, { signal: controller.signal }),
+        ).rejects.toThrow("export cancelled");
+      } finally {
+        await rm(rootDir, { force: true, recursive: true });
+      }
+    });
+  });
 });

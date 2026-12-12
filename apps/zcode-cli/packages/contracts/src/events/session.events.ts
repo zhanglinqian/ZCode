@@ -1275,6 +1275,8 @@ export interface ToolResultPayload {
   returnedBytes?: number;
   budgetStrategy?: string;
   artifactPath?: string;
+  /** 原件在 artifact store 的寻址键；仅 store 写入成功时在场。 */
+  artifactUri?: string;
 }
 
 export interface ToolSchedulePayload {

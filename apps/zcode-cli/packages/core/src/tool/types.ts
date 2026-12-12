@@ -654,6 +654,12 @@ export interface ToolResultSerialization {
   truncated: boolean;
   budgetStrategy: ToolResultBudgetStrategy;
   artifactPath?: string;
+  /**
+   * 原件在 artifact store 的寻址键，仅 store 写入成功时在场。
+   * artifactPath 有三回落值（store 的 path / uri / 工具输出对象里的路径），不能据它判断
+   * 原件是否可读；uri 是 store 唯一稳定的键，远程工作区下也不依赖本机路径。
+   */
+  artifactUri?: string;
 }
 
 export interface ToolBatchResult {

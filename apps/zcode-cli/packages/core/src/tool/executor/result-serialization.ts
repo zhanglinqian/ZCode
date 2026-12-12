@@ -115,6 +115,8 @@ export async function serializeOutput(
       )
     : undefined;
   const resolvedArtifactPath = artifact?.path ?? artifact?.uri ?? artifactPath;
+  // 只有 store 真正写入成功才有 uri；下面的回落分支里 artifact 必为 undefined。
+  const artifactUri = artifact?.uri;
 
   if (
     entry.modelContentProtection === OFFICIAL_CUA_FRAME_MODEL_CONTENT_PROTECTION &&
@@ -172,6 +174,7 @@ export async function serializeOutput(
         truncated: protectedProjection.truncated,
         budgetStrategy: effectiveBudget.strategy,
         artifactPath: resolvedArtifactPath,
+        ...(artifactUri ? { artifactUri } : {}),
       };
     }
   }
@@ -190,6 +193,7 @@ export async function serializeOutput(
       truncated: false,
       budgetStrategy: effectiveBudget.strategy,
       artifactPath: resolvedArtifactPath,
+      ...(artifactUri ? { artifactUri } : {}),
     };
   }
 
@@ -211,6 +215,7 @@ export async function serializeOutput(
         truncated: true,
         budgetStrategy: effectiveBudget.strategy,
         artifactPath: resolvedArtifactPath,
+        ...(artifactUri ? { artifactUri } : {}),
       };
     }
   }
@@ -232,6 +237,7 @@ export async function serializeOutput(
     truncated: true,
     budgetStrategy: effectiveBudget.strategy,
     artifactPath: resolvedArtifactPath,
+    ...(artifactUri ? { artifactUri } : {}),
   };
 }
 

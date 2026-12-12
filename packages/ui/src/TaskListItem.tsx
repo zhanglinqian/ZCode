@@ -56,6 +56,9 @@ import {
 } from "@/v4/workbenchDragDrop.js";
 import { useOptionalTabStore } from "@/store/TabStoreProvider.js";
 import { isWorkspaceReadOnly } from "@/store/tabStore.js";
+import { useServices } from "@/hooks/useServices.js";
+import { useZCodeIntl } from "@/i18n/IntlProvider.js";
+import { useConversationExport } from "@/conversation-export/useConversationExport.js";
 import { TaskTitleOverflowText } from "@/components/TaskTitleOverflowText.js";
 import { createTaskWorkbenchDragPreview } from "@/lib/taskWorkbenchDragPreview.js";
 import { resolveTaskSourceLabel } from "@/lib/taskSourceAttribution.js";
@@ -963,6 +966,10 @@ export function TaskListItemContextMenuContent({
     intl.formatMessage({
       id: task.forkedFromTaskId ? "taskList.forkedUntitled" : "taskList.untitled",
     });
+  // 导出为 Markdown：仅桌面端返回回调（Web / 手机远控 / 旧 preload 为 null，菜单项不渲染）。
+  const { intl: exportIntl, locale } = useZCodeIntl();
+  const services = useServices();
+  const exportMarkdown = useConversationExport({ intl: exportIntl, locale, services });
 
   const handleOpenTaskFeedback = useCallback(async () => {
     // 任务右键菜单之前只能复制日志/路径，反馈时缺少任务上下文。
@@ -1060,6 +1067,18 @@ export function TaskListItemContextMenuContent({
           title: taskTitle,
         });
       }}
+      onExportMarkdown={
+        exportMarkdown
+          ? () =>
+              exportMarkdown({
+                sessionId: task.taskId,
+                title: taskTitle,
+                workspacePath,
+                ...(task.workspaceIdentity ? { workspaceIdentity: task.workspaceIdentity } : {}),
+                ...(remoteSessionId ? { remoteSessionId } : {}),
+              })
+          : undefined
+      }
       onOpenProviderConfig={() => {
         void handleOpenProviderConfig();
       }}

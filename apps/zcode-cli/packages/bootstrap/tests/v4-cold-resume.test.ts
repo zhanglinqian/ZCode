@@ -27,6 +27,7 @@ import {
 } from "@zcode/shared";
 import {
   V4_METHODS,
+  PROTOCOL_V4_LIMITS,
   applyConversationDeltas,
   type ConversationSnapshot,
   V4_NOTIFICATIONS,
@@ -239,6 +240,290 @@ describe("v4 冷恢复（gateway 单元）", () => {
     });
     expect(Array.isArray(result.rows)).toBe(true);
     expect(host.resumeCalls).toEqual([]);
+  });
+
+  // 会话导出 Markdown（documents/方案设计/会话导出Markdown方案.md §4 1f）：
+  // toolOutputRead 的授权在网关——toolCallId 必须在本会话权威投影里，读取用的 uri 只能取自
+  // 行上的 output.truncated.artifactUri。这组把投影（buildToolOutput）与查询端到端串起来。
+  //
+  // ⚠ 事件序列必须是完整的一轮：投影在「用户输入事实被接受」时才把 phase 置为 running，
+  // 而 onToolCallScheduled 有 `!isRunning()` 守卫。只灌工具事件 ⇒ 行建不出来 ⇒ 投影为空 ⇒
+  // **负例会在空投影上假绿**。所以每条用例都先用 rowsRange 断言工具行确实在场。
+  describe("toolOutputRead", () => {
+    const sessionId = "sess-export";
+    const artifactUri = "zcode-artifact://sess-export/tool-result-big";
+    const original = new Uint8Array(Array.from({ length: 10 }, (_value, index) => index));
+
+    function turnStarted(seq: number, turnId: string, input: string) {
+      return {
+        ...makeEvent(sessionId, seq, SessionEventType.TurnStarted, {
+          input,
+          turnNumber: 1,
+        }),
+        turnId,
+      } as SessionEvent;
+    }
+
+    function scheduledEvent(seq: number, turnId: string, toolCallId: string) {
+      return {
+        ...makeEvent(
+          sessionId,
+          seq,
+          SessionEventType.ToolCallScheduled,
+          {
+            toolCallId,
+            toolName: "Bash",
+            input: { command: "yes | head -c 5000000" },
+            schedule: { parallelGroups: [[toolCallId]], executionOrder: [toolCallId] },
+          },
+        ),
+        turnId,
+      } as SessionEvent;
+    }
+
+    /** 执行器已截断、原件落了 store 的工具结果：预览只有几十字节，远低于 64 KiB。 */
+    function truncatedResultEvent(
+      seq: number,
+      turnId: string,
+      toolCallId: string,
+      extra: Record<string, unknown> = {},
+    ) {
+      return {
+        ...makeEvent(sessionId, seq, SessionEventType.ToolCallResult, {
+          toolCallId,
+          duration: 5,
+          result: {
+            success: true,
+            content: "preview",
+            truncated: true,
+            originalBytes: 5_000_000,
+            returnedBytes: 30_000,
+            budgetStrategy: "artifact",
+            artifactPath: "/data/cli/artifacts/sess-export/call-big-tool-result-big.txt",
+            artifactUri,
+            ...extra,
+          },
+        }),
+        turnId,
+      } as SessionEvent;
+    }
+
+    function turnComplete(seq: number, turnId: string) {
+      return {
+        ...makeEvent(sessionId, seq, SessionEventType.TurnComplete, {
+          response: "done",
+          tokenCount: 100,
+          toolCallCount: 1,
+          duration: 10,
+          resultType: "success",
+        }),
+        turnId,
+      } as SessionEvent;
+    }
+
+    /** 一轮「用户提问 → 一次被截断的 Bash 调用 → 完成」，seq 从 `from` 起。 */
+    function toolTurn(
+      from: number,
+      turnId: string,
+      toolCallId: string,
+      resultExtra: Record<string, unknown> = {},
+    ): SessionEvent[] {
+      return [
+        turnStarted(from, turnId, `run ${toolCallId}`),
+        scheduledEvent(from + 1, turnId, toolCallId),
+        truncatedResultEvent(from + 2, turnId, toolCallId, resultExtra),
+        turnComplete(from + 3, turnId),
+      ];
+    }
+
+    type ReadPort = NonNullable<
+      ConstructorParameters<typeof ConversationV4Gateway>[0]["readToolResultArtifactRange"]
+    >;
+
+    function makeExportGateway(host: ColdHostStub, read?: ReadPort) {
+      return new ConversationV4Gateway(
+        {
+          sessionExists: (id) => host.sessions.has(id),
+          emitWireFrame: () => {},
+          executeCommand: async () => undefined,
+          resumePersistedSession: coldResumeHook(host),
+          loadPersistedEvents: async (id) => ({
+            events: host.persistedEvents.get(id) ?? [],
+            synthesized: false,
+          }),
+          getSessionUsageSeed: () => null,
+          ...(read ? { readToolResultArtifactRange: read } : {}),
+        },
+        { createLogEpoch: () => "epoch-export" },
+      );
+    }
+
+    /** 前置：目标工具行必须真的在投影里，否则后面的断言证明不了任何授权逻辑。 */
+    async function expectToolRow(gateway: ConversationV4Gateway, toolCallId: string) {
+      const page = await gateway.rowsRange({ sessionId, limit: 200 });
+      const row = page.rows.find(
+        (candidate) => candidate.kind === "toolCall" && candidate.toolCallId === toolCallId,
+      );
+      expect(row, `工具行 ${toolCallId} 应在投影里`).toBeDefined();
+      return row;
+    }
+
+    it("冷会话：从行上的定位键取片，uri 由网关交给宿主端口", async () => {
+      const host = makeColdHost();
+      host.persistedEvents.set(sessionId, toolTurn(1, "turn-1", "call-big"));
+      const read = vi.fn<ReadPort>(async () => ({
+        bytes: original.subarray(0, 4),
+        contentType: "text/plain",
+        totalBytes: 10,
+        nextOffset: 4,
+      }));
+      const gateway = makeExportGateway(host, read);
+
+      const row = await expectToolRow(gateway, "call-big");
+      // 1d 的结果：预览未超 64 KiB，行上仍带截断事实与定位键。
+      expect(row.output?.truncated).toMatchObject({ artifactUri, budgetStrategy: "artifact" });
+
+      const result = await gateway.toolOutputRead({
+        sessionId,
+        toolCallId: "call-big",
+        offset: 0,
+        limit: 4,
+      });
+      expect(result).toEqual({
+        state: "chunk",
+        dataBase64: Buffer.from([0, 1, 2, 3]).toString("base64"),
+        contentType: "text/plain",
+        totalBytes: 10,
+        nextOffset: 4,
+      });
+      // uri 必须是行上那份；调用方只传了 toolCallId。
+      expect(read).toHaveBeenCalledWith(sessionId, { uri: artifactUri, offset: 0, limit: 4 });
+    });
+
+    it("授权负例：toolCallId 不在本会话 ⇒ unavailable，且不碰宿主端口", async () => {
+      const host = makeColdHost();
+      host.persistedEvents.set(sessionId, toolTurn(1, "turn-1", "call-big"));
+      const read = vi.fn<ReadPort>();
+      const gateway = makeExportGateway(host, read);
+      // 对照：同会话里确有一行带定位键的工具调用，缺的只是调用方给的那个 id。
+      await expectToolRow(gateway, "call-big");
+
+      await expect(
+        gateway.toolOutputRead({
+          sessionId,
+          toolCallId: "call-not-in-this-session",
+          offset: 0,
+          limit: 4,
+        }),
+      ).resolves.toEqual({ state: "unavailable" });
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it("授权负例：行上没有定位键（truncate 策略）⇒ unavailable，不从 artifactPath 推导", async () => {
+      const host = makeColdHost();
+      host.persistedEvents.set(
+        sessionId,
+        toolTurn(1, "turn-1", "call-read", { budgetStrategy: "truncate", artifactUri: undefined }),
+      );
+      const read = vi.fn<ReadPort>();
+      const gateway = makeExportGateway(host, read);
+      const row = await expectToolRow(gateway, "call-read");
+      // 行在、也确实被截过，但没有可读的原件。
+      expect(row.output?.truncated).toMatchObject({ budgetStrategy: "truncate" });
+      expect(row.output?.truncated).not.toHaveProperty("artifactUri");
+
+      await expect(
+        gateway.toolOutputRead({ sessionId, toolCallId: "call-read", offset: 0, limit: 4 }),
+      ).resolves.toEqual({ state: "unavailable" });
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it("授权负例：参数里即使塞了 uri 也不会被采用（schema strict 拒收）", async () => {
+      const host = makeColdHost();
+      host.persistedEvents.set(sessionId, toolTurn(1, "turn-1", "call-big"));
+      const read = vi.fn<ReadPort>();
+      const gateway = makeExportGateway(host, read);
+
+      await expect(
+        gateway.toolOutputRead({
+          sessionId,
+          toolCallId: "call-big",
+          offset: 0,
+          limit: 4,
+          uri: "zcode-artifact://other-session/tool-result-secret",
+        } as never),
+      ).rejects.toThrow();
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it("查行用投影全量行：目标工具调用在下发窗口（60 行）之外也能取到", async () => {
+      // 陷阱：现有附件授权搜的是打帧时截断的尾部窗口；照抄它只能命中最近几十行。
+      const events: SessionEvent[] = [...toolTurn(1, "turn-1", "call-early")];
+      // 后续若干轮把它挤出 60 行的下发窗口（每轮 ≥ 4 行）。
+      for (let index = 0; index < 40; index += 1) {
+        events.push(...toolTurn(5 + index * 4, `turn-fill-${index}`, `call-fill-${index}`));
+      }
+      const host = makeColdHost();
+      host.persistedEvents.set(sessionId, events);
+      const read = vi.fn<ReadPort>(async () => ({
+        bytes: original.subarray(0, 2),
+        contentType: "text/plain",
+        totalBytes: 10,
+        nextOffset: 2,
+      }));
+      const gateway = makeExportGateway(host, read);
+
+      const page = await gateway.rowsRange({ sessionId, limit: 200 });
+      expect(page.rows.length).toBeGreaterThan(60);
+      // 对照：下发窗口（末 60 行）里确实没有目标行。
+      expect(
+        page.rows.slice(-60).some((row) => row.kind === "toolCall" && row.toolCallId === "call-early"),
+      ).toBe(false);
+
+      const result = await gateway.toolOutputRead({
+        sessionId,
+        toolCallId: "call-early",
+        offset: 0,
+        limit: 2,
+      });
+      expect(result.state).toBe("chunk");
+      expect(read).toHaveBeenCalledWith(sessionId, { uri: artifactUri, offset: 0, limit: 2 });
+    });
+
+    it("宿主端口缺席 ⇒ unavailable（旧 store 不支持分片读）", async () => {
+      const host = makeColdHost();
+      host.persistedEvents.set(sessionId, toolTurn(1, "turn-1", "call-big"));
+      const gateway = makeExportGateway(host);
+      await expectToolRow(gateway, "call-big");
+
+      await expect(
+        gateway.toolOutputRead({ sessionId, toolCallId: "call-big", offset: 0, limit: 4 }),
+      ).resolves.toEqual({ state: "unavailable" });
+    });
+
+    it("宿主回 undefined（store 里没有该文件）⇒ unavailable", async () => {
+      const host = makeColdHost();
+      host.persistedEvents.set(sessionId, toolTurn(1, "turn-1", "call-big"));
+      const gateway = makeExportGateway(host, async () => undefined);
+      await expectToolRow(gateway, "call-big");
+
+      await expect(
+        gateway.toolOutputRead({ sessionId, toolCallId: "call-big", offset: 0, limit: 4 }),
+      ).resolves.toEqual({ state: "unavailable" });
+    });
+
+    it("limit 超过 512 KiB 块界被 strict schema 拒收", async () => {
+      const host = makeColdHost();
+      const gateway = makeExportGateway(host, vi.fn<ReadPort>());
+      await expect(
+        gateway.toolOutputRead({
+          sessionId,
+          toolCallId: "call-big",
+          offset: 0,
+          limit: PROTOCOL_V4_LIMITS.attachmentChunkMaxBytes + 1,
+        }),
+      ).rejects.toThrow();
+    });
   });
 
   it("冷订阅未加载会话：单一 READY 完成 activation 与 hydration", async () => {

@@ -343,6 +343,7 @@ import type {
   ZCodeAgentConversationWorkflowRunEventsParams,
   ZCodeAgentConversationWorkflowRunArtifactDataParams,
   ZCodeAgentConversationWorkflowRunArtifactReadParams,
+  ZCodeAgentConversationToolOutputReadParams,
   ZCodeAgentConversationWorkflowRunArtifactsParams,
   ZCodeAgentConversationWorkflowRunNodeResultParams,
   ZCodeAgentConversationWorkflowRunWorkspaceParams,
@@ -402,6 +403,7 @@ import {
   v4ConversationWorkflowRunEventsResultSchema,
   v4ConversationWorkflowRunArtifactDataResultSchema,
   v4ConversationWorkflowRunArtifactReadResultSchema,
+  v4ConversationToolOutputReadResultSchema,
   v4ConversationWorkflowRunArtifactsResultSchema,
   v4ConversationWorkflowRunNodeResultResultSchema,
   v4ConversationWorkflowRunWorkspaceResultSchema,
@@ -7635,6 +7637,24 @@ export function createZCodeAgentService(
           limit: params.limit,
         },
         v4ConversationWorkflowRunArtifactReadResultSchema,
+      );
+    },
+
+    // 工具结果原件的分片（会话导出）：一次一块（≤ 512 KiB），拼接归 renderer 的导出器。
+    // 只读 query，走只读客户端。授权全在 CLI 侧——这里传下去的 toolCallId 只用于在权威投影里
+    // 查行，原件定位键由 CLI 从行上读取，调用方从不携带 uri 或路径。
+    async conversationToolOutputReadV4(params: ZCodeAgentConversationToolOutputReadParams) {
+      const client = await getReadOnlyClient(params);
+      return client.request(
+        V4_METHODS.conversationToolOutputRead,
+        {
+          ...coldResumeWorkspace(params),
+          sessionId: params.sessionId,
+          toolCallId: params.toolCallId,
+          offset: params.offset,
+          limit: params.limit,
+        },
+        v4ConversationToolOutputReadResultSchema,
       );
     },
 

@@ -181,6 +181,14 @@ export const toolOutputSchema = z.object({
     .object({
       totalBytes: z.number(),
       ref: z.string(),
+      /**
+       * 工具结果原件在 artifact store 的寻址键（`zcode-artifact://<sessionId>/<artifactId>`），
+       * 仅 store 写入成功时在场。会话导出据它经 `v4/conversation/toolOutputRead` 取回原件。
+       * 不能用 ref 或磁盘路径代替：ref 是从未实现的占位符，路径在远程工作区下指向另一台机器。
+       */
+      artifactUri: z.string().min(1).optional(),
+      /** 执行器层的截断策略；`truncate` 表示原件未保留、不可恢复。 */
+      budgetStrategy: z.enum(["inline", "truncate", "artifact"]).optional(),
     })
     .optional(),
 });

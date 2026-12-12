@@ -520,6 +520,54 @@ describe("create_workflow display field set (skew tripwire)", () => {
   });
 });
 
+// 会话导出 Markdown（documents/方案设计/会话导出Markdown方案.md §2.2、§4 1b）：
+// serialization 是 .strict() 的，原件定位键 artifactUri 必须在这里登记，否则写入方带上它
+// 会让整段 serialization 连同 display 一起被判无效——冷恢复后工具卡退化成纯文本。
+describe("tool result serialization metadata", () => {
+  const legacy = {
+    truncated: true,
+    originalBytes: 5_000_000,
+    returnedBytes: 30_000,
+    budgetStrategy: "artifact",
+    artifactPath: "/data/cli/artifacts/sess_1/call_1-tool-result-a1.txt",
+  };
+
+  it("accepts the field set persisted before artifactUri existed", () => {
+    expect(
+      parseCompletedToolPartMetadata({ schemaVersion: 1, serialization: legacy })?.serialization,
+    ).toEqual(legacy);
+  });
+
+  it("accepts and preserves artifactUri alongside artifactPath", () => {
+    const withUri = {
+      ...legacy,
+      artifactUri: "zcode-artifact://sess_1/tool-result-a1",
+    };
+    expect(
+      parseCompletedToolPartMetadata({ schemaVersion: 1, serialization: withUri })?.serialization,
+    ).toEqual(withUri);
+  });
+
+  it("rejects an empty artifactUri rather than treating it as absent", () => {
+    // 空串不是「没有定位键」：导出器会把空 uri 当成有效键去查 store。
+    expect(
+      parseCompletedToolPartMetadata({
+        schemaVersion: 1,
+        serialization: { ...legacy, artifactUri: "" },
+      }),
+    ).toBeUndefined();
+  });
+
+  it("still rejects unknown keys inside serialization", () => {
+    expect(
+      parseCompletedToolPartMetadata({
+        schemaVersion: 1,
+        serialization: { ...legacy, artifactUrl: "file:///etc/passwd" },
+      }),
+    ).toBeUndefined();
+  });
+});
+
 // spec：docs/dynamic-workflow/presentation.md「The run card」——
 // 载荷刻意最小 {runId}，字段表钉死（多字段 = 两侧 strict schema 同步债，见上tripwire 注释）。
 describe("resume_workflow_run display payload", () => {

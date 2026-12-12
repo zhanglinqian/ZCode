@@ -40,6 +40,7 @@ export function TaskActionMenuContent({
   onCopyTaskLogPath,
   onCopySessionId,
   onViewModelTrajectory,
+  onExportMarkdown,
   onOpenProviderConfig,
 }: {
   intl: {
@@ -79,6 +80,8 @@ export function TaskActionMenuContent({
   onCopyTaskLogPath: () => void;
   onCopySessionId?: () => void;
   onViewModelTrajectory?: () => void;
+  /** 导出会话为 Markdown；不传则不展示（仅桌面端且有分块写入事务时调用方才传）。 */
+  onExportMarkdown?: () => void;
   onOpenProviderConfig: () => void;
 }) {
   const taskTargetActionsDisabled = disableTaskActions || disableTaskTargetActions;
@@ -218,6 +221,25 @@ export function TaskActionMenuContent({
             onSelect={onViewModelTrajectory}
           >
             {intl.formatMessage({ id: "taskList.viewModelTrajectory" })}
+          </Item>
+        </>
+      ) : null}
+      {onExportMarkdown ? (
+        <>
+          <Separator />
+          {/* 导出会话为 Markdown：落到系统下载目录，不弹对话框。只读会话数据，
+              进行中的任务导出的是当时的快照。仅桌面端（调用方不传则整段不渲染）。 */}
+          <Item
+            data-testid="task-export-markdown"
+            disabled={taskTargetActionsDisabled || !activeSessionId}
+            title={taskTargetActionsDisabled ? disabledReason : undefined}
+            onSelect={() => {
+              if (!taskTargetActionsDisabled && activeSessionId) {
+                onExportMarkdown();
+              }
+            }}
+          >
+            {intl.formatMessage({ id: "taskList.exportMarkdown" })}
           </Item>
         </>
       ) : null}

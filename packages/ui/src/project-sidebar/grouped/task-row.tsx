@@ -12,6 +12,8 @@ import { Badge } from "@/components/ui/badge.js";
 import { toast } from "@/components/ui/toast.js";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
+import { useServices } from "@/hooks/useServices.js";
+import { useConversationExport } from "@/conversation-export/useConversationExport.js";
 import {
   deriveTaskLeadingIndicator,
   formatTaskRelativeTime,
@@ -83,7 +85,10 @@ function GroupedTaskRowComponent({
   dragOverlay?: boolean;
   tooltipsDisabled?: boolean;
 }) {
-  const { intl } = useZCodeIntl();
+  const { intl, locale } = useZCodeIntl();
+  const services = useServices();
+  // 导出为 Markdown：仅桌面端返回回调（Web / 手机远控 / 旧 preload 为 null，菜单项不渲染）。
+  const exportMarkdown = useConversationExport({ intl, locale, services });
   const presentation = useContext(ProjectTaskListContext);
   const workspaceActionsDisabled = useOptionalTabStore((state) =>
     isWorkspaceReadOnly(state, task.workspacePath, task.workspaceIdentity),
@@ -524,6 +529,20 @@ function GroupedTaskRowComponent({
           onCopyText={(label, text) => void handleCopyText(label, text)}
           onOpenProviderConfig={() => void handleOpenProviderConfig()}
           onOpenTaskFeedback={() => void handleOpenTaskFeedback()}
+          onExportMarkdown={
+            exportMarkdown
+              ? () =>
+                  exportMarkdown({
+                    sessionId: task.taskId,
+                    title: taskTitle,
+                    workspacePath: task.workspacePath,
+                    ...(task.workspaceIdentity
+                      ? { workspaceIdentity: task.workspaceIdentity }
+                      : {}),
+                    ...(remoteSessionId ? { remoteSessionId } : {}),
+                  })
+              : undefined
+          }
           disabledReason={workspaceActionsDisabledReason}
           archiveDisabledReason={archiveDisabledReason}
         />

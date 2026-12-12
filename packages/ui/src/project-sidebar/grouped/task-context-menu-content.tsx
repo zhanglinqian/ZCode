@@ -30,6 +30,7 @@ export function GroupedTaskContextMenuContent({
   onCopyText,
   onOpenProviderConfig,
   onOpenTaskFeedback,
+  onExportMarkdown,
   disabledReason,
   archiveDisabledReason,
 }: {
@@ -52,6 +53,8 @@ export function GroupedTaskContextMenuContent({
   onCopyText: (label: string, text: string | null) => void;
   onOpenProviderConfig: () => void;
   onOpenTaskFeedback: () => void;
+  /** 导出会话为 Markdown；不传则不展示（仅桌面端且有分块写入事务时调用方才传）。 */
+  onExportMarkdown?: () => void;
   disabledReason?: string;
   /** 归档专属的禁用原因（运行中任务）；其余操作不受影响。 */
   archiveDisabledReason?: string;
@@ -211,6 +214,15 @@ export function GroupedTaskContextMenuContent({
           {intl.formatMessage({ id: "appHeader.goToProviderConfig" })}
         </span>
       </ContextMenuItem>
+      {onExportMarkdown ? (
+        <>
+          <ContextMenuSeparator />
+          {/* 导出会话为 Markdown：落到系统下载目录，不弹对话框。分组侧栏是独立 JSX，与任务列表菜单各加一处。 */}
+          <ContextMenuItem data-testid="task-export-markdown" onSelect={onExportMarkdown}>
+            {intl.formatMessage({ id: "taskList.exportMarkdown" })}
+          </ContextMenuItem>
+        </>
+      ) : null}
       <ContextMenuSeparator />
       <ContextMenuItem onSelect={onOpenTaskFeedback}>
         {intl.formatMessage({ id: "taskList.feedback" })}

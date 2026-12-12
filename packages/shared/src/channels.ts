@@ -73,6 +73,10 @@ import type {
   MaterializeWorkflowArtifactFileResult,
   SaveFileRequest,
   SaveFileResult,
+  ExportFileAbortResult,
+  ExportFileBeginResult,
+  ExportFileChunkResult,
+  ExportFileCommitResult,
   PrintPageToPdfResult,
   MicrophoneAccessResetResult,
   MicrophoneAccessResult,
@@ -258,6 +262,14 @@ export const PlatformChannels = {
   MaterializeWorkflowArtifactFile: "zcode:materialize-workflow-artifact-file",
   /** Renderer → Main：通过原生另存为对话框保存文件 */
   SaveFile: "zcode:save-file",
+  /** Renderer → Main：会话导出写入事务——开始（在下载目录建临时文件，返回 exportId） */
+  ExportFileBegin: "zcode:export-file-begin",
+  /** Renderer → Main：会话导出写入事务——追加一片 */
+  ExportFileChunk: "zcode:export-file-chunk",
+  /** Renderer → Main：会话导出写入事务——落成最终文件 */
+  ExportFileCommit: "zcode:export-file-commit",
+  /** Renderer → Main：会话导出写入事务——中止并删除临时文件 */
+  ExportFileAbort: "zcode:export-file-abort",
   /** Renderer → Main：用 Chromium 打印引擎把当前页面 print 媒体版面导出为 PDF */
   PrintToPdf: "zcode:print-to-pdf",
   /** Renderer → Main：检查并按需请求系统麦克风权限 */
@@ -956,6 +968,22 @@ export interface PlatformChannelMap {
   [PlatformChannels.SaveFile]: {
     request: SaveFileRequest;
     response: SaveFileResult;
+  };
+  [PlatformChannels.ExportFileBegin]: {
+    request: { fileName: string };
+    response: ExportFileBeginResult;
+  };
+  [PlatformChannels.ExportFileChunk]: {
+    request: { exportId: string; chunkIndex: number; data: ArrayBuffer };
+    response: ExportFileChunkResult;
+  };
+  [PlatformChannels.ExportFileCommit]: {
+    request: { exportId: string };
+    response: ExportFileCommitResult;
+  };
+  [PlatformChannels.ExportFileAbort]: {
+    request: { exportId: string };
+    response: ExportFileAbortResult;
   };
   [PlatformChannels.PrintToPdf]: {
     request: void;

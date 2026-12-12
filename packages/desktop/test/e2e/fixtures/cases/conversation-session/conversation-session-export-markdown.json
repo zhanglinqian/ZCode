@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "caseName": "conversation-session-export-markdown",
+  "spec": "./test/e2e/conversation-session/task-management/conversation-session-export-markdown.test.ts",
+  "providerFixtures": [
+    "./test/e2e/fixtures/upstream/common.json",
+    "./test/e2e/fixtures/upstream/conversation-session/conversation-session-export-markdown.json"
+  ],
+  "fileFixtures": [],
+  "requests": [
+    {
+      "id": "export-markdown-title",
+      "description": "首发的 case-local 标题生成响应。",
+      "kind": "common",
+      "source": "synthetic",
+      "timingPolicy": "fast-text",
+      "syntheticReason": "首发会触发默认 title sidecar；固定 case-local 标题响应，避免 default replay 回退 legacy provider-basic，并用首发 marker 隔离跨 case 匹配。用例随后显式重命名，不依赖自动标题时序。"
+    },
+    {
+      "id": "export-markdown-seed",
+      "description": "首段：调用一次 Bash 输出约 62 KB，超过 resultBudget（maxModelBytes 30000），原件落 artifact store。",
+      "kind": "main",
+      "source": "synthetic",
+      "timingPolicy": "fast-text",
+      "syntheticReason": "导出的核心链路是从 artifact store 流式读回工具输出原件；只有真实超过预算的 Bash 输出才会走 artifact 策略，固定 tool_use 让该路径稳定可断言。"
+    },
+    {
+      "id": "export-markdown-final",
+      "description": "工具结果回传后的最终回复。",
+      "kind": "main",
+      "source": "synthetic",
+      "timingPolicy": "fast-text",
+      "syntheticReason": "固定收尾文案，让会话进入可导出的终态。"
+    }
+  ]
+}
