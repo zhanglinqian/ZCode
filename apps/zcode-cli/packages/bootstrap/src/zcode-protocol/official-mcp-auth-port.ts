@@ -93,7 +93,7 @@ export function createOfficialCommandAuthHeadersPort(input: {
   resolveHeaders(request: {
     pluginId: string;
     targetOrigin: string;
-    workspace: { workspacePath: string; workspaceIdentity?: string };
+    workspace: { workspaceKey?: string; workspacePath: string; workspaceIdentity?: string };
     signal?: AbortSignal;
   }): Promise<OfficialMcpAuthHeadersResult>;
 } {
@@ -106,7 +106,7 @@ export function createOfficialCommandAuthHeadersPort(input: {
       const identity = request.workspace.workspaceIdentity?.trim();
       const workspace: ZCodeWorkspaceRef = {
         ...(identity ? { workspaceIdentity: identity } : {}),
-        workspaceKey: identity || request.workspace.workspacePath,
+        workspaceKey: request.workspace.workspaceKey || identity || request.workspace.workspacePath,
         workspacePath: request.workspace.workspacePath,
       };
       requestSequence += 1;

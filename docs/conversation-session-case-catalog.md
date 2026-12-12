@@ -224,8 +224,8 @@ DMM-01–DMM-13 的前置、动作与断言见[草稿模型迁移规格](chat/dr
 
 ## 附件冷恢复一致性（AR01）
 
-- accepted：CLI 与 Desktop 首发路径引用附件，热态续聊与进程重启后续聊中，原用户消息的正文顺序、三行附件说明一致；不重新读取原文件。
-- Desktop continuous：真实文件选择、发送、继续、重启、选择原任务、再次发送；比较最终 provider request 的首轮 user content。
+- accepted：CLI 与 Desktop 保存附件原件及其持久引用。对不支持原生文件输入的模型，provider request 使用三块内容：正文、两行原件说明、可供 file tools 使用的持久附件路径；热态续聊和进程重启后的续聊必须得到相同的完整 user content，不重新读取已删除的原文件。
+- Desktop continuous：真实文件选择、发送、继续、重启、选择原任务、再次发送；比较正文起的全部 provider user content，并确认附件说明顺序和原件引用在冷恢复后不变。
 - mobile replayable：输入进入同一 Agent，历史组装由 Core/SQLite roundtrip 覆盖；本次不改变客户端交互或 replay 订阅，不扩展手机整机 E2E。
 - PDF、混合媒体、附件-only、文本、MCS 和旧 metadata 由 22 项 CLI 附件专项回归覆盖。
 - 本次修复覆盖普通首发与普通队列输入的历史组装；steer 组装改动已回退，附件 guide 不在该专项覆盖范围内。
@@ -262,6 +262,7 @@ VP15 扩展：原生 session 拖入项目时覆盖标题和任务列表的蓝色
 当前契约与 GRP01–GRP10 的设置、动作、断言见[分组视图](ui/task-grouped-view.md#恢复验收)。
 GRP11（accepted）：按删除前源码恢复分组 UI/交互，覆盖 Hash 入口、颜色圆标、名称输入与颜色菜单并存、右键操作、空态新建、草稿行、整行拖动与取消、组折叠/数量/吸顶；沿用真实 Host 和当前单节点命令。
 GRP06/CR-01（accepted）：首发 accepted 后挂起组织登记，取消原 pane 并产生新的项目目录事实；共享目录仍刷新、原首发 UI 等待结束。释放登记后原任务按原 placement 入组一次，不重新导航或创建 session。分组重读挂起与确认前取消另由真实 hook 故障注入覆盖。
+GRP06/CR-02（pending）：首发已创建但组织写入失败，重试只把同一任务入原组一次，或关闭提示而不重试。验收断言见[分组视图](ui/task-grouped-view.md#恢复验收)。
 新增 `conversation-session/manual-review/pending/conversation-session-task-groups.test.ts`：
 旧 grouped 偏好升级、新选择重载优先、三视图菜单、组名/颜色/取消组、组内首发、
 置顶/归档恢复、手柄拖拽和千行虚拟列表/吸顶/折叠；使用真实 Host/CLI 和固定回复回放。
@@ -3909,7 +3910,10 @@ agents、commands、skills、logs 与 rollout 继续使用 `<HOME>/.zcode/cli`�
 | CDD01 | Desktop 本地 `desktop-continuous`；项目 workspace；已有 completed task；目标目录存在且为空；CLI 位于 `<HOME>/.zcode/cli` | 设置页选择目标并保存；不再执行业务操作，立即完整冷重启；在原 task 继续对话 | idleEmptyTargetImmediateColdRestart | UI 显示待重启；bootstrap 指针保存目标；App `v2` canary/task index 被复制；重启后原历史可见且 follow-up completed；新 task-index 更新只发生在目标 App 根；CLI 根与项目 `.zcode/*` 保持不变，目标下不出现 `.zcode/cli` | accepted      |
 | CDD02 | 非项目 conversation workspace 已有用户文件；目标目录为空                                                                 | 保存新目录并完整冷重启                                                     | copyConversationWorkspace           | `<old>/.zcode/workspace` 非覆盖复制到目标且文件可继续使用；当前 `copyDataDirectory()` 只复制 `.zcode/v2`，实现与已确认 spec 冲突                                                                                     | bug-candidate |
 | CDD03 | 当前 task 为 busy/streaming，或保存成功后尚未重启                                                                        | 用户尝试迁移，或继续发起会写 App 数据的操作                                | idleOnlyAndPendingRestartWriteBlock | busy 时不开始复制；保存成功后进入待重启态并阻止继续写旧 App 根。CDD01 只用 idle 前置并立即重启，不把测试约束冒充产品 guard                                                                                           | planned       |
+| CDD03a | 本地项目任务停在受控模型的 streaming；目标是空目录。2026-12-10 核对源码：`updateDataBaseDirForWindow`、Host 的 `UpdateDataBaseDir` 与 `migrateDataBaseDir` 均无任务忙态检查，CDD03 的 busy 拒绝尚未实现 | 保存目标并等待保存结果；随后完整冷重启 Electron、Host 和 Agent，再打开原任务 | busyTaskMigrationObserved | 记录当前产品在忙态下的真实行为，不代表 CDD03 已满足。实测（Windows，`desktop-e2e-20261210-120340-385`，1/1、退出码 0）：保存成功，冷启动后启动指针为已保存目标、原任务历史可见、项目归属不变、任务回到可输入状态、续聊只推进目标索引；被中断的那一轮不自动续跑。opt-in 入口为 `ZCODE_E2E_CDD03A_BUSY=1` | observed |
 | CDD04 | 目标目录已有 `.zcode/v2`、task index、provider/credential/session 等任一 ZCode 数据                                      | 用户尝试保存该目录                                                         | rejectNonEmptyZCodeTarget           | 迁移被拒绝，旧根和目标根均不修改；不执行逐文件 `force:false` 拼接，也不尝试合并 SQLite、凭据、provider 或 session 状态                                                                                               | planned       |
+
+> CDD03 当前定向用例复用同一个受控流，将任务移到第二个窗口，从空闲窗口发起迁移。完整停写、失败恢复和目标根续聊按[双窗停写与恢复验收](./desktop/configurable-data-directory.md#双窗停写与恢复验收cdd03)执行，待 M8 候选验证。CDD03a 表内保留 2026-12-10 的历史行为。
 
 `CDD01` 的项目记忆回归：在确认修改 App 根没有复制 CLI 数据后，在默认 CLI 根和新 App 根下分别放入同一项目的不同记忆文件；再打开桌面「设置 → 记忆」，只列出默认 CLI 根中的文件。该断言不增加模型请求，不扩展远端或自定义 CLI 根的查看范围。
 

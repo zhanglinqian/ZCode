@@ -1,10 +1,10 @@
-// 受管 worktree 任务（docs/git/worktree.md §12 WT-01 / WT-05 / WT-08 / WT-09 / WT-29 / WT-30 / WT-34 / WT-35
+// 受管 worktree 任务（docs/git/worktree.md §12 WT-01 / WT-05 / WT-08 / WT-09 / WT-11 / WT-21 / WT-29 / WT-30 / WT-34 / WT-35
 // / WT-42 / WT-43 / WT-44 / WT-45 / WT-46）manual-review E2E。
 // worktree 只是会话 cwd：workspace 始终是项目主目录，worktree 在发送后由 Host 创建。
 // 管理在设置 › Worktrees（项目菜单 › Worktrees 预选项目）。只覆盖本地桌面主路径；
 // Radix 菜单需要 pointerdown 手势才能打开，统一经 openRadixMenu。
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import {
@@ -21,6 +21,7 @@ import {
 import { DEFAULT_WORKSPACE, clearAppData, waitForWorkspaceApp } from "#e2e/helpers/desktop-app";
 import { E2E_REPLY_TOKEN } from "#e2e/helpers/conversation-session";
 import { releaseControlledReplay, waitForControlledReplay } from "#e2e/helpers/controlled-replay";
+import { restartIntoWorkspacePreservingProfile } from "#e2e/helpers/model-provider-restart-runtime";
 import { openProjectMenuAction, startDraftFromProject } from "#e2e/helpers/project-sidebar";
 import {
   prepareV4ConversationE2E,
@@ -240,17 +241,21 @@ async function sendAndWaitCompleted(marker: string): Promise<void> {
 describe("受管 worktree 任务 manual-review E2E", () => {
   let sourceBranch = "";
   let firstWorktree = "";
+  let firstWorktreeSession = "";
   let forkWorktree = "";
   let sameWorktreeTask = "";
 
   before(async () => {
     await waitForWorkspaceApp(DEFAULT_WORKSPACE, 30_000);
     sourceBranch = await prepareSourceRepository();
+    expect(await git(DEFAULT_WORKSPACE, "rev-parse", "--is-inside-work-tree")).toBe("true");
+    // 首次打开时夹具尚未执行 git init，非仓库没有 Git watcher。重新加载后读取已建好的仓库。
+    await browser.refresh();
     await prepareV4ConversationE2E();
   });
 
   after(async () => {
-    await rm(MANAGED_ROOT, { recursive: true, force: true });
+    // Windows 上 CLI 仍可能持有 worktree cwd，由 WDIO 在进程退出后清理隔离 HOME。
     await clearAppData();
   });
 
@@ -279,6 +284,10 @@ describe("受管 worktree 任务 manual-review E2E", () => {
     // WT-35：创建视图保留到时间线出现第一轮，中间没有空白帧。
     expect(await stopSampler()).toEqual([]);
     firstWorktree = await waitForNewWorktree([]);
+    firstWorktreeSession =
+      (await $('[data-testid="v4-session-pane-workspace-main"]').getAttribute("data-session-id")) ??
+      "";
+    expect(firstWorktreeSession).not.toBe("");
 
     expect(await git(firstWorktree, "rev-parse", "--abbrev-ref", "HEAD")).toBe("HEAD");
     expect(await git(DEFAULT_WORKSPACE, "rev-parse", "--abbrev-ref", "HEAD")).toBe(sourceBranch);
@@ -307,6 +316,33 @@ describe("受管 worktree 任务 manual-review E2E", () => {
         join(process.env.ZCODE_E2E_ARTIFACT_DIR!, `WT01-header-${theme}.png`),
       );
     }
+  });
+
+  it("WT-11: 重启后打开 worktree 任务，历史标记仍可展开", async function () {
+    this.timeout(TEST_TIMEOUT_MS);
+    if (!isUnderManagedRoot(firstWorktree) || !firstWorktreeSession)
+      throw new Error("WT-01 没有产出可冷恢复的 worktree 任务");
+
+    await restartIntoWorkspacePreservingProfile(DEFAULT_WORKSPACE);
+    expect((await stat(firstWorktree)).isDirectory()).toBe(true);
+    await selectV4TaskById(firstWorktreeSession, 30_000);
+    await waitForV4AssistantMessageContaining(E2E_REPLY_TOKEN, 60_000);
+    await waitForHeaderWorktree(firstWorktree);
+
+    const marker = $(`[data-testid="${TID_WORKTREE_CREATED_MARKER}"]`);
+    await marker.waitForExist({
+      timeout: 30_000,
+      timeoutMsg: '冷恢复后会话历史中没有"已创建 worktree"',
+    });
+    const expand = marker.$("button");
+    await expand.click();
+    await browser.waitUntil(async () => (await expand.getAttribute("aria-expanded")) === "true", {
+      timeout: 10_000,
+      timeoutMsg: '冷恢复后的"已创建 worktree"没有展开',
+    });
+    const output = marker.$("pre");
+    await output.waitForDisplayed({ timeout: 10_000 });
+    expect((await output.getText()).trim()).not.toBe("");
   });
 
   it("WT-05 / WT-29: 在新 worktree 中分叉，子任务 cwd 是另一个 worktree，并带上父任务的未提交改动", async function () {
@@ -579,5 +615,97 @@ describe("受管 worktree 任务 manual-review E2E", () => {
     );
     await expect(stat(leftover)).rejects.toMatchObject({ code: "ENOENT" });
     await leaveSettings();
+  });
+
+  // 本用例会额外创建一个 worktree，放在依赖既有目录清单的用例之后。
+  it("WT-21: worktree 检出进行中退出会提示；取消后创建与首条消息继续", async function () {
+    this.timeout(TEST_TIMEOUT_MS);
+    const known = await listManagedWorktrees();
+    await startDraftFromProject(DEFAULT_WORKSPACE);
+    const toggle = $(`[data-testid="${TID_WORKTREE_TOGGLE}"]`);
+    await toggle.waitForDisplayed({ timeout: 30_000, timeoutMsg: "worktree 复选框没有出现" });
+    await browser.waitUntil(async () => (await toggle.getAttribute("disabled")) === null, {
+      timeout: 30_000,
+      timeoutMsg: "worktree 复选框一直禁用",
+    });
+    await toggle.click();
+    await browser.waitUntil(async () => (await toggle.getAttribute("data-state")) === "checked", {
+      timeout: 10_000,
+      timeoutMsg: "worktree 复选框没有勾选",
+    });
+
+    const controlRoot = join(DEFAULT_WORKSPACE, ".git", "e2e-worktree-create-gate");
+    const readyFile = join(controlRoot, "ready");
+    const releaseFile = join(controlRoot, "release");
+    const finishedFile = join(controlRoot, "finished");
+    const hookPath = join(DEFAULT_WORKSPACE, ".git", "hooks", "post-checkout");
+    // E2E 仓库可能继承 core.hooksPath；显式指向本仓库 hooks，确保检出屏障确实参与本次 git 调用。
+    await git(DEFAULT_WORKSPACE, "config", "core.hooksPath", join(DEFAULT_WORKSPACE, ".git", "hooks"));
+    await rm(controlRoot, { recursive: true, force: true });
+    await mkdir(controlRoot, { recursive: true });
+    const hook = [
+      "#!/usr/bin/env node",
+      'import { access, writeFile } from "node:fs/promises";',
+      'import { setTimeout as delay } from "node:timers/promises";',
+      `const readyFile = ${JSON.stringify(readyFile)};`,
+      `const releaseFile = ${JSON.stringify(releaseFile)};`,
+      `const finishedFile = ${JSON.stringify(finishedFile)};`,
+      "(async () => {",
+      '  await writeFile(readyFile, "entered\\n", "utf8");',
+      "  while (true) {",
+      "    try { await access(releaseFile); break; } catch {}",
+      "    await delay(25);",
+      "  }",
+      '  await writeFile(finishedFile, "released\\n", "utf8");',
+      "})().catch((error) => { process.stderr.write(String(error)); process.exitCode = 1; });",
+      "",
+    ].join("\n");
+    await writeFile(hookPath, hook, "utf8");
+    await chmod(hookPath, 0o755);
+
+    const dialog = await browser.electron.mock("dialog", "showMessageBoxSync");
+    await dialog.mockReturnValue(1);
+    let hookEntered = false;
+    try {
+      await sendV4Prompt(
+        `E2E_MANAGED_WORKTREE_QUIT_${Date.now()}: Reply with exactly "${E2E_REPLY_TOKEN}" and no other text.`,
+      );
+      await browser.waitUntil(
+        async () => access(readyFile).then(() => true, () => false),
+        { timeout: 60_000, interval: 100, timeoutMsg: "git worktree add 没有进入受控 post-checkout" },
+      );
+      hookEntered = true;
+
+      // 使用真实退出入口；同步确认框选择“取消”，Host 与检出过程都应继续存活。
+      await browser.electron.execute((electron) => electron.app.quit());
+      await expect(dialog).toHaveBeenCalledTimes(1);
+      await expect(dialog).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          defaultId: 1,
+          cancelId: 1,
+          detail: expect.stringMatching(/正在新 worktree 中启动的任务：1 个，关闭后会丢失/u),
+        }),
+      );
+
+      await writeFile(releaseFile, "continue\n", "utf8");
+      const created = await waitForNewWorktree(known);
+      expect(await stat(created).then((info) => info.isDirectory())).toBe(true);
+      await waitForV4TimelineContaining("E2E_MANAGED_WORKTREE_QUIT_");
+      await waitForV4AssistantMessageContaining(E2E_REPLY_TOKEN, 90_000);
+      await waitForV4Pane((snapshot) => !snapshot.canStop, "取消退出后首条消息未完成", 90_000);
+    } finally {
+      // 即使断言失败也释放真实 Git hook，避免遗留 worktree add 子进程占用隔离仓库。
+      await mkdir(controlRoot, { recursive: true });
+      await writeFile(releaseFile, "continue\n", "utf8");
+      if (hookEntered) {
+        await browser.waitUntil(
+          async () => access(finishedFile).then(() => true, () => false),
+          { timeout: 30_000, interval: 100, timeoutMsg: "受控 post-checkout 没有退出" },
+        );
+      }
+      await rm(hookPath, { force: true });
+      await rm(controlRoot, { recursive: true, force: true });
+    }
   });
 });

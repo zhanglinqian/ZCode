@@ -3213,7 +3213,17 @@ export async function releaseSessionsUnderDirectory(
     (sessionId) => readSessionBusyState(context, sessionId) === "busy",
   );
   if (busy.length > 0) return { released: [], busy };
-  for (const sessionId of sessionIds) await deactivateSessionRecord(context, sessionId);
+  for (const sessionId of sessionIds) {
+    const record = context.sessions.get(sessionId);
+    // Windows 会锁住仍以 worktree 为 cwd 的 MCP stdio 子进程。busy 预检已一次完成；
+    // 只关闭该 session 的 MCP lease，等待池内最后一个 cwd 引用实际退出，不碰其他会话。
+    await deactivateSessionRecord(context, sessionId, async () => {
+      await record?.app.releaseMcpForWorktreeRemoval?.();
+    });
+  }
+  // 普通关闭的 session 已不在驻留表，但 workspace MCP entry 会在 idle grace 内继续持有 cwd；
+  // pool owner 清理目录下的零引用 entry。仍有 lease 或 close 失败时拒绝本次删除。
+  await context.deps.releaseMcpConnectionsUnderDirectory?.(params.directory);
   return { released: sessionIds, busy: [] };
 }
 

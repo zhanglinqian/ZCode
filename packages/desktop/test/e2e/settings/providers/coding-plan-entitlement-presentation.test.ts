@@ -18,6 +18,8 @@ import {
   getE2EAppDataPaths,
   pinE2ELocale,
   quitElectronAppGracefully,
+  restoreElectronRendererContentSize,
+  setCurrentElectronRendererContentSize,
   waitForWorkspaceApp,
 } from "#e2e/helpers/desktop-app";
 import { skipOccupationOnboardingIfPresent } from "#e2e/helpers/occupation-onboarding";
@@ -54,11 +56,17 @@ async function prepare(
   state: EntitlementPresentation,
   selection: "personal" | "team" | "start",
   connected = true,
+  entry: "settings" | "conversation" = "settings",
 ) {
   await browser.execute(() => {
     for (const key of Object.keys(localStorage)) {
       if (key.startsWith("zcode:usage-entitlement:")) localStorage.removeItem(key);
     }
+    // 修复原因（2026-12-10）：桌面主窗口解析语言时 localStorage 的 zcode-locale-preference
+    // 优先于 setting.json。改变外观的用例以 pinE2ELocale("zh-CN") 结束，残留偏好会让下一条
+    // 用例只改 setting.json 的 locale 失效，所有英文文案断言同时失败。清掉它才会按本次
+    // 写入的 setting.json 重新解析。
+    localStorage.removeItem("zcode-locale-preference");
   });
   await quitElectronAppGracefully();
   await scenario(state);
@@ -113,6 +121,8 @@ async function prepare(
   );
   await browser.reloadSession();
   await skipOccupationOnboardingIfPresent();
+  // 会话横幅只需要新草稿；前一个用例可能留下独立草稿，冷启动不保证恢复目标项目。
+  if (entry === "conversation") return;
   await waitForWorkspaceApp(DEFAULT_WORKSPACE, 60000);
   await browser.keys("Escape");
   await clickTestIdByDom(TID_TASK_SETTINGS_BUTTON);
@@ -144,22 +154,40 @@ async function textVisible(text: string, present = true) {
 }
 // 加油包页必须铺满窗口；渲染在带 transform 的输入区里时，fixed 会只铺满输入区。
 async function surfaceCoversWindow() {
-  await browser.waitUntil(
-    async () =>
-      browser.execute(() => {
-        const rect = document
-          .querySelector('[data-testid="coding-plan-upgrade-surface"]')
-          ?.getBoundingClientRect();
-        return Boolean(
-          rect &&
-          rect.left === 0 &&
+  const readBounds = () =>
+    browser.execute(() => {
+      const rect = document
+        .querySelector('[data-testid="coding-plan-upgrade-surface"]')
+        ?.getBoundingClientRect();
+      return {
+        rect: rect
+          ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+          : null,
+        width: window.innerWidth,
+        height: window.innerHeight,
+        devicePixelRatio: window.devicePixelRatio,
+      };
+    });
+  let bounds: Awaited<ReturnType<typeof readBounds>> | undefined;
+  try {
+    await browser.waitUntil(
+      async () => {
+        bounds = await readBounds();
+        const { rect, width, height } = bounds;
+        return (
+          rect?.left === 0 &&
           rect.top === 0 &&
-          rect.width === window.innerWidth &&
-          rect.height === window.innerHeight,
+          // Windows 非整数缩放下 DOMRect 保留小数，而 innerWidth/innerHeight 返回舍入后的整数。
+          Math.round(rect.width) === width &&
+          Math.round(rect.height) === height
         );
-      }),
-    { timeout: 20000, timeoutMsg: "加油包页没有铺满窗口" },
-  );
+      },
+      { timeout: 20000, timeoutMsg: "加油包页没有铺满窗口" },
+    );
+  } catch (error) {
+    // 记录实测视口和缩放，区分布局偏移与像素舍入。
+    throw new Error(`加油包页范围检查失败，bounds=${JSON.stringify(bounds)}`, { cause: error });
+  }
 }
 async function models(present: boolean) {
   await browser.waitUntil(
@@ -710,5 +738,99 @@ describe("套餐权益展示与购买入口", () => {
     ).click();
     await banner().$('button[aria-label="Close"], button[aria-label="关闭"]').click();
     await banner().waitForDisplayed({ reverse: true });
+  });
+
+  it("CTP-34: 非中英语言下会话额度横幅回落英文且保持可用", async function () {
+    // spec：docs/testing/coding-plan-team-e2e-cases.md「CTP-34」。
+    this.timeout(180000);
+    await prepare(
+      { ...empty, personal: "active", personalRemaining: 10, credits: "empty" },
+      "personal",
+      true,
+      "conversation",
+    );
+    const viewport = await setCurrentElectronRendererContentSize(1100, 900);
+    try {
+      await startNewV4Draft();
+      await switchV4Model(BUILTIN_MODEL_PROVIDER_IDS.bigmodelIndividualCodingPlan, "GLM-5.3", "low");
+      const banner = () => $('[data-testid="v4-session-quota-banner"]');
+      await banner().waitForDisplayed({ timeout: 20000 });
+      // 关闭按钮的 aria-label 是 common.close 的译文，随语言变化；不能沿用只认 Close/关闭 的选择器。
+      for (const [locale, closeLabel] of [
+        ["ja-JP", "閉じる"],
+        ["ko-KR", "닫기"],
+        ["ru-RU", "Закрыть"],
+        ["es-ES", "Cerrar"],
+        ["pt-BR", "Fechar"],
+        ["tr-TR", "Kapat"],
+        ["id-ID", "Tutup"],
+        ["hi-IN", "बंद करें"],
+      ] as const) {
+        await pinE2ELocale(locale);
+        // 语言切换必须真的生效，否则下面的英文断言只是因为界面本来就停在英文。
+        await browser.waitUntil(
+          () =>
+            browser.execute(
+              (expected) =>
+                (
+                  window as Window & {
+                    __testActions?: { getLocale(): string };
+                  }
+                ).__testActions?.getLocale() === expected,
+              locale,
+            ),
+          { timeout: 15000, timeoutMsg: `界面语言没有切换到 ${locale}` },
+        );
+        await browser.waitUntil(async () => /Plan quota:/i.test(await banner().getText()), {
+          timeout: 20000,
+          timeoutMsg: `${locale} 下额度横幅没有回落为英文文案`,
+        });
+        const text = await banner().getText();
+        // 加油包铺开时 personal-low 走 chat.quota.credits.low，未铺开走 chat.quota.personal.low；
+        // 两者在 en-US 都以「Plan quota: {percent} left.」开头，且都只在 en-US 与 zh-CN 有翻译。
+        expect(text).toContain("10%");
+        // 降级不能露出消息 key 或未替换的占位符。
+        expect(text).not.toMatch(/\b(?:chat|codingPlan|settings)\.[a-zA-Z]+\./);
+        expect(text).not.toMatch(/\{[a-zA-Z]+\}/);
+        await browser.execute(
+          (value) =>
+            (
+              window as Window & { __testActions?: { setTheme(value: string): void } }
+            ).__testActions!.setTheme(value),
+          "zai-light",
+        );
+        await browser.waitUntil(
+          () =>
+            browser.execute(() => {
+              const node = document.querySelector<HTMLElement>(
+                '[data-testid="v4-session-quota-banner"]',
+              );
+              return Boolean(node && node.clientWidth > 0 && node.scrollWidth <= node.clientWidth + 1);
+            }),
+          { timeout: 20000, timeoutMsg: `${locale} 下额度横幅缺失或横向溢出` },
+        );
+        expect(
+          await browser.execute((label) => {
+            const close = document.querySelector<HTMLElement>(
+              `[data-testid="v4-session-quota-banner"] button[aria-label=${JSON.stringify(label)}]`,
+            );
+            const rect = close?.getBoundingClientRect();
+            if (!close || !rect || rect.width === 0) return "missing";
+            const hit = document.elementFromPoint(
+              rect.left + rect.width / 2,
+              rect.top + rect.height / 2,
+            );
+            return close.contains(hit) ? "ok" : (hit?.outerHTML.slice(0, 160) ?? "none");
+          }, closeLabel),
+        ).toBe("ok");
+        if (process.env.ZCODE_E2E_ARTIFACT_DIR)
+          await browser.saveScreenshot(
+            join(process.env.ZCODE_E2E_ARTIFACT_DIR, `credits-fallback-${locale}.png`),
+          );
+      }
+    } finally {
+      await restoreElectronRendererContentSize(viewport);
+      await pinE2ELocale("en-US");
+    }
   });
 });

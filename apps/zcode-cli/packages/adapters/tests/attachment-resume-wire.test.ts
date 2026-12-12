@@ -249,7 +249,16 @@ describe("attachment history across durable cold resume", () => {
       await f.runtime.persistUserPrompt(createMessageId("path-text"), "Inspect.", [attachment], {
         traceId: "fixture",
       });
-      expect((await f.cold()).history.toRuntimeEntries()).toEqual(f.history.toRuntimeEntries());
+      const cold = await f.cold();
+      const liveEntries = f.history.toRuntimeEntries();
+      // 实时夹具在落库前追加输入，冷恢复的用户消息则带有已持久化的创建时间。
+      expect(cold.history.toRuntimeEntries()).toEqual(
+        liveEntries.map((entry) =>
+          "message" in entry && entry.message.role === "user"
+            ? { ...entry, time: cold.messages[0]!.info.time.created }
+            : entry,
+        ),
+      );
     } finally {
       await f.close();
     }

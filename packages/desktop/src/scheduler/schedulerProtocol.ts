@@ -5,6 +5,8 @@ import type { ModelSelection, NodeSelfResourceSample } from "@zcode/shared";
 
 /** scheduler → main */
 export type SchedulerToMainMessage =
+  | { type: "scheduler-pause-result"; requestId: string; ok: boolean }
+  | { type: "scheduler-resumed"; requestId: string }
   | {
       type: "cron-dispatch-request";
       automationId: string;
@@ -56,6 +58,8 @@ export type SchedulerToMainMessage =
 
 /** main → scheduler */
 export type MainToSchedulerMessage =
+  | { type: "scheduler-pause" | "scheduler-resume"; requestId: string }
+  | { type: "scheduler-dispatch-lost"; kind: "cron" | "offpeak"; id: string }
   | {
       type: "cron-dispatch-result";
       runId: string;

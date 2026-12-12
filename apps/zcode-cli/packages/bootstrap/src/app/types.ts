@@ -211,7 +211,7 @@ export interface ZCodeAppOptions {
    */
   officialCommandEnv?: (
     sessionId: string,
-    workspace: { workspacePath: string; workspaceIdentity?: string },
+    workspace: { workspaceKey?: string; workspacePath: string; workspaceIdentity?: string },
     observer?: OfficialCommandSessionObserver,
   ) => Promise<Record<string, string>>;
   /** 资源遥测旁路；由协议宿主注入，主任务和 workflow 的执行适配器共用。 */
@@ -391,6 +391,8 @@ export interface ZCodeApp {
   reloadWorkspaceHookTrust(): Promise<void>;
   /** 设置授权落盘后更新同工作区会话的提示；不自动连接。 */
   reloadWorkspaceMcpTrust?(): Promise<void>;
+  /** worktree 删除已通过 busy 预检后，释放本会话 MCP lease 并等待最后引用退出。 */
+  releaseMcpForWorktreeRemoval?(): Promise<void>;
   close?(): Promise<void>;
   getMode(): CollaborationMode;
   getModel(): string;

@@ -24,6 +24,7 @@ export class ChannelServer<TContext = string> implements IChannelServer<TContext
     private ctx: TContext,
     private timeoutDelay = 1000,
     private deferInit = false,
+    private runCall?: (call: () => Promise<unknown>) => Promise<unknown>,
   ) {
     this.protocolListener = this.protocol.onMessage((msg) => this.onRawMessage(msg));
     if (!this.deferInit) {
@@ -116,7 +117,8 @@ export class ChannelServer<TContext = string> implements IChannelServer<TContext
     let promise: Promise<any>;
 
     try {
-      promise = channel.call(this.ctx, request.name, request.arg, cts.token);
+      const call = () => channel.call(this.ctx, request.name, request.arg, cts.token);
+      promise = this.runCall ? this.runCall(call) : call();
     } catch (error) {
       promise = Promise.reject(error);
     }

@@ -1,7 +1,7 @@
-import { chmod, mkdtemp, mkdir, symlink, writeFile, rm, readFile } from "node:fs/promises";
+import { mkdtemp, mkdir, symlink, writeFile, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createOfficialDataImport } from "../src/main/official-data-import/index.js";
 import type { OfficialDataImportProgress as Progress } from "../src/main/official-data-import/contract.js";
 
@@ -10,12 +10,28 @@ import type { OfficialDataImportProgress as Progress } from "../src/main/officia
  *
  * 确认框在迁移前展示「N 个文件 · X GB」，进度窗口按 copy → verify → swap → done
  * 推进；这里用临时目录验证计数、字节聚合（排除规则生效）、阶段顺序与失败回滚。
- * estimate/run 是纯文件系统操作，直接对真实实现断言，不 mock fs。
+ * 除定向注入一次复制失败外，estimate/run 使用真实文件系统。
  */
+const copyFault = vi.hoisted(() => ({ source: undefined as string | undefined }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    copyFile: async (...args: Parameters<typeof actual.copyFile>) => {
+      if (args[0] === copyFault.source) {
+        copyFault.source = undefined;
+        throw Object.assign(new Error("Injected copyFile EACCES"), { code: "EACCES" });
+      }
+      return actual.copyFile(...args);
+    },
+  };
+});
+
 describe("official data import estimate & progress", () => {
   const directories: string[] = [];
 
   afterEach(async () => {
+    copyFault.source = undefined;
     await Promise.all(
       directories.splice(0).map((path) => rm(path, { recursive: true, force: true })),
     );
@@ -112,7 +128,12 @@ describe("official data import estimate & progress", () => {
   it("symlinks are counted as link entries and recorded in progress bytes", async () => {
     const { source, target } = await fixture();
     await mkdir(join(source, "skills"), { recursive: true });
-    await symlink(join(source, "cli"), join(source, "skills", "cli-link"));
+    // Windows 目录迁移本身使用 junction，夹具也使用同类链接以覆盖普通用户权限。
+    await symlink(
+      join(source, "cli"),
+      join(source, "skills", "cli-link"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
     const importer = createOfficialDataImport(source, target);
     const estimate = await importer.estimate(false);
     expect(estimate!.fileCount).toBe(3);
@@ -131,7 +152,8 @@ describe("official data import estimate & progress", () => {
     // 注意文件名不能命中 excluded 规则（*.lock/logs/cache 等会被直接跳过）。
     const unreadable = join(source, "cli", "unreadable.dat");
     await writeFile(unreadable, "secret");
-    await chmod(unreadable, 0o000);
+    // chmod(0o000) 在 Windows 和特权运行器上无法保证 copyFile 读不到源文件。
+    copyFault.source = unreadable;
     const importer = createOfficialDataImport(source, target);
     await importer.schedule("import");
     const phases: Progress["phase"][] = [];
@@ -139,7 +161,7 @@ describe("official data import estimate & progress", () => {
       importer.run((progress) => {
         if (phases[phases.length - 1] !== progress.phase) phases.push(progress.phase);
       }),
-    ).rejects.toThrow(/cli\/unreadable\.dat/);
+    ).rejects.toThrow(/cli[/\\]unreadable\.dat/);
     expect(phases[0]).toBe("copy");
     // 回滚：pending 清除、target 保持迁移前状态
     await expect(importer.hasPending()).resolves.toBe(false);

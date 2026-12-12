@@ -58,6 +58,40 @@ const offPeakRetryAttempts = new Map<string, number>();
 const offPeakInFlight = new Set<string>();
 
 let ticking = false;
+let pendingSettlements = 0;
+let migrationPause: { requestId: string; failed: boolean; acknowledged: boolean } | null = null;
+
+function acknowledgeMigrationPause(): void {
+  const pause = migrationPause;
+  if (!pause || pause.acknowledged || disposed) return;
+  if (!schedulerReady || ticking || pendingSettlements || inFlight.size || offPeakInFlight.size)
+    return;
+  pause.acknowledged = true;
+  parentPort?.postMessage({
+    type: "scheduler-pause-result",
+    requestId: pause.requestId,
+    ok: !pause.failed,
+  });
+}
+
+function failMigrationPause(): void {
+  if (migrationPause) migrationPause.failed = true;
+  acknowledgeMigrationPause();
+}
+
+function trackSettlement(operation: Promise<void>, onError: (error: unknown) => void): void {
+  // 派发表会在回执到达时先移除条目，实际写库结束要等结算 Promise。
+  pendingSettlements += 1;
+  void operation
+    .catch((error) => {
+      onError(error);
+      failMigrationPause();
+    })
+    .finally(() => {
+      pendingSettlements -= 1;
+      acknowledgeMigrationPause();
+    });
+}
 let tickRequested = false;
 let schedulerReady = false;
 let disposed = false;
@@ -85,7 +119,7 @@ function buildRunId(automationId: string, scheduledAt: number): string {
 }
 
 async function tick(): Promise<void> {
-  if (disposed || !schedulerReady || ticking) return;
+  if (disposed || migrationPause || !schedulerReady || ticking) return;
   ticking = true;
   try {
     do {
@@ -94,32 +128,39 @@ async function tick(): Promise<void> {
         const now = Date.now();
         const claimed = await repo.claimDue(now);
         for (const automation of claimed) {
-          await handleClaimed(automation, now);
+          if (migrationPause) await repo.releaseClaim(automation.automationId);
+          else await handleClaimed(automation, now);
         }
+        if (migrationPause) break;
         const manualRuns = await repo.claimManualRuns(now);
         for (const manualRun of manualRuns) {
+          // 手动认领已增加尝试次数；走原派发流程，避免释放锁后仍等 stale 才能再认领。
           await handleClaimedManual(manualRun.automation, manualRun.run);
         }
+        if (migrationPause) break;
         const offPeakClaimed = await offPeakRepo.claimDue(now);
         for (const task of offPeakClaimed) {
-          await handleOffPeakClaimed(task, now);
+          if (migrationPause) await offPeakRepo.releaseClaim(task.offPeakTaskId, { now });
+          else await handleOffPeakClaimed(task, now);
         }
         // keep-awake：上报执行中计数，main 据此 + 设置决定 powerSaveBlocker。
         await reportOffPeakActiveCount();
       } catch (error) {
+        failMigrationPause();
         log("error", `tick failed: ${error instanceof Error ? error.message : String(error)}`);
       }
       // manual run 的唤醒可能与当前 tick 重叠；因 ticking=true 直接丢弃会让
       // 用户仍需等待下一轮 20 秒轮询。记录 pending，并在本轮完成后立即补跑。
-    } while (tickRequested && !disposed);
+    } while (tickRequested && !disposed && !migrationPause);
   } finally {
     ticking = false;
+    acknowledgeMigrationPause();
   }
 }
 
 function requestTick(): void {
   if (disposed) return;
-  if (!schedulerReady || ticking) {
+  if (migrationPause || !schedulerReady || ticking) {
     tickRequested = true;
     return;
   }
@@ -388,38 +429,62 @@ parentPort?.on("message", (event: Electron.MessageEvent) => {
     void dispose();
     return;
   }
+  if (msg.type === "scheduler-pause") {
+    if (typeof msg.requestId !== "string" || !msg.requestId || migrationPause) return;
+    migrationPause = { requestId: msg.requestId, failed: false, acknowledged: false };
+    acknowledgeMigrationPause();
+    return;
+  }
+  if (msg.type === "scheduler-resume") {
+    if (migrationPause?.requestId !== msg.requestId) return;
+    migrationPause = null;
+    parentPort?.postMessage({ type: "scheduler-resumed", requestId: msg.requestId });
+    requestTick();
+    return;
+  }
+  if (msg.type === "scheduler-dispatch-lost") {
+    const lost = msg.kind === "cron" ? inFlight.delete(msg.id) : offPeakInFlight.delete(msg.id);
+    if (lost) failMigrationPause();
+    return;
+  }
   if (msg.type === "cron-dispatch-result") {
-    void settleDispatchResult(msg)
-      .then(() => {
+    if (migrationPause?.acknowledged) return;
+    trackSettlement(
+      settleDispatchResult(msg).then(() => {
         // manual run 可能因同一 automation 已有派发在途而暂时无法认领。
         // 前一轮结算释放 single-flight 锁后主动 tick，避免再次等待 20 秒轮询。
         requestTick();
-      })
-      .catch((error) => {
+      }),
+      (error) => {
         log(
           "error",
           `settle dispatch result failed runId=${msg.runId}: ${error instanceof Error ? error.message : String(error)}`,
         );
-      });
+      },
+    );
     return;
   }
   if (msg.type === "offpeak-dispatch-result") {
+    if (migrationPause?.acknowledged) return;
     offPeakInFlight.delete(msg.offPeakTaskId);
-    void settleOffPeakDispatchResult(
-      {
-        repo: offPeakRepo,
-        retryAt: offPeakRetryAt,
-        retryAttempts: offPeakRetryAttempts,
-        now: Date.now,
-        log,
+    trackSettlement(
+      settleOffPeakDispatchResult(
+        {
+          repo: offPeakRepo,
+          retryAt: offPeakRetryAt,
+          retryAttempts: offPeakRetryAttempts,
+          now: Date.now,
+          log,
+        },
+        msg,
+      ),
+      (error) => {
+        log(
+          "error",
+          `settle off-peak dispatch result failed task=${msg.offPeakTaskId}: ${error instanceof Error ? error.message : String(error)}`,
+        );
       },
-      msg,
-    ).catch((error) => {
-      log(
-        "error",
-        `settle off-peak dispatch result failed task=${msg.offPeakTaskId}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    });
+    );
     return;
   }
   if (msg.type === "scheduler-wake") {
@@ -444,6 +509,7 @@ async function main(): Promise<void> {
     );
   }
   schedulerReady = true;
+  acknowledgeMigrationPause();
   log("info", "cron scheduler started");
   requestTick();
   pollTimer = setInterval(requestTick, POLL_INTERVAL_MS);

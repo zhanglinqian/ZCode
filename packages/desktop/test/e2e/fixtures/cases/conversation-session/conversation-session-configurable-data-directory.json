@@ -31,6 +31,22 @@
       "source": "synthetic",
       "timingPolicy": "fast-text",
       "syntheticReason": "固定迁移后 completed assistant marker，证明新 App 根下原任务仍可继续。"
+    },
+    {
+      "id": "cdd03a-busy-running",
+      "description": "迁移保存期间停在 streaming 的受控主回复。",
+      "kind": "main",
+      "source": "synthetic",
+      "timingPolicy": "controlled-stream",
+      "syntheticReason": "让任务在保存数据目录时稳定处于 busy；保存结果与冷启动后的不变量由测试显式断言。"
+    },
+    {
+      "id": "cdd03a-followup-main",
+      "description": "冷重启后在原任务完成续聊。",
+      "kind": "main",
+      "source": "synthetic",
+      "timingPolicy": "fast-text",
+      "syntheticReason": "固定续聊 completed marker，证明迁移时运行中的任务在冷启动后仍可继续。"
     }
   ]
 }

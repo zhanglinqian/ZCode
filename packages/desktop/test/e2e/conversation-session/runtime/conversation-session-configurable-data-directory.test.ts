@@ -1,11 +1,13 @@
 import {
   access,
+  cp,
   lstat,
   mkdir,
   mkdtemp,
   open,
   readFile,
   readdir,
+  rename,
   rm,
   stat,
   symlink,
@@ -34,15 +36,22 @@ import {
   getE2EAppDataPaths,
 } from "#e2e/helpers/desktop-app";
 import { reloadElectronSessionPreservingBrowserProfile } from "#e2e/helpers/e2e-electron-reload";
-import { restartIntoWorkspacePreservingProfile } from "#e2e/helpers/model-provider-restart";
+import { restartIntoWorkspacePreservingProfile } from "#e2e/helpers/model-provider-restart-runtime";
+import { releaseControlledReplay, waitForControlledReplay } from "#e2e/helpers/controlled-replay";
+import { openSubagentHostWindow } from "#e2e/helpers/subagent-host-window";
 import {
+  getV4PaneSnapshot,
   prepareV4ConversationE2E,
   selectV4TaskById,
   sendV4Prompt,
   waitForV4Pane,
   waitForV4TimelineContaining,
 } from "#e2e/helpers/v4-conversation";
-import { ensureProjectExpanded } from "#e2e/helpers/project-sidebar";
+import {
+  ensureProjectExpanded,
+  startDraftFromProject,
+  waitForTaskRowInProject,
+} from "#e2e/helpers/project-sidebar";
 
 const CASE_TIMEOUT_MS = 240_000;
 const BEFORE_MARKER = "E2E_CDD01_BEFORE_MIGRATION";
@@ -52,6 +61,7 @@ const AFTER_REPLY = "CDD01_AFTER_MIGRATION_DONE";
 const APP_CANARY_NAME = "e2e-cdd01-app-canary.txt";
 const APP_CANARY_CONTENT = "CDD01_APP_DATA_CANARY\n";
 const PROJECT_CANARY_CONTENT = "CDD01_PROJECT_DATA_CANARY\n";
+const injectReceiptCleanupFault = process.env.ZCODE_E2E_CDD01_RECEIPT_CLEANUP_FAULT === "1";
 const paths = getE2EAppDataPaths();
 const customDataBaseDir = join(paths.homeDir, "cdd01-custom-data-root");
 const customAppDataDir = join(customDataBaseDir, ".zcode", "v2");
@@ -80,6 +90,35 @@ describe("CDD06：迁移前校验目标任务库且不覆盖、不重复复制",
         await writeFile(bootstrapSettingsFile, JSON.stringify(settings));
       },
     });
+  });
+
+  it("CDD03 RESTART：保存后其他窗口不能再次切换启动目录", async function () {
+    this.timeout(CASE_TIMEOUT_MS);
+    await prepareV4ConversationE2E({ skipProvider: true });
+    const firstWindow = await browser.getWindowHandle();
+    const secondWindow = await openSubagentHostWindow();
+    const first = await createMigrationTarget("cdd03-first-");
+    const second = await createMigrationTarget("cdd03-second-");
+    try {
+      await openGeneralSettings();
+      await browser.switchToWindow(firstWindow);
+      await openGeneralSettings();
+      await chooseAndSaveDataBaseDir(first.targetRoot);
+      expect(await waitForDataBaseDirResult()).toBe("saved");
+      await browser.switchToWindow(secondWindow.handle);
+      await chooseAndSaveDataBaseDir(second.targetRoot);
+      expect(await waitForDataBaseDirResult()).toBe("error");
+      expect(
+        await $(`[data-testid="${TID_SETTINGS_DATA_BASE_DIR_STATUS}"]`).getText(),
+      ).toMatch(/重启|restart/iu);
+      expect(await readBootstrapDataBaseDir()).toBe(first.targetRoot);
+      expect(await readdir(second.targetAppDataDir)).toEqual([]);
+    } finally {
+      await browser.switchToWindow(firstWindow);
+      await browser.electron.execute((electron, id) => {
+        electron.BrowserWindow.fromId(id)?.destroy();
+      }, secondWindow.windowId);
+    }
   });
 
   for (const kind of ["file", "directory", "dangling"] as const) {
@@ -121,7 +160,7 @@ describe("CDD06：迁移前校验目标任务库且不覆盖、不重复复制",
         expect(await readBootstrapDataBaseDir()).toBeNull();
         expect(await readdir(targetAppDataDir)).toEqual([]);
 
-        await restartIntoWorkspacePreservingProfile();
+        await restartIntoWorkspacePreservingProfile(paths.workspace);
         await openGeneralSettings();
         expect(await readDataBaseDirInput()).toBe(paths.homeDir);
         expect((await lstat(linkPath)).isSymbolicLink()).toBe(true);
@@ -320,7 +359,8 @@ describe("CDD06：迁移前校验目标任务库且不覆盖、不重复复制",
       source.close();
     }
 
-    await restartIntoWorkspacePreservingProfile();
+    // 换根后冷启动先进入新根的默认会话，原项目从侧栏打开。
+    await restartIntoWorkspacePreservingProfile(join(targetRoot, ".zcode", "workspace", "default"));
     await openGeneralSettings();
     expect(await readDataBaseDirInput()).toBe(targetRoot);
     expect(readTaskUpdatedAt(targetDatabase, targetTaskId)).toBe(1);
@@ -337,7 +377,230 @@ describe("CDD01：修改数据存储路径后原任务仍可继续", () => {
     await rm(projectCanary, { force: true });
   });
 
-  it("idle + 空目标保存后立即冷重启，App 使用新根且 CLI/项目路径不变", async function () {
+  if (process.env.ZCODE_E2E_CDD06_PRECOMMIT === "1") {
+    it("CDD06 PRECOMMIT：终止提交前的 Host，冷启动从原根恢复并续聊", async function () {
+      this.timeout(CASE_TIMEOUT_MS);
+      await prepareV4ConversationE2E({ resetDraftBeforeProvider: true });
+      await sendV4Prompt(BEFORE_MARKER);
+      await waitForV4TimelineContaining(BEFORE_REPLY, 60_000);
+      const sessionId = await waitForCompletedSession();
+      const { targetRoot } = await createMigrationTarget("cdd06-precommit-");
+      const targetApp = join(targetRoot, ".zcode", "v2");
+      const targetIndex = join(targetApp, "tasks-index.sqlite");
+      const receipt = join(targetApp, ".data-directory-migration.jsonl");
+      const gate = join(targetRoot, ".e2e-cdd06-precommit");
+      const sourceSelection = await readBootstrapDataBaseDir();
+
+      await openGeneralSettings();
+      expect(await readDataBaseDirInput()).toBe(paths.homeDir);
+      await chooseAndSaveDataBaseDir(targetRoot);
+      await browser.waitUntil(() => pathExists(gate), {
+        timeout: 30_000,
+        timeoutMsg: "真实 Host 没有到达迁移提交前屏障",
+      });
+      const events = (await readFile(receipt, "utf8"))
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(events[0]).toMatchObject({ event: "begin", id: expect.any(String) });
+      expect(events.at(-1)).toMatchObject({ event: "complete", database: expect.any(String) });
+      const targetUpdatedAt = readTaskUpdatedAt(targetIndex, sessionId);
+      expect(targetUpdatedAt).not.toBeNull();
+      expect(await readBootstrapDataBaseDir()).toBe(sourceSelection);
+
+      const gatePid = Number(await readFile(gate, "utf8"));
+      await browser.electron.execute((electron, expectedPid) => {
+        const hosts = electron.app.getAppMetrics().filter((m) => m.name?.startsWith("zcode-host"));
+        if (hosts.length !== 1 || hosts[0]?.pid !== expectedPid) {
+          throw new Error("屏障 PID 必须是当前隔离实例的唯一窗口 Host");
+        }
+        process.kill(expectedPid, "SIGKILL");
+      }, gatePid);
+      await browser.waitUntil(
+        () =>
+          browser.electron.execute(
+            (electron, pid) => !electron.app.getAppMetrics().some((metric) => metric.pid === pid),
+            gatePid,
+          ),
+        { timeout: 30_000, timeoutMsg: "迁移 Host 尚未退出" },
+      );
+      await restartIntoWorkspacePreservingProfile(paths.workspace, {
+        afterElectronProcessExit: async () => {
+          expect(await readBootstrapDataBaseDir()).toBe(sourceSelection);
+          expect(await pathExists(receipt)).toBe(true);
+        },
+      });
+      await openGeneralSettings();
+      expect(await readDataBaseDirInput()).toBe(paths.homeDir);
+      expect(await readBootstrapDataBaseDir()).toBe(sourceSelection);
+      await clickTestIdByDom(TID_SETTINGS_BACK_BUTTON);
+      await ensureProjectExpanded(DEFAULT_WORKSPACE);
+      await selectV4TaskById(sessionId);
+      await waitForV4TimelineContaining(BEFORE_MARKER, 60_000);
+      await waitForV4TimelineContaining(BEFORE_REPLY, 60_000);
+      const sourceUpdatedAt = readTaskUpdatedAt(oldTasksIndex, sessionId);
+      expect(sourceUpdatedAt).not.toBeNull();
+      await sendV4Prompt(AFTER_MARKER);
+      await waitForV4TimelineContaining(AFTER_REPLY, 60_000);
+      expect(await waitForCompletedSession()).toBe(sessionId);
+      await waitForTaskIndexAdvance(oldTasksIndex, sessionId, sourceUpdatedAt!);
+      expect(readTaskUpdatedAt(targetIndex, sessionId)).toBe(targetUpdatedAt);
+    });
+  }
+
+  if (process.env.ZCODE_E2E_CDD03A_BUSY === "1") {
+    it("CDD03：另一窗口任务运行中拒绝迁移，任务空闲后可重试", async function () {
+      this.timeout(CASE_TIMEOUT_MS);
+      expect(paths.homeDir).toBe(process.env.ZCODE_E2E_HOME_DIR);
+      const migrationWindow = await browser.getWindowHandle();
+      const taskWindow = await openSubagentHostWindow();
+      try {
+        await prepareV4ConversationE2E({ resetDraftBeforeProvider: true });
+        await startDraftFromProject(DEFAULT_WORKSPACE);
+        const busyMarker = "E2E_CDD03A_BUSY_RUNNING";
+        const busyReply = "CDD03A_BUSY_STREAMING";
+        await sendV4Prompt(busyMarker);
+        // 受控流发出首段正文后停住；等到关卡登记才说明本轮确实处于 streaming。
+        await waitForControlledReplay("cdd03a-busy-running");
+        await waitForV4TimelineContaining(busyReply, 60_000);
+        await waitForV4Pane(
+          (snapshot) =>
+            Boolean(snapshot.sessionId && snapshot.sessionId !== "draft") && snapshot.canStop,
+          "CDD03a 迁移前任务没有进入 streaming",
+          60_000,
+        );
+        const sessionId = (await getV4PaneSnapshot()).sessionId;
+        if (!sessionId || sessionId === "draft") throw new Error("CDD03a 缺少迁移前 sessionId");
+        await waitForTaskRowInProject(sessionId, DEFAULT_WORKSPACE);
+        const originalProject = readTaskProjectId(oldTasksIndex, sessionId);
+        expect(originalProject).toEqual(expect.any(String));
+
+        const { targetRoot, targetDatabase } = await createMigrationTarget("cdd03a-busy-");
+        await browser.switchToWindow(migrationWindow);
+        await openGeneralSettings();
+        expect(await readDataBaseDirInput()).toBe(paths.homeDir);
+        await chooseAndSaveDataBaseDir(targetRoot);
+        expect(await waitForDataBaseDirResult()).toBe("error");
+        expect(await readBootstrapDataBaseDir()).toBeNull();
+        expect(await readdir(join(targetRoot, ".zcode", "v2"))).toEqual([]);
+        expect(await pathExists(targetDatabase)).toBe(false);
+        expect(readTaskProjectId(oldTasksIndex, sessionId)).toBe(originalProject);
+        await browser.switchToWindow(taskWindow.handle);
+        await waitForV4Pane(
+          (snapshot) => snapshot.sessionId === sessionId && snapshot.canStop,
+          "CDD03 忙态拒绝后原任务必须继续运行",
+          30_000,
+        );
+        // 修复依据：确认拒绝后先释放真实受控流；只有同一任务转回 idle，才允许重试迁移。
+        await releaseControlledReplay("cdd03a-busy-running");
+        await waitForV4TimelineContaining(busyMarker, 60_000);
+        await waitForV4TimelineContaining(busyReply, 60_000);
+        await waitForV4Pane(
+          (snapshot) => snapshot.sessionId === sessionId && !snapshot.canStop,
+          "CDD03 释放受控流后任务没有回到 idle",
+          60_000,
+        );
+        await browser.switchToWindow(migrationWindow);
+        await chooseAndSaveDataBaseDir(targetRoot);
+        expect(await waitForDataBaseDirResult()).toBe("saved");
+        expect(await readBootstrapDataBaseDir()).toBe(targetRoot);
+        expect(readTaskProjectId(targetDatabase, sessionId)).toBe(originalProject);
+      } finally {
+        await browser.switchToWindow(migrationWindow);
+        await browser.electron.execute((electron, id) => {
+          electron.BrowserWindow.fromId(id)?.destroy();
+        }, taskWindow.windowId);
+      }
+    });
+  }
+
+  if (process.env.ZCODE_E2E_CDD06_RESTORE === "1") {
+    it("CDD06 RESTORE：从迁移前副本冷启动并续聊", async function () {
+      this.timeout(CASE_TIMEOUT_MS);
+      expect(paths.homeDir).toBe(process.env.ZCODE_E2E_HOME_DIR);
+      await prepareV4ConversationE2E({ resetDraftBeforeProvider: true });
+      await startDraftFromProject(DEFAULT_WORKSPACE);
+      await sendV4Prompt(BEFORE_MARKER);
+      await waitForV4TimelineContaining(BEFORE_REPLY, 60_000);
+      const sessionId = await waitForCompletedSession();
+      await waitForTaskRowInProject(sessionId, DEFAULT_WORKSPACE);
+      const originalProject = readTaskProjectId(oldTasksIndex, sessionId);
+      expect(originalProject).toEqual(expect.any(String));
+
+      const copyRoot = await mkdtemp(join(paths.homeDir, "cdd06-restore-copy-"));
+      const sourceRoot = join(paths.homeDir, ".zcode");
+      const snapshotRoot = join(copyRoot, "before");
+      const retainedRoot = join(copyRoot, "after");
+      const snapshotSettings = join(snapshotRoot, relative(sourceRoot, bootstrapSettingsFile));
+      let originalSettings = "";
+      await restartIntoWorkspacePreservingProfile(paths.workspace, {
+        afterElectronProcessExit: async () => {
+          // Windows 的 SQLite 和 CLI 文件均在进程退出后复制，避免混入并发写入。
+          originalSettings = await readFile(bootstrapSettingsFile, "utf8");
+          await cp(sourceRoot, snapshotRoot, { recursive: true, errorOnExist: true, force: false });
+          const snapshotIndex = join(snapshotRoot, relative(sourceRoot, oldTasksIndex));
+          const db = new DatabaseSync(snapshotIndex, { readOnly: true });
+          try {
+            expect(db.prepare("PRAGMA integrity_check").get()).toMatchObject({
+              integrity_check: "ok",
+            });
+          } finally {
+            db.close();
+          }
+          expect(readTaskProjectId(snapshotIndex, sessionId)).toBe(originalProject);
+        },
+      });
+
+      const { targetRoot, targetDatabase } = await createMigrationTarget("cdd06-restore-target-");
+      await openGeneralSettings();
+      expect(await readDataBaseDirInput()).toBe(paths.homeDir);
+      await chooseAndSaveDataBaseDir(targetRoot);
+      expect(await waitForDataBaseDirResult()).toBe("saved");
+      expect(await readBootstrapDataBaseDir()).toBe(targetRoot);
+      expect(readTaskProjectId(targetDatabase, sessionId)).toBe(originalProject);
+
+      await restartIntoWorkspacePreservingProfile(paths.workspace, {
+        afterElectronProcessExit: async () => {
+          expect(await readBootstrapDataBaseDir()).toBe(targetRoot);
+          expect(await readFile(snapshotSettings, "utf8")).toBe(originalSettings);
+          await rename(sourceRoot, retainedRoot);
+          try {
+            await rename(snapshotRoot, sourceRoot);
+          } catch (error) {
+            await rename(retainedRoot, sourceRoot);
+            throw error;
+          }
+          expect(await readFile(bootstrapSettingsFile, "utf8")).toBe(originalSettings);
+        },
+      });
+
+      await openGeneralSettings();
+      expect(await readDataBaseDirInput()).toBe(paths.homeDir);
+      expect(await readBootstrapDataBaseDir()).not.toBe(targetRoot);
+      await clickTestIdByDom(TID_SETTINGS_BACK_BUTTON);
+      expect(readTaskProjectId(oldTasksIndex, sessionId)).toBe(originalProject);
+      await waitForTaskRowInProject(sessionId, DEFAULT_WORKSPACE);
+      await selectV4TaskById(sessionId);
+      await waitForV4TimelineContaining(BEFORE_MARKER, 60_000);
+      await waitForV4TimelineContaining(BEFORE_REPLY, 60_000);
+      const sourceUpdatedAt = readTaskUpdatedAt(oldTasksIndex, sessionId);
+      const targetUpdatedAt = readTaskUpdatedAt(targetDatabase, sessionId);
+      if (sourceUpdatedAt === null || targetUpdatedAt === null) {
+        throw new Error("恢复前后任务索引必须包含原任务");
+      }
+      await sendV4Prompt(AFTER_MARKER);
+      await waitForV4TimelineContaining(AFTER_REPLY, 60_000);
+      expect(await waitForCompletedSession()).toBe(sessionId);
+      await waitForTaskIndexAdvance(oldTasksIndex, sessionId, sourceUpdatedAt);
+      expect(readTaskProjectId(oldTasksIndex, sessionId)).toBe(originalProject);
+      expect(readTaskUpdatedAt(targetDatabase, sessionId)).toBe(targetUpdatedAt);
+    });
+  }
+
+  const title = injectReceiptCleanupFault
+    ? "CDD01 EACCES：提交后凭据清理失败，冷重启核验并清除凭据，原任务继续"
+    : "idle + 空目标保存后立即冷重启，App 使用新根且 CLI/项目路径不变";
+  it(title, async function () {
     this.timeout(CASE_TIMEOUT_MS);
 
     await prepareV4ConversationE2E({ resetDraftBeforeProvider: true });
@@ -367,7 +630,21 @@ describe("CDD01：修改数据存储路径后原任务仍可继续", () => {
     );
     expect(await pathExists(customTasksIndex)).toBe(true);
     const migrationReceipt = join(customAppDataDir, ".data-directory-migration.jsonl");
-    expect(await pathExists(migrationReceipt)).toBe(true);
+    if (injectReceiptCleanupFault) {
+      const rawReceipt = await readFile(migrationReceipt, "utf8");
+      const events = rawReceipt
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const { dataDirectorySelectionId } = JSON.parse(
+        await readFile(bootstrapSettingsFile, "utf8"),
+      );
+      expect(dataDirectorySelectionId).toEqual(expect.any(String));
+      expect(events[0]).toMatchObject({ event: "begin", id: dataDirectorySelectionId });
+      expect(events.at(-1)).toMatchObject({ event: "complete", database: expect.any(String) });
+    } else {
+      expect(await pathExists(migrationReceipt)).toBe(false);
+    }
     expect(await pathExists(join(customAppDataDir, "setting.json"))).toBe(false);
     expect(await pathExists(join(customAppDataDir, providerLock))).toBe(false);
     expect(await pathExists(customCliRoot)).toBe(false);
@@ -375,7 +652,14 @@ describe("CDD01：修改数据存储路径后原任务仍可继续", () => {
 
     // CDD01 的临时产品边界是保存后不再发起任何写操作并立即完整重启；
     // 这条测试约束不能冒充 busy guard 或 pending-restart write block 已实现。
-    await restartIntoWorkspacePreservingProfile();
+    await restartIntoWorkspacePreservingProfile(
+      join(customDataBaseDir, ".zcode", "workspace", "default"),
+      {
+        afterElectronProcessExit: async () => {
+          expect(await pathExists(migrationReceipt)).toBe(injectReceiptCleanupFault);
+        },
+      },
+    );
     await ensureProjectExpanded(DEFAULT_WORKSPACE);
     await selectV4TaskById(sessionId);
     await waitForV4TimelineContaining(BEFORE_MARKER, 60_000);
@@ -569,7 +853,18 @@ async function waitForDataBaseDirRecoveryDialog(): Promise<void> {
   );
   expect(options).toMatchObject({ defaultId: 1, cancelId: 1, buttons: expect.any(Array) });
   expect(options?.buttons).toHaveLength(2);
-  expect(await pathExists(`${bootstrapSettingsFile}.lock`)).toBe(false);
+  const lockDir = `${bootstrapSettingsFile}.lock`;
+  if (await pathExists(lockDir)) {
+    // 同一文件锁也用于普通设置写入。保留首次观测到的锁持有者，便于区分迁移锁与其他写入。
+    let ownerPids: Array<number | null> = [];
+    try {
+      const ownerFiles = (await readdir(lockDir)).filter((name) => /^owner-(\d+)-/u.test(name));
+      ownerPids = ownerFiles.map((name) => Number(/^owner-(\d+)-/u.exec(name)?.[1]) || null);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    throw new Error(`CDD07 确认框等待期间观察到设置锁，ownerPids=${JSON.stringify(ownerPids)}`);
+  }
 }
 
 async function finishDataBaseDirRecoveryDialog(confirmed: boolean): Promise<void> {
@@ -654,6 +949,17 @@ async function readBootstrapDataBaseDir(): Promise<string | null> {
     dataBaseDir?: unknown;
   };
   return typeof settings.dataBaseDir === "string" ? settings.dataBaseDir : null;
+}
+
+function readTaskProjectId(databasePath: string, sessionId: string): string | null {
+  const db = new DatabaseSync(databasePath, { readOnly: true });
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    const row = db.prepare("SELECT project_id FROM tasks WHERE task_id = ?").get(sessionId);
+    return (row?.project_id as string | null | undefined) ?? null;
+  } finally {
+    db.close();
+  }
 }
 
 function readTaskUpdatedAt(databasePath: string, sessionId: string): number | null {

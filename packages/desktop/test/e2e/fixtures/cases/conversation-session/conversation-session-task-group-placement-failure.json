@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "caseName": "conversation-session-task-group-placement-failure",
+  "spec": "./test/e2e/conversation-session/task-management/conversation-session-task-group-placement-failure.test.ts",
+  "providerFixtures": [
+    "./test/e2e/fixtures/upstream/common.json",
+    "./test/e2e/fixtures/upstream/conversation-session/conversation-session-task-group-placement-failure.json"
+  ],
+  "fileFixtures": [],
+  "requests": [
+    {
+      "id": "conversation-session-task-groups-title-sidecar",
+      "kind": "common",
+      "source": "synthetic",
+      "timingPolicy": "fast-text",
+      "syntheticReason": "运行时证据显示标题旁路缺少响应；在本例显式登记固定标题，避免依赖 legacy fixture 或触发后台网络重试。"
+    },
+    {
+      "id": "grp06-cr02-retry",
+      "kind": "main",
+      "source": "synthetic",
+      "timingPolicy": "fast-text",
+      "syntheticReason": "固定模型响应，只验证真实会话创建及 Host 分组写入失败后的界面行为。"
+    },
+    {
+      "id": "grp06-cr02-dismiss",
+      "kind": "main",
+      "source": "synthetic",
+      "timingPolicy": "fast-text",
+      "syntheticReason": "固定模型响应，只验证真实会话创建及 Host 分组写入失败后的界面行为。"
+    }
+  ]
+}

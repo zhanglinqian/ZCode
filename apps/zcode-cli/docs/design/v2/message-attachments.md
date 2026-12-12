@@ -731,7 +731,8 @@ read；relay/main 不保存 PDF bytes 或 session 业务状态。
 - `supportsPdf === true` 且 `supportsImage !== false` 时（Read 工具提供 `pages`，页面能渲染成
   图片），`source.pageCount > READ_PDF_NATIVE_MAX_PAGES` 的 PDF 块换成引用文字，不发 PDF 数据。
   PDF 块的位置是引用文字，路径写在文字里，这个 PDF 不再追加 `[PDF: source: <path>]` 路径行。
-  同一消息里其他媒体的路径行不变。
+  同一消息里其他媒体的路径行不变。整份发送的 PDF 使用 `[PDF: source: <path>]`，
+  普通文件使用 `[File: source: <path>]`，实时请求和冷恢复沿用同一规则。
 - `supportsPdf` 不为 `true` 时（`false` 或未声明），仍使用既有的能力省略文本和路径行，不计入页数
   上限。
 - `supportsImage === false` 时模型不能按页读，PDF 块保持整份发送。

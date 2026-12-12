@@ -1,3 +1,7 @@
+import { writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
 export const ZCODE_E2E_FS_FAULTS_ENV = "ZCODE_E2E_FS_FAULTS";
 export const ZCODE_E2E_FS_FAULTS_ALLOW_ENV = "ZCODE_E2E_FS_FAULTS_ALLOW";
 
@@ -320,6 +324,22 @@ export function getProcessFsFaultInjector(): FsFaultInjector {
 
 export function maybeThrowInjectedFsFault(input: FsFaultCheckInput): void {
   getProcessFsFaultInjector().maybeThrow(input);
+}
+
+/** 凭据同步并关闭后暂停真实 Host，供隔离 E2E 在指针提交前终止该进程。 */
+export function pauseMigrationBeforeCommitForE2E(targetRoot: string): Promise<void> | undefined {
+  if (
+    process.env.ZCODE_ENV !== "test" ||
+    process.env.ZCODE_E2E_CDD06_PRECOMMIT !== "1" ||
+    !basename(targetRoot).startsWith("cdd06-precommit-")
+  ) {
+    return;
+  }
+  return writeFile(join(targetRoot, ".e2e-cdd06-precommit"), String(process.pid), { flag: "wx" })
+    .then(() => delay(45_000))
+    .then(() => {
+      throw new Error("CDD06 precommit interruption barrier timed out");
+    });
 }
 
 export function setFsFaultInjectorForTests(injector: FsFaultInjector | null): void {

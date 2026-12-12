@@ -399,6 +399,12 @@ export async function runZCodeProtocolAgent(
     );
     options.lifecycle?.signal.throwIfAborted();
     const server = (serverForCleanup = new ZCodeProtocolAgentServer({
+      ...(mcpConnectionPool
+        ? {
+            releaseMcpConnectionsUnderDirectory: (directory: string) =>
+              mcpConnectionPool!.releaseConnectionsUnderDirectory(directory),
+          }
+        : {}),
       createZCodeApp: (appOptions = {}) =>
         createZCodeApp({
           ...applyProtocolProviderRegistry(

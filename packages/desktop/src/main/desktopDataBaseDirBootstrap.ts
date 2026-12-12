@@ -2,7 +2,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { setDataBaseDir } from "@zcode/services/node";
 import {
   resolveDesktopBootstrapSettingsFile,
+  resolveDesktopInstanceDataBaseDir,
   ZCODE_DESKTOP_BOOTSTRAP_SETTINGS_FILE_ENV,
+  ZCODE_DESKTOP_INSTANCE_DATA_BASE_DIR_ENV,
 } from "@zcode/shared/node";
 import { ZCODE_CREDENTIALS_FILE_ENV } from "@zcode/shared/credential-security";
 
@@ -45,6 +47,8 @@ export function applyEarlyDataBaseDirBootstrap(): string | null {
   delete process.env[ZCODE_DESKTOP_BOOTSTRAP_SETTINGS_FILE_ENV];
   const bootstrapSettingsFile = resolveDesktopBootstrapSettingsFile();
   process.env[ZCODE_DESKTOP_BOOTSTRAP_SETTINGS_FILE_ENV] = bootstrapSettingsFile;
+  // 设置选中的 App 根会在启动 Host 时覆盖 ZCODE_DATA_BASE_DIR，CLI 必须继续使用启动根。
+  process.env[ZCODE_DESKTOP_INSTANCE_DATA_BASE_DIR_ENV] = resolveDesktopInstanceDataBaseDir();
   const dataBaseDir = readBootstrapDataBaseDirFromDisk(bootstrapSettingsFile);
   if (dataBaseDir) {
     // 启动早期就把 dataBaseDir 注入进来，避免 logger / crashReporter 先按默认 HOME 建目录，

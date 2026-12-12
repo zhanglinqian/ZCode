@@ -37,10 +37,14 @@ export {
 
 export { acquireFileLock } from "./node/atomicFileLock.js";
 export {
+  LEGACY_DEFAULT_SESSION_DB_PATH,
   ZCODE_DATA_BASE_DIR_ENV_KEY,
   ZCODE_DESKTOP_BOOTSTRAP_SETTINGS_FILE_ENV,
+  ZCODE_DESKTOP_INSTANCE_DATA_BASE_DIR_ENV,
   resolveDesktopBootstrapSettingsFile,
+  resolveDesktopInstanceDataBaseDir,
   resolveDefaultDataBaseDir,
+  resolveDefaultZCodeSessionDbPath,
   resolveZCodeCliDir,
   resolveZCodeDataBaseDir,
   resolveZCodeDataRootDir,

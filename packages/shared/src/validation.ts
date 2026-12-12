@@ -5,6 +5,7 @@ import { mcpAppInstanceSchema } from "./mcp-apps/instance.js";
 import {
   DATA_BASE_DIR_FORBIDDEN_WINDOWS_INSTALL_DIR_ERROR_CODE,
   DATA_BASE_DIR_MIGRATION_CORRUPT_ERROR_CODE,
+  DATA_BASE_DIR_MIGRATION_BUSY_ERROR_CODE,
   DATA_BASE_DIR_MIGRATION_SYMLINK_ERROR_CODE,
   DATA_BASE_DIR_MIGRATION_UNVERIFIED_ERROR_CODE,
 } from "./settings-errors.js";
@@ -1043,6 +1044,19 @@ export const updateDataBaseDirPathSchema = z
   .refine((path) => !path.includes("\0"))
   .optional();
 
+const hostDataBaseDirRpcControlSchema = z
+  .object({
+    type: z.literal("data-base-dir-rpc-control"),
+    requestId: z.uuid(),
+    action: z.enum(["pause", "resume"]),
+  })
+  .strict();
+
+export const hostDataBaseDirRpcResultSchema = hostDataBaseDirRpcControlSchema.extend({
+  type: z.literal("data-base-dir-rpc-result"),
+  ok: z.boolean(),
+});
+
 export const hostUpdateDataBaseDirMessageSchema = z
   .object({
     type: z.literal("update-data-base-dir"),
@@ -1060,6 +1074,7 @@ export const hostDataBaseDirUpdateResultResponseSchema = z
       .enum([
         DATA_BASE_DIR_FORBIDDEN_WINDOWS_INSTALL_DIR_ERROR_CODE,
         DATA_BASE_DIR_MIGRATION_CORRUPT_ERROR_CODE,
+        DATA_BASE_DIR_MIGRATION_BUSY_ERROR_CODE,
         DATA_BASE_DIR_MIGRATION_SYMLINK_ERROR_CODE,
         DATA_BASE_DIR_MIGRATION_UNVERIFIED_ERROR_CODE,
       ])
@@ -1283,6 +1298,7 @@ export const hostIncomingMessageSchema = z.discriminatedUnion("type", [
   hostCredentialCipherResultMessageSchema,
   hostCredentialKeyShareResultMessageSchema,
   hostUpdateDataBaseDirMessageSchema,
+  hostDataBaseDirRpcControlSchema,
   hostPluginSandboxRegisterResultMessageSchema,
   hostCuaPipFocusChangedMessageSchema,
   hostApplicationLocaleChangedMessageSchema,
@@ -1956,6 +1972,7 @@ export const hostResponseMessageSchema = z.discriminatedUnion("type", [
   hostCredentialCipherRequestResponseSchema,
   hostCredentialKeyShareRequestResponseSchema,
   hostDataBaseDirUpdateResultResponseSchema,
+  hostDataBaseDirRpcResultSchema,
   hostPluginSandboxRegisterRequestResponseSchema,
   hostNetworkTelemetryBatchResponseSchema,
   hostProviderProvisioningSourceChangedResponseSchema,

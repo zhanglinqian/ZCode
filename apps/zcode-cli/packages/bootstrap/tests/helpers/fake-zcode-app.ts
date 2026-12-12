@@ -48,6 +48,7 @@ export function createFakeApp(
   return {
     clearTarget: async () => false,
     close: async () => {},
+    releaseMcpForWorktreeRemoval: async () => {},
     connectMcpServer: async () => {
       throw new Error("MCP is not available in fake app");
     },

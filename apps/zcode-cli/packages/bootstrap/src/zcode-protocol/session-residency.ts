@@ -111,15 +111,19 @@ export {
 export async function deactivateSessionRecord(
   context: ZCodeProtocolAgentServerContext,
   sessionId: string,
+  beforeRelease?: () => Promise<void>,
 ): Promise<void> {
   const record = context.sessions.get(sessionId);
   if (!record) return;
   // CommandInbox pin 的拒绝曾发生在 unsubscribe 之后，异常会留下仍在 registry
   // 但收不到 runtime event 的半清 record。所有可预检拒绝必须早于第一个副作用。
   context.v4Gateway?.assertSessionRuntimeDeactivatable(sessionId);
-  await getSessionLifecycle(context).dispose(sessionId, () =>
-    releaseSessionRecord(context, sessionId, "deactivate"),
-  );
+  await getSessionLifecycle(context).dispose(sessionId, async () => {
+    // worktree MCP 子进程释放必须在生命周期 owner 已完成准入预检后执行，
+    // 避免释放副作用与并发的 session close/deactivate 竞争。
+    await beforeRelease?.();
+    await releaseSessionRecord(context, sessionId, "deactivate");
+  });
 }
 
 async function releaseSessionRecord(

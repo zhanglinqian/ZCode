@@ -2,6 +2,11 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import {
+  LEGACY_DEFAULT_SESSION_DB_PATH,
+  resolveDefaultZCodeSessionDbPath,
+  resolveZCodeCliDir,
+} from "@zcode/shared/node";
 
 /**
  * 引导资格的"本机使用证据"判定（docs/onboarding-record-spec.md §4）。
@@ -17,8 +22,7 @@ import { DatabaseSync } from "node:sqlite";
  *    解析规则，无法确定按"未知"跳过）：
  *    - env ZCODE_SESSION_DB_PATH / ZCODE_SESSION_DB（双别名并存时按 env 键序取
  *      后者，与 CLI env adapter 的赋值顺序一致）；
- *    - ~/.zcode/cli/config.json 的 storage.sessionDbPath（CLI createConfig 默认
- *      位置，双实例时随 ZCODE_DATA_BASE_DIR 迁移，host 同规则镜像）；
+ *    - 实例启动根的 .zcode/cli/config.json 中的 storage.sessionDbPath；
  *    - 默认 ~/.zcode/cli/db/db.sqlite（数据根隔离时为 $BASE/.zcode/cli/db/db.sqlite，
  *      与 CLI getDefaultSessionDbPath 同规则镜像）。
  *    值为相对路径时按未知跳过本证据源（CLI 按各工作区 cwd 解析，host 无法镜像）；
@@ -30,15 +34,6 @@ import { DatabaseSync } from "node:sqlite";
  * 刚建库不代表有会话）、cli/sessions 目录（是工作流文件输出）。"读不了"（非 ENOENT）
  * 一律上抛由 UI 保守判不弹——读不了 ≠ 没有。
  */
-
-const DEFAULT_SESSION_DB_PATH = "~/.zcode/cli/db/db.sqlite";
-
-/** 数据根隔离时（ZCODE_DATA_BASE_DIR 指向独立目录）CLI 的默认 user config 与会话库
- * 都迁到 $BASE/.zcode/cli 下（见 adapters 的 file-config.adapter 与 session-store
- * paths），host 镜像必须同规则，否则双实例时引导判定会读到正式版的库、误判存量用户。 */
-function resolveInstanceCliBase(env: NodeJS.ProcessEnv, home: string): string {
-  return env.ZCODE_DATA_BASE_DIR?.trim() || home;
-}
 
 /** 目录非空。仅 ENOENT 视为"无证据"；其他异常上抛，由 UI 侧保守判不弹。 */
 async function hasDirEntry(dir: string): Promise<boolean> {
@@ -93,34 +88,31 @@ export async function resolveAgentSessionDbPath(
   const env = options.env ?? process.env;
   const home = options.homedirPath ?? homedir();
   const readConfigFile = options.readConfigFile ?? ((path) => readFile(path, "utf-8"));
+  const defaultDbPath = resolveDefaultZCodeSessionDbPath(env, home);
+  const resolveConfiguredPath = (path: string) =>
+    path === LEGACY_DEFAULT_SESSION_DB_PATH
+      ? defaultDbPath
+      : resolveMirroredSessionDbPath(path, home);
 
   const fromEnv = pickEnvSessionDbPath(env);
-  if (fromEnv) return resolveMirroredSessionDbPath(fromEnv, home);
+  if (fromEnv) return resolveConfiguredPath(fromEnv);
 
-  // CLI createConfig 的默认 user config 位置与 CLI 同规则：数据根隔离时在
-  // $BASE/.zcode/cli/config.json（见 adapters file-config.adapter），否则留在 home。
-  const instanceCliBase = resolveInstanceCliBase(env, home);
+  // 配置与默认库均按实例定位，换 App 根后缺配置也不能回落到其他实例的库。
   const userConfigPath =
-    options.userConfigPath ?? join(instanceCliBase, ".zcode", "cli", "config.json");
+    options.userConfigPath ??
+    join(resolveZCodeCliDir(options.homedirPath ? { ...env, HOME: home } : env), "config.json");
   let raw: string;
   try {
     raw = await readConfigFile(userConfigPath);
   } catch (cause) {
     if ((cause as NodeJS.ErrnoException).code === "ENOENT") {
-      return resolveMirroredSessionDbPath(DEFAULT_SESSION_DB_PATH, home);
+      return defaultDbPath;
     }
     throw cause;
   }
   const parsed = JSON.parse(raw) as { storage?: { sessionDbPath?: string } };
   const configured = parsed.storage?.sessionDbPath?.trim();
-  if (configured) {
-    const mirrored = resolveMirroredSessionDbPath(configured, home);
-    if (mirrored === null) return null;
-    return mirrored;
-  }
-  return instanceCliBase === home
-    ? resolveMirroredSessionDbPath(DEFAULT_SESSION_DB_PATH, home)
-    : join(instanceCliBase, ".zcode", "cli", "db", "db.sqlite");
+  return configured ? resolveConfiguredPath(configured) : defaultDbPath;
 }
 
 /**

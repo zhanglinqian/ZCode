@@ -36,9 +36,12 @@ describe("Bundled GPT overrides survive newer remote releases", () => {
     const directory = await mkdtemp(join(tmpdir(), "fenjue-gpt-release-"));
     const activeFilePath = join(directory, "active.json");
     const bundled = JSON.parse(await readFile(zcodeBuiltinProviderConfigFilePath, "utf8"));
+    // 远端 revision 必须高于包内：上游同步会推进包内 revision，写死的常量会在某次同步后
+    // 全部低于包内而被正确判为 stale。统一按包内 revision 做偏移，不绑定具体版本号。
+    const remoteRevision = bundled.revision + 1;
     const remote = structuredClone(bundled);
     delete remote.config.modelConfigOverrides;
-    remote.revision = 48;
+    remote.revision = remoteRevision;
     remote.config.modelConfigRules.templateModelRules.push({
       templateId: "fixture",
       modelId: "gpt-6.2-sol",
@@ -65,7 +68,7 @@ describe("Bundled GPT overrides survive newer remote releases", () => {
         values: ["low", "medium", "high", "xhigh", "max"],
         map: '{"reasoning": {"effort": reasoningLevel}}',
       });
-      for (const revision of [49, 50]) {
+      for (const revision of [remoteRevision + 1, remoteRevision + 2]) {
         remote.revision = revision;
         remote.config.modelConfigRules.modelRules.push({
           modelMatch: "^unrelated-model$",
@@ -110,7 +113,8 @@ describe("Bundled GPT overrides survive newer remote releases", () => {
       // 不带专项层的旧包仍保持官方最新版选择语义，不继承前一安装包的覆盖。
       const plainBundle = join(directory, "plain.json");
       delete remote.config.modelConfigOverrides;
-      remote.revision = 45;
+      // 旧包低于 Active 已物化的 revision，Active 继续胜出并保持官方最新版选择语义。
+      remote.revision = bundled.revision;
       await writeFile(plainBundle, JSON.stringify(remote));
       const plain = new NodeZCodeBuiltinProviderConfigSource({
         bundledFilePath: plainBundle,
@@ -136,7 +140,7 @@ describe("Bundled 缺失时不擦除 Active 已存专项层", () => {
     const bundled = JSON.parse(await readFile(zcodeBuiltinProviderConfigFilePath, "utf8"));
     // Active 取健康物化后的形态：远端更高 revision + 包内专项层保留。
     const materialized = structuredClone(bundled);
-    materialized.revision = 48;
+    materialized.revision = bundled.revision + 1;
     const materializedText = JSON.stringify(materialized);
     await writeFile(activeFilePath, materializedText);
     const missingBundled = join(directory, "missing-bundled.json");
@@ -187,7 +191,7 @@ describe("Bundled 模板专项层在更高版本官方 release 上保留", () =>
     const remote = withOpenAiOfficialIds(structuredClone(bundled), ["official-a", "official-b"]);
     delete remote.config.providerConfigOverrides;
     delete remote.config.modelConfigOverrides;
-    remote.revision = 48;
+    remote.revision = bundled.revision + 1;
     await writeFile(activeFilePath, JSON.stringify(remote));
     const host = new NodeZCodeBuiltinProviderConfigSource({
       bundledFilePath: zcodeBuiltinProviderConfigFilePath,
@@ -204,7 +208,7 @@ describe("Bundled 模板专项层在更高版本官方 release 上保留", () =>
       ]);
 
       // 官方在更高 revision 里自己收录了其中一个模型：不重复，另一个仍插在最前。
-      remote.revision = 49;
+      remote.revision = bundled.revision + 2;
       withOpenAiOfficialIds(remote, ["official-c", "gpt-6.2-sol", "official-a"]);
       const decoded = decodeZCodeBuiltinRelease(remote);
       expect(await host.applyRemoteRelease(decoded)).toBe("updated");

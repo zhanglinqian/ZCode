@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { RuntimeConfigPatch, UiLocale } from "@zcode/contracts";
 import { z } from "zod";
-import { withFileLock, resolveZCodeDataRootPath } from "@zcode/shared/node";
+import { withFileLock, resolveZCodeCliDir } from "@zcode/shared/node";
 import {
   CANONICAL_CUA_PLUGIN_ID,
   canonicalizePluginId,
@@ -62,12 +62,11 @@ const VISUALIZE_MIGRATION_KEY = "visualizeDefaultOffMigrated";
 const DEFAULT_CONFIG_FILE = "config.json";
 
 /**
- * 默认 user config 目录跟随数据根（$BASE/.zcode/cli，历史字面量为 ~/.zcode/cli）：
- * 桌面双实例并行时 Host 注入 ZCODE_DATA_BASE_DIR，CLI 子进程继承同一 env，两侧因此
- * 解析到同一份 config.json。未设置（正式版）时解析结果与历史路径完全一致，行为不变。
+ * 默认用户配置随 CLI 实例定位。App 换根后继续读取原 config.json，
+ * 保留其中的自定义会话库路径与用户配置。
  */
 function resolveDefaultBaseDir(): string {
-  return resolveZCodeDataRootPath("cli");
+  return resolveZCodeCliDir();
 }
 
 /**

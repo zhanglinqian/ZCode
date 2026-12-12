@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "caseName": "conversation-session-task-group-placement-failure",
+  "spec": "./test/e2e/conversation-session/task-management/conversation-session-task-group-placement-failure.test.ts",
+  "fixtures": [
+    {
+      "id": "conversation-session-task-groups-title-sidecar",
+      "description": "本例标题旁路响应。",
+      "metadata": {
+        "kind": "common",
+        "source": "synthetic",
+        "timingPolicy": "fast-text",
+        "syntheticReason": "运行时证据显示标题旁路缺少响应；在本例显式登记固定标题，避免依赖 legacy fixture 或触发后台网络重试。"
+      },
+      "match": {
+        "method": "POST",
+        "pathIncludes": "/messages",
+        "bodyIncludes": [
+          "Generate a concise title"
+        ]
+      },
+      "response": {
+        "statusCode": 200,
+        "statusMessage": "OK",
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "body": "{\"id\":\"upstream-e2e-title-fixture\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"deepseek-v4-flash\",\"content\":[{\"type\":\"text\",\"text\":\"{\\\"title\\\":\\\"Upstream E2E Fixture\\\"}\"}],\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":125,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":24,\"service_tier\":\"standard\"}}"
+      }
+    },
+    {
+      "id": "grp06-cr02-retry",
+      "description": "分组写入失败后的真实首发会话",
+      "metadata": {
+        "kind": "main",
+        "source": "synthetic",
+        "timingPolicy": "fast-text",
+        "syntheticReason": "固定模型响应，只验证真实会话创建及 Host 分组写入失败后的界面行为。"
+      },
+      "maxMatches": 1,
+      "match": {
+        "method": "POST",
+        "lastUserMessageIncludes": [
+          "E2E_PLACEMENT_RETRY"
+        ],
+        "bodyExcludes": [
+          "Generate a concise title",
+          "CRITICAL: Respond with TEXT ONLY"
+        ]
+      },
+      "response": {
+        "statusCode": 200,
+        "text": {
+          "id": "grp06-cr02-retry",
+          "inputTokens": 80,
+          "outputTokens": 12,
+          "text": "E2E_PLACEMENT_READY"
+        }
+      }
+    },
+    {
+      "id": "grp06-cr02-dismiss",
+      "description": "分组写入失败后的真实首发会话",
+      "metadata": {
+        "kind": "main",
+        "source": "synthetic",
+        "timingPolicy": "fast-text",
+        "syntheticReason": "固定模型响应，只验证真实会话创建及 Host 分组写入失败后的界面行为。"
+      },
+      "maxMatches": 1,
+      "match": {
+        "method": "POST",
+        "lastUserMessageIncludes": [
+          "E2E_PLACEMENT_DISMISS"
+        ],
+        "bodyExcludes": [
+          "Generate a concise title",
+          "CRITICAL: Respond with TEXT ONLY"
+        ]
+      },
+      "response": {
+        "statusCode": 200,
+        "text": {
+          "id": "grp06-cr02-dismiss",
+          "inputTokens": 80,
+          "outputTokens": 12,
+          "text": "E2E_PLACEMENT_READY"
+        }
+      }
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { mkdir, rm, writeFile, readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const repoRoot = process.cwd();
@@ -108,9 +108,17 @@ describe("plugin lifecycle E2E admission scripts", () => {
     const dryRun = runScript("promote-plugin-e2e.mjs", ["--spec", pendingSpec]);
     expect(dryRun.status).toBe(0);
     expect(dryRun.stdout).toContain("Dry run plugin E2E promotion");
-    expect(dryRun.stdout).toContain(
-      " -> packages/desktop/test/e2e/plugins/installation/plugin-promotion-check-probe.test.ts",
+    // dry-run 用 node:path 输出目标相对路径，Windows 的分隔符与 POSIX 不同。
+    const target = join(
+      "packages",
+      "desktop",
+      "test",
+      "e2e",
+      "plugins",
+      "installation",
+      "plugin-promotion-check-probe.test.ts",
     );
+    expect(dryRun.stdout).toContain(` -> ${target}\n`);
     expect(dryRun.stdout).toContain(
       "Do not apply until screenshots and behavior have passed human review",
     );

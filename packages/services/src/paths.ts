@@ -8,11 +8,11 @@ import { z } from "zod";
 import { readAssignedCredentialsFile } from "@zcode/shared/credential-security";
 import {
   resolveZCodeDataBaseDir,
+  resolveZCodeCliDir,
   setZCodeDataBaseDir,
 } from "@zcode/shared/node";
 import {
   DATA_BASE_DIR_FORBIDDEN_WINDOWS_INSTALL_DIR_ERROR_CODE,
-  ZCODE_AGENT_RUNTIME,
   ZCODE_FILE_LOCK_TIMEOUT_ERROR_CODE,
   classifyDatabaseStartupError,
 } from "@zcode/shared";
@@ -22,6 +22,10 @@ import {
   withAtomicFileLock,
   type AtomicWriteTextOptions,
 } from "#src/fs/atomicFileUtils.js";
+import {
+  maybeThrowInjectedFsFault,
+  pauseMigrationBeforeCommitForE2E,
+} from "#src/fs/fsFaultInjection.js";
 import { createServiceLogger } from "#src/logger/serviceLogger.js";
 
 import {
@@ -301,9 +305,7 @@ export function getLegacyDeletedTaskSessionSnapshotPath(
  * 避免同机不同工作区配置漂移。
  */
 export function getProviderWorkspaceConfigDir(): string {
-  return ZCODE_AGENT_RUNTIME.nativeConfigDir
-    ? join(getDataBaseDir(), ZCODE_AGENT_RUNTIME.nativeConfigDir)
-    : join(getDataBaseDir(), ".zcode", "cli");
+  return resolveZCodeCliDir();
 }
 
 const MIGRATION_RECEIPT = ".data-directory-migration.jsonl";
@@ -870,14 +872,18 @@ export async function copyDataDirectory(
     await receipt.sync();
     await receipt.close();
     journal = undefined;
+    await pauseMigrationBeforeCommitForE2E(newBaseDir);
     await options.commit(header.id, runRename);
     committed = true;
     // 已提交后清理失败不能回滚。下次启动只核验指针实际选中的目标和完成凭据。
-    await removeReceipt(receiptPath, receiptFile).catch((error) => {
+    try {
+      maybeThrowInjectedFsFault({ operation: "rm", path: receiptPath });
+      await removeReceipt(receiptPath, receiptFile);
+    } catch (error) {
       migrationLog.warn("Committed migration receipt will be verified on next startup", {
         kind: classifyDatabaseStartupError(error),
       });
-    });
+    }
   } catch (error) {
     failed = true;
     throw error;

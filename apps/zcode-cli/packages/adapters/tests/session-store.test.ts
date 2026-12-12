@@ -793,7 +793,9 @@ describe("SQLite session store", () => {
     // 否则两实例共用同一个库抢锁，存储准备 30s 超时（2026-11-26 实测）。
     // 缺省 / 显式等于 homedir 时保持历史路径，正式版行为不变。
     const previous = process.env.ZCODE_DATA_BASE_DIR;
+    const previousLaunchRoot = process.env.ZCODE_DESKTOP_INSTANCE_DATA_BASE_DIR;
     delete process.env.ZCODE_DATA_BASE_DIR;
+    delete process.env.ZCODE_DESKTOP_INSTANCE_DATA_BASE_DIR;
     try {
       expect(getDefaultSessionDbPath()).toBe(join(homedir(), ".zcode", "cli", "db", "db.sqlite"));
 
@@ -802,11 +804,19 @@ describe("SQLite session store", () => {
         join(tmpdir(), "fen-jue-home", ".zcode", "cli", "db", "db.sqlite"),
       );
 
+      process.env.ZCODE_DESKTOP_INSTANCE_DATA_BASE_DIR = join(tmpdir(), "original-instance");
+      expect(getDefaultSessionDbPath()).toBe(
+        join(tmpdir(), "original-instance", ".zcode", "cli", "db", "db.sqlite"),
+      );
+      delete process.env.ZCODE_DESKTOP_INSTANCE_DATA_BASE_DIR;
+
       process.env.ZCODE_DATA_BASE_DIR = homedir();
       expect(getDefaultSessionDbPath()).toBe(join(homedir(), ".zcode", "cli", "db", "db.sqlite"));
     } finally {
       if (previous === undefined) delete process.env.ZCODE_DATA_BASE_DIR;
       else process.env.ZCODE_DATA_BASE_DIR = previous;
+      if (previousLaunchRoot === undefined) delete process.env.ZCODE_DESKTOP_INSTANCE_DATA_BASE_DIR;
+      else process.env.ZCODE_DESKTOP_INSTANCE_DATA_BASE_DIR = previousLaunchRoot;
     }
   });
 

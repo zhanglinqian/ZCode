@@ -232,6 +232,178 @@ describe("MCP connection pool isolation", () => {
     await pool.close();
   });
 
+  it("isolates stdio cwd and waits for the final worktree lease without closing another session", async () => {
+    const targetProcessClosed = Promise.withResolvers<void>();
+    const created: Array<{ adapter: McpPort; workingDirectory?: string }> = [];
+    const pool = createMcpConnectionPool({
+      createAdapter: ({ serverName, workingDirectory }) => {
+        const adapter = createFakeAdapter(serverName);
+        if (workingDirectory === "/workspace/.zcode/worktrees/3f2a/repo")
+          vi.spyOn(adapter, "close").mockImplementation(() => targetProcessClosed.promise);
+        created.push({ adapter, workingDirectory });
+        return adapter;
+      },
+      idleGraceMs: 60_000,
+    });
+    const worktreeA = pool.acquireLease({ leaseId: "worktree-a" });
+    const worktreeB = pool.acquireLease({ leaseId: "worktree-b" });
+    const projectSession = pool.acquireLease({ leaseId: "project" });
+    const config: McpServerConfig = {
+      command: "node",
+      isolation: "workspace",
+      type: "stdio",
+    };
+    const sharedOptions = {
+      workspaceIdentity: "local:repo",
+      workspaceKey: "project-key",
+    };
+
+    await Promise.all([
+      worktreeA.connectServer("browser_use", config, {
+        ...sharedOptions,
+        workingDirectory: "/workspace/.zcode/worktrees/3f2a/repo",
+      }),
+      worktreeB.connectServer("browser_use", config, {
+        ...sharedOptions,
+        workingDirectory: "/workspace/.zcode/worktrees/3f2a/repo",
+      }),
+      projectSession.connectServer("browser_use", config, {
+        ...sharedOptions,
+        workingDirectory: "/workspace/repo",
+      }),
+    ]);
+
+    expect(created).toHaveLength(2);
+    const worktreeAdapter = created.find(
+      ({ workingDirectory }) => workingDirectory === "/workspace/.zcode/worktrees/3f2a/repo",
+    )?.adapter;
+    const projectAdapter = created.find(
+      ({ workingDirectory }) => workingDirectory === "/workspace/repo",
+    )?.adapter;
+    expect(worktreeAdapter).toBeDefined();
+    expect(projectAdapter).toBeDefined();
+
+    await worktreeA.releaseForWorktreeRemoval?.();
+    expect(worktreeAdapter?.close).not.toHaveBeenCalled();
+    let releaseCompleted = false;
+    const releasingFinalWorktreeLease = worktreeB
+      .releaseForWorktreeRemoval!()
+      .then(() => (releaseCompleted = true));
+    await vi.waitFor(() => expect(worktreeAdapter?.close).toHaveBeenCalledOnce());
+    await Promise.resolve();
+    expect(releaseCompleted).toBe(false);
+    targetProcessClosed.resolve();
+    await releasingFinalWorktreeLease;
+    expect(releaseCompleted).toBe(true);
+
+    expect(projectAdapter?.close).not.toHaveBeenCalled();
+    await expect(projectSession.status()).resolves.toMatchObject({ browser_use: { status: "connected" } });
+    await projectSession.close();
+    await pool.close();
+  });
+
+  it("reclaims a previously closed session's idle process under the worktree directory", async () => {
+    const adapters = new Map<string, McpPort>();
+    let worktreeCloseAttempts = 0;
+    const pool = createMcpConnectionPool({
+      createAdapter: ({ serverName, workingDirectory }) => {
+        const adapter = createFakeAdapter(serverName);
+        if (workingDirectory === "/workspace/.zcode/worktrees/3f2a/repo")
+          vi.spyOn(adapter, "close").mockImplementation(async () => {
+            worktreeCloseAttempts++;
+            if (worktreeCloseAttempts === 1) throw new Error("plugin host did not exit");
+          });
+        adapters.set(workingDirectory ?? "", adapter);
+        return adapter;
+      },
+      idleGraceMs: 60_000,
+    });
+    const worktreeSession = pool.acquireLease({ leaseId: "already-closed-worktree-session" });
+    const projectSession = pool.acquireLease({ leaseId: "still-active-project-session" });
+    const config: McpServerConfig = {
+      command: "node",
+      isolation: "workspace",
+      type: "stdio",
+    };
+    await worktreeSession.connectServer("documents", config, {
+      workingDirectory: "/workspace/.zcode/worktrees/3f2a/repo",
+      workspaceIdentity: "local:repo",
+      workspaceKey: "project-key",
+    });
+    await projectSession.connectServer("documents", config, {
+      workingDirectory: "/workspace/repo",
+      workspaceIdentity: "local:repo",
+      workspaceKey: "project-key",
+    });
+    const worktreeAdapter = adapters.get("/workspace/.zcode/worktrees/3f2a/repo");
+    const projectAdapter = adapters.get("/workspace/repo");
+
+    await expect(
+      pool.releaseConnectionsUnderDirectory("/workspace/.zcode/worktrees/3f2a"),
+    ).rejects.toMatchObject({
+      errors: expect.arrayContaining([
+        expect.objectContaining({
+          message: expect.stringContaining("MCP connections remain leased under worktree directory"),
+        }),
+      ]),
+    });
+    expect(worktreeAdapter?.close).not.toHaveBeenCalled();
+    await worktreeSession.close();
+    expect(worktreeAdapter?.close).not.toHaveBeenCalled();
+    await expect(
+      pool.releaseConnectionsUnderDirectory("/workspace/.zcode/worktrees/3f2a"),
+    ).rejects.toMatchObject({
+      errors: expect.arrayContaining([
+        expect.objectContaining({ message: "plugin host did not exit" }),
+      ]),
+    });
+    expect(pool.stats().activeConnections).toBe(2);
+    await pool.releaseConnectionsUnderDirectory("/workspace/.zcode/worktrees/3f2a");
+
+    expect(worktreeAdapter?.close).toHaveBeenCalledTimes(2);
+    expect(projectAdapter?.close).not.toHaveBeenCalled();
+    await expect(projectSession.status()).resolves.toMatchObject({
+      documents: { status: "connected" },
+    });
+    await projectSession.close();
+    await pool.close();
+  });
+
+  it("waits for an idle-grace close already in progress before returning directory release", async () => {
+    const targetClose = Promise.withResolvers<void>();
+    let adapter: McpPort | undefined;
+    const pool = createMcpConnectionPool({
+      createAdapter: ({ serverName }) => {
+        const created = createFakeAdapter(serverName);
+        adapter = created;
+        vi.spyOn(created, "close").mockImplementation(() => targetClose.promise);
+        return created;
+      },
+      idleGraceMs: 0,
+    });
+    const session = pool.acquireLease({ leaseId: "idle-worktree-session" });
+    await session.connectServer("documents", {
+      command: "node",
+      isolation: "workspace",
+      type: "stdio",
+    }, {
+      workingDirectory: "/workspace/.zcode/worktrees/3f2a/repo",
+      workspaceIdentity: "local:repo",
+    });
+    await session.close();
+    await vi.waitFor(() => expect(adapter?.close).toHaveBeenCalledOnce());
+    let releaseCompleted = false;
+    const releasing = pool
+      .releaseConnectionsUnderDirectory("/workspace/.zcode/worktrees/3f2a")
+      .then(() => (releaseCompleted = true));
+    await Promise.resolve();
+    expect(releaseCompleted).toBe(false);
+    targetClose.resolve();
+    await releasing;
+    expect(releaseCompleted).toBe(true);
+    await pool.close();
+  });
+
   it("keeps telemetry registration when a crashed workspace entry is reacquired during idle grace", async () => {
     let instanceSequence = 0;
     let connectionId: string | undefined;

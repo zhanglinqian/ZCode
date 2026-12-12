@@ -2,15 +2,20 @@
 
 ## 用户级配置路径
 
-用户级直接配置由 MCP 同步服务读写，与 CLI 共用 `{dataBaseDir}/.zcode/cli/config.json`。
+用户级直接配置由 MCP 同步服务读写，与 CLI 共用 `{实例启动根}/.zcode/cli/config.json`。
 Desktop Main 的兼容目录接口遵守同一规则，避免 Host 与兼容入口读写不同文件。
-`dataBaseDir` 使用共享解析器，包含 `ZCODE_DATA_BASE_DIR` 覆盖及产品默认根；焚诀默认为
+`实例启动根` 使用共享解析器，包含启动时的 `ZCODE_DATA_BASE_DIR` 覆盖及产品默认根；焚诀默认为
 `$HOME/.fen-jue-home`。目录描述中的 `.zcode/cli` 只拼接一次。项目级配置仍为
 `{workspacePath}/.zcode/config.json`，兼容目录仍为真实 HOME 下的 `.agents/mcp.json`。
 
 验收：在隔离数据根的正确路径预置用户 MCP，通过 `loadMcpFromUserDirectory` 可读取；
 启用状态写入仍落到同一文件，不产生 `.zcode/.zcode`。切换隔离根不得读到另一根的 MCP；
 项目级与 `.agents` 回落规则不变。设置页「已安装」只统计直接配置，插件 MCP 单独分组。
+
+桌面冷启动验收使用项目外的本地 stdio 测试服务，按用户级 CLI 配置加载。在设置页关闭开关，
+确认同一文件写入 `enabled: false`，完整冷重启后仍显示关闭。重新启用后确认同一文件去掉
+`enabled`，再次冷重启检查开关仍开启且真实 Agent 完成 MCP 握手。切换 App 数据根时，
+用户级 MCP 文件仍位于实例启动根，选中的 App 根也不生成重复的 `.zcode/.zcode`。
 
 MCP server rows present ownership scope as compact metadata beside the server name.
 

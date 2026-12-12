@@ -2,6 +2,8 @@ import { FolderOpen, LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import {
   DATA_BASE_DIR_MIGRATION_CORRUPT_ERROR_CODE,
+  DATA_BASE_DIR_MIGRATION_BUSY_ERROR_CODE,
+  DATA_BASE_DIR_MIGRATION_RESTART_REQUIRED_ERROR_CODE,
   DATA_BASE_DIR_MIGRATION_SYMLINK_ERROR_CODE,
   DATA_BASE_DIR_MIGRATION_UNVERIFIED_ERROR_CODE,
   getDataBaseDirMigrationErrorCode,
@@ -19,6 +21,8 @@ import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 
 const migrationErrorMessages = {
   [DATA_BASE_DIR_MIGRATION_CORRUPT_ERROR_CODE]: "settings.dataBaseDirMigrationCorrupt",
+  [DATA_BASE_DIR_MIGRATION_BUSY_ERROR_CODE]: "settings.dataBaseDirMigrationBusy",
+  [DATA_BASE_DIR_MIGRATION_RESTART_REQUIRED_ERROR_CODE]: "settings.dataBaseDirRestartRequired",
   [DATA_BASE_DIR_MIGRATION_SYMLINK_ERROR_CODE]: "settings.dataBaseDirMigrationSymlink",
   [DATA_BASE_DIR_MIGRATION_UNVERIFIED_ERROR_CODE]: "settings.dataBaseDirMigrationUnverified",
 };

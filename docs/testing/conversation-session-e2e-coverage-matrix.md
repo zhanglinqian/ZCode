@@ -920,7 +920,7 @@ Review 回归：扩展后的 macOS 候选 2/2 通过（`desktop-e2e-202610140733
 
 | Case      | 状态组合                                                             | 验证                                                                                                                                                         | 状态                                    |
 | --------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------- |
-| AR01      | Desktop continuous：首发路径附件 → 热态续聊 → 完整重启 → 原任务续聊  | `packages/desktop/test/e2e/conversation-session/attachments/conversation-session-attachment-resume.test.ts`；比较首轮 provider user content 的顺序及三行原文 | 2026-10-14 macOS 1/1 通过，仍为 pending |
+| AR01      | Desktop continuous：首发原件附件 → 热态续聊 → 完整重启 → 原任务续聊 | `packages/desktop/test/e2e/conversation-session/attachments/conversation-session-attachment-resume.test.ts`；比较正文起全部 provider user content（三块：正文、两行原件说明、附件路径投影），并断言冷恢复与热态完全相等 | Windows 默认回放 `desktop-e2e-20261211-054546-032` 1/1、退出码 0；未设置 fixture 路径环境变量。仍为 pending（待人工复核） |
 | AR01-Core | CLI 共用 Core：PDF、混合媒体、附件-only、文本、旧 metadata、MCS 开关 | `apps/zcode-cli/packages/adapters/tests/attachment-resume-wire.test.ts`，真实 SQLite 关闭重开及 Anthropic/OpenAI SDK capture                                 | steer 回退后 22 项附件专项通过          |
 
 2026-10-14 覆盖范围核对：修复覆盖普通首发与普通队列输入的历史组装；steer 组装改动已回退，
@@ -1005,6 +1005,7 @@ CR-01 组织请求挂起回归保留。手机以触摸圆标和真实 touch 长�
 共享菜单、置顶/归档恢复、整行跨组移动、整组排序与取消、千行虚拟滚动/吸顶及折叠重载；中英、深浅主题分别取证。
 GRP06/CR-01 增加 placement RPC 挂起 → 导航取消 → 新项目可见 → 释放后一次入组的桌面故障回归；
 真实 hook 另覆盖 admit/分组重读悬挂、确认前取消和组织失败。手机沿用共享 Host 的首发导航回归。
+GRP06/CR-02（pending）：`conversation-session/task-management/manual-review/pending/conversation-session-task-group-placement-failure.test.ts` 验证组织写入失败后的重试和关闭，保留真实 Host/CLI，无产品代码变更。
 手机 pending `conversation-session-virtual-project-mobile.test.ts` 覆盖同一 Host 的分组 CRUD
 广播读回和浅深主题，继续验证原有项目导航/首发/文件路径。
 数据库迁移与并发单节点命令由 service tests 验证；四种远端 attachment 的控制端分组 owner
@@ -4109,9 +4110,9 @@ AP02/AP06 的 pending spec 是纯 composer 交互，转正时必须声明
 
 | ID   | 覆盖状态 | 自动化                                                       | 备注                                                                                    |
 | ---- | -------- | ------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| AT01 | covered  | `useComposerAttachments` unit + `SessionPane` component test | timeline/空态/状态区的 OS 文件 drop 由 pane 根节点唯一消费，主 composer 不重复注册 drop |
-| AT02 | covered  | `useComposerAttachments` unit + `SessionPane` component test | workspace-file MIME 只插入 mention，不进入附件上传队列                                  |
-| AT03 | covered  | WorkspaceShellLayout component test                          | 桌面草稿标题栏把 drop 路由到主草稿 composer；手机系统 drop 入口按产品边界剪枝           |
+| AT01 | unit-retired | 原引用 `useComposerAttachments` 单测与 `SessionPane` 组件测试，当前仓库已不存在 | 退役单测的独立断言待补；原记录：timeline/空态/状态区的 OS 文件 drop 由 pane 根节点唯一消费，主 composer 不重复注册 drop |
+| AT02 | unit-retired | 原引用 `useComposerAttachments` 单测与 `SessionPane` 组件测试，当前仓库已不存在 | 退役单测的独立断言待补；原记录：workspace-file MIME 只插入 mention，不进入附件上传队列 |
+| AT03 | unit-retired | 原引用 `WorkspaceShellLayout` 组件测试，当前仓库已不存在 | 退役单测的独立断言待补；原记录：桌面草稿标题栏把 drop 路由到主草稿 composer；手机系统 drop 入口按产品边界剪枝 |
 
 ## MEM. CLI Project Memory 覆盖
 
@@ -4957,15 +4958,21 @@ Setup/action/assertions 见 TODO；E2E 使用隔离目录、真实进程和阶�
 
 | 新增回归    | 证据要求                                                                             | 状态    |
 | ----------- | ------------------------------------------------------------------------------------ | ------- |
-| CDD01（项目记忆） | App 数据换根并冷重启后，桌面记忆页只列出默认 CLI 根的文件，不列出新 App 根的干扰文件 | covered（Windows；`packages/desktop/.e2e-artifacts/desktop-e2e-20261201071403221-p20168-9b4aeca933c1054e`） |
+| CDD01（默认库续聊与项目记忆） | App 数据换根并冷重启后恢复原任务、续聊成功，任务索引仅在新根推进。记忆页只列出原 CLI 根的项目文件。 | covered（Windows；`packages/desktop/.e2e-artifacts/desktop-e2e-20261209-145053-174`；重启前后 CLI 数据库路径摘要一致） |
+| CDD01 EACCES（提交后凭据清理失败） | 提交启动指针后单次注入 `EACCES`。保存成功，完成凭据的迁移 ID 与指针匹配，旧进程退出后凭据仍存在。冷启动核验并移除凭据，原任务恢复历史且续聊成功。 | covered（Windows 隔离 HOME；`packages/desktop/.e2e-artifacts/desktop-e2e-20261210-041316-898`；本轮实际运行 1 通过，退出码 0；此前 `20261209-152307-245` 亦通过） |
+| CDD01（自定义会话库） | 从隔离实例启动根的用户配置加载绝对库路径，App 换根后完整冷重启并续聊原任务。两次实际开库摘要均匹配所配置的路径。 | covered（Windows 定向使用临时夹具，`packages/desktop/.e2e-artifacts/desktop-e2e-20261209-145717-923`）；相对路径与并发双实例未在本次 E2E 运行 |
+| CDD01（并发双实例） | 两实例建立独有任务，仅 A 切换 App 根并冷重启，两边继续原任务，任务列表和两套数据库均无对方的任务。 | Windows 两个独立 E2E HOME 的隔离场景通过（`desktop-e2e-20261209-150337-973`、`desktop-e2e-20261209-150338-119`）。同一 Windows HOME、不同显式启动根的续聊与历史隔离也通过（`desktop-e2e-20261209-151519-767`、`desktop-e2e-20261209-151520-050`）。 |
+| T04（双产品默认根） | 同一隔离 HOME 下分别启动 ZCode 与焚诀，创建真实任务，核查 App 索引、CLI 库及任务列表。 | covered（Windows 顺序运行，每种编译身份各 1/1，`desktop-e2e-20261209-154620-783`、`desktop-e2e-20261209-154759-095`）。两个库的实际开库摘要分别匹配各自路径，任务取样无交叉。 |
+| T04（App 换根后的用户级 MCP） | 焚诀换根后从实例启动根读取用户 MCP，关闭、冷启动、重新启用及再次冷启动，校验正确文件和真实 MCP 请求。 | covered（Windows，`desktop-e2e-20261209-154759-095`）。设置页显示已连接和一个工具，Agent 日志与 stdio 夹具记录都证实冷启动后完成握手。 |
 | CDD05       | 迁移已受理时复用退出确认，取消后正常保存                                               | covered（Windows；`packages/desktop/.e2e-artifacts/desktop-e2e-20261127-085146-991`）；未测从该弹窗确认退出 |
-| CDD06       | 同大小坏库不提交；保留既有目标、不额外备份整库；按启动路径区分迁移中断                  | partial：前两项 Windows GUI 通过（`packages/desktop/.e2e-artifacts/desktop-e2e-20261127-085146-991`）；路径提交前后强关由隔离迁移进程验证，未覆盖界面 |
+| CDD06       | 同大小坏库不提交；保留既有目标、不额外备份整库；按启动路径区分迁移中断                  | partial：前两项 Windows GUI 通过（`packages/desktop/.e2e-artifacts/desktop-e2e-20261127-085146-991`）；提交前真实 Host 中断和桌面冷启动由 CDD06 PRECOMMIT 覆盖（desktop-e2e-20261210-090719-394，1/1、退出码 0）；提交后强关另有隔离迁移进程证据。CDD06 RESTORE 在 `desktop-e2e-20261210-091418-450` 为 1/1、退出码 0，覆盖迁移前副本冷启动、原设置、项目归属、同任务历史及续聊 |
 | GLOBALDB-29 | 在真实 Host 初始化的任务库上终止隔离 SQLite 写入进程，冷启动校验提交前后记录 | covered（Windows；`packages/desktop/.e2e-artifacts/desktop-e2e-20261127-083306-062`） |
-| CDD07       | 已确认目标坏库：取消原样保留、确认后一次保存续迁、旧确认拒绝、移动中断续做 | Windows GUI 的取消、继续、旧确认拒绝通过（`packages/desktop/.e2e-artifacts/desktop-e2e-20261127-111510-154`）；移库强关续做通过隔离 Windows 进程验证（无 WAL 的坏库夹具） |
+| CDD07       | 已确认目标坏库：取消原样保留、确认后一次保存续迁、旧确认拒绝、移动中断续做 | Windows GUI 的取消、继续、旧确认拒绝通过（`packages/desktop/.e2e-artifacts/desktop-e2e-20261127-111510-154`）；移库强关续做通过隔离 Windows 进程验证（无 WAL 的坏库夹具）。集成复验 `desktop-e2e-20261210-014222-551` 的首次确认框观察到设置锁，但之后 `desktop-e2e-20261210-014854-034` 单跑 1/1、`desktop-e2e-20261210-015114-177` 连同 CDD05 3/3 通过，均未复现；最新 CDD07 证据为通过。 |
 | GLOBALDB-30 | 当前库仅已知二级索引异常时自动修复并冷启动；主表坏时留在诊断页 | covered（Windows；`packages/desktop/.e2e-artifacts/desktop-e2e-20261127-111510-154`） |
 | CDD08 | 迁移期间源业务写入不等待整段文件复制，过期新快照不提交，健康目标保持不变 | Windows GUI 的健康目标并发锁用例通过（`packages/desktop/.e2e-artifacts/desktop-e2e-20261130-033738-714`）；复制中写入、过期快照和切换前后强关由隔离进程验证，未在第二个业务窗口触发 |
 | CDD09 | 同物理目录别名迁移只登记目标凭据，登记失败不切换 | Windows 隔离服务探针通过（目录 junction、内存密钥库实际加解密）；未使用系统钥匙链或桌面 GUI |
 | CDD10 | 不同物理根迁移前拒绝文件、目录和悬空链接；目标不写入，冷启动仍读源 | Windows GUI 的目录与悬空 junction 回归、普通迁移通过（`packages/desktop/.e2e-artifacts/desktop-e2e-20261130-063907-960`）；文件 symlink 的 Windows GUI 因权限跳过。Linux 隔离服务探针在实际文件系统验证三类链接均保持源链接及启动路径，且目标无写入 |
+| CDD03a | 任务停在受控模型流 streaming 时保存数据目录；随后在本轮未结束时完整冷重启，再打开原任务 | observed（Windows；`desktop-e2e-20261210-120340-385`，1/1、退出码 0）。产品在忙态下受理并完成迁移（Main 日志 `admitted` → `completed`），未拒绝。冷启动后生效根为已保存目标，原任务历史可见、项目归属不变、任务回到可输入状态，续聊完成且只推进目标索引。被中断的那一轮不会自动续跑。本行只登记实测行为，不代表 CDD03 的 busy 拒绝与待重启写入阻断已实现 |
 
 GLOBALDB-27/28（2026-09-15）：27 先完成启动，再终止同窗口 Host、持有任务库写锁并刷新；断言新代持续显示等待、Root 不挂载，释放锁后进入。28 持久化一个旧工作区后把其父目录替换成普通文件，重启仍完成默认数据库准备；实际数据库 CANTOPEN 沿 GLOBALDB-11/12 继续失败。用例位于原 database-startup pending spec，尚未取得 GUI 通过证据。
 

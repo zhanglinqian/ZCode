@@ -33,6 +33,7 @@ export function createWindow(options: {
   forceQuitRef: { current: boolean };
   handleBeforeClose?: (win: BrowserWindow, label: string) => boolean;
   windowHostProcessMap: Map<number, ElectronUtilityProcess>;
+  canSpawnLocalHost?: () => boolean | Promise<void>;
   spawnHostProcess: (
     win: BrowserWindow,
     label: string,
@@ -198,6 +199,13 @@ export function createWindow(options: {
 
     const spawnLocalHost = (runtimeProcessEnvPatch: Record<string, string>) => {
       if (currentDomReadyGeneration !== domReadyGeneration || win.isDestroyed()) {
+        return;
+      }
+      // 启动配置准备期间可能开始迁移，必须在实际 fork 前再次检查。
+      const admission = options.canSpawnLocalHost?.();
+      if (admission === false) return;
+      if (admission && admission !== true) {
+        void admission.then(() => spawnLocalHost(runtimeProcessEnvPatch));
         return;
       }
       const primaryWarmupTarget = options.agentWarmupTargets?.[0];

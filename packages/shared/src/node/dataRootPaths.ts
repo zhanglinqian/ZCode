@@ -49,12 +49,14 @@ import { join } from "node:path";
 import { ZCODE_PRODUCT_FLAVOR, type ZCodeProductFlavor } from "../env.js";
 
 export const ZCODE_DATA_BASE_DIR_ENV_KEY = "ZCODE_DATA_BASE_DIR";
+export const ZCODE_DESKTOP_INSTANCE_DATA_BASE_DIR_ENV = "ZCODE_DESKTOP_INSTANCE_DATA_BASE_DIR";
+export const LEGACY_DEFAULT_SESSION_DB_PATH = "~/.zcode/cli/db/db.sqlite";
 
 /** Fen Jue（二开版）的默认数据根目录名；与正式版的 `~/.zcode` 完全分离。 */
 const FENJUE_DATA_BASE_DIR_NAME = ".fen-jue-home";
 
-// App 进程可以在读取 bootstrap settings 后运行时切换数据根；CLI 子进程则通过 env
-// 继承同一个根。只有默认调用（env === process.env）读取这个进程内覆盖，显式传入 env
+// App 进程可以在读取 bootstrap settings 后运行时切换数据根。
+// 只有默认调用（env === process.env）读取这个进程内覆盖，显式传入 env
 // 的测试/CLI 解析仍以调用方材料为准，避免全局状态污染注入测试。
 let runtimeDataBaseDir: string | null = null;
 
@@ -117,7 +119,20 @@ export function resolveZCodeDataRootDir(
  * 同一路径——因此统一走数据根，而不是各自直拼 homedir。
  */
 export function resolveZCodeCliDir(env: Record<string, string | undefined> = process.env): string {
-  return resolveZCodeDataRootPath("cli", env);
+  const instanceRoot = env[ZCODE_DESKTOP_INSTANCE_DATA_BASE_DIR_ENV]?.trim();
+  return join(instanceRoot ? join(instanceRoot, ".zcode") : resolveZCodeDataRootDir(env), "cli");
+}
+
+/** Host 和 Agent 共用默认库位置。独立 CLI 保留 os.homedir() 回落语义。 */
+export function resolveDefaultZCodeSessionDbPath(
+  env: Record<string, string | undefined> = process.env,
+  home: string = homedir(),
+): string {
+  const root =
+    env[ZCODE_DESKTOP_INSTANCE_DATA_BASE_DIR_ENV]?.trim() ||
+    env[ZCODE_DATA_BASE_DIR_ENV_KEY]?.trim() ||
+    home;
+  return join(root, ".zcode", "cli", "db", "db.sqlite");
 }
 
 /**
@@ -131,20 +146,26 @@ export function resolveZCodeDataRootPath(
   env: Record<string, string | undefined> = process.env,
 ): string {
   const relative = relativePath.replace(/^[./]+/, "");
+  if (relative === "cli" || /^cli[/\\]/u.test(relative)) {
+    return join(resolveZCodeCliDir(env), relative.slice(4));
+  }
   return join(resolveZCodeDataRootDir(env), relative);
 }
 
 // 由 Desktop Main 记录迁移前读取选择指针的位置，Host 只沿用该路径。
 export const ZCODE_DESKTOP_BOOTSTRAP_SETTINGS_FILE_ENV = "ZCODE_DESKTOP_BOOTSTRAP_SETTINGS_FILE";
 
+export function resolveDesktopInstanceDataBaseDir(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  return resolveZCodeDataBaseDir({ ...env, HOME: env.ZCODE_DESKTOP_HOME_DIR?.trim() || env.HOME });
+}
+
 export function resolveDesktopBootstrapSettingsFile(
   env: Record<string, string | undefined> = process.env,
 ): string {
   return (
     env[ZCODE_DESKTOP_BOOTSTRAP_SETTINGS_FILE_ENV]?.trim() ||
-    resolveZCodeDataRootPath("v2/setting.json", {
-      ...env,
-      HOME: env.ZCODE_DESKTOP_HOME_DIR?.trim() || env.HOME,
-    })
+    join(resolveDesktopInstanceDataBaseDir(env), ".zcode", "v2", "setting.json")
   );
 }

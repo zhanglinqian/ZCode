@@ -4375,6 +4375,7 @@ const zhCN: Record<string, string> = {
   "settings.dataBaseDirCopying": "正在复制数据，请勿关闭应用…",
   "settings.dataBaseDirCopyFailed": "数据复制失败，路径未更改。",
   "settings.dataBaseDirMigrationCorrupt": "数据库完整性检查失败。路径未更改，原有文件已保留。",
+  "settings.dataBaseDirMigrationBusy": "当前任务运行中，请结束任务后再更改数据目录。",
   "settings.dataBaseDirMigrationSymlink":
     "源数据目录含有符号链接，路径未更改。请将要迁移的链接替换为实际文件或文件夹后重试。",
   "settings.dataBaseDirMigrationUnverified":

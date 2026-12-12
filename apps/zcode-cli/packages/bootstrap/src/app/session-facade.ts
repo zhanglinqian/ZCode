@@ -56,6 +56,7 @@ type SessionFacade = Pick<
   | "cancelBackgroundTask"
   | "clearTarget"
   | "close"
+  | "releaseMcpForWorktreeRemoval"
   | "callMcpToolForUi"
   | "getMcpAppConnectionSnapshot"
   | "waitForMcpAppConnection"
@@ -290,6 +291,9 @@ export function createSessionFacade(deps: CreateSessionFacadeDeps): SessionFacad
   };
 
   return {
+    releaseMcpForWorktreeRemoval: async () => {
+      if (deps.ownsMcpPort) await deps.mcpPort?.releaseForWorktreeRemoval?.();
+    },
     close: async () => {
       // close 的结果必须代表真实完成；调用方等待超时不能让生命周期永久误判 faulted。
       // 先登记 Promise 再执行 shutdown 回调，保证同步重入也只关闭一次。

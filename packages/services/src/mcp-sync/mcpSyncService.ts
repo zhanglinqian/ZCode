@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, posix, win32 } from "node:path";
-import { resolveZCodeDataBaseDir } from "@zcode/shared/node";
+import { resolveZCodeCliDir } from "@zcode/shared/node";
 import type {
   LoadCliMcpFromUserDirectoryRequest,
   LoadCliMcpFromUserDirectoryResult,
@@ -110,15 +110,11 @@ function buildDirectoryConfigPath(
   scope: Exclude<McpScope, "common">,
   workspacePath?: string,
 ): string {
-  // zcode 用户级 MCP 配置（~/.zcode/cli/config.json）与 CLI 共读写，随数据根隔离；
-  // agents 兼容目录（~/.agents）保持真实家目录语义不变。
-  // 描述已包含 .zcode，必须从数据基目录拼接；用数据根会重复 .zcode，导致已有配置读不到。
-  const baseDir =
-    scope === "user"
-      ? descriptor.directorySource === "zcode"
-        ? resolveZCodeDataBaseDir()
-        : resolveUserHomeDir()
-      : workspacePath;
+  // 用户级 ZCode MCP 配置与 CLI 共用实例启动根，App 换根时保持原路径。
+  if (scope === "user" && descriptor.directorySource === "zcode") {
+    return join(resolveZCodeCliDir(), descriptor.fileName);
+  }
+  const baseDir = scope === "user" ? resolveUserHomeDir() : workspacePath;
   if (!baseDir) {
     throw new Error(
       `Missing workspace path for ${descriptor.directorySource} workspace MCP config`,

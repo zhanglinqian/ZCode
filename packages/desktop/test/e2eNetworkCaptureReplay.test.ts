@@ -5,6 +5,13 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { startE2ENetworkCaptureProxy } from "./e2e/helpers/network-capture-proxy.js";
 import { startUpstreamReplayServer } from "#e2e/helpers/upstream-replay-server";
+import {
+  BIGMODEL_MODEL_MESSAGE_HOST,
+  DIRECT_MODEL_MESSAGE_PATH,
+  ZAI_MODEL_MESSAGE_HOST,
+  isModelMessagePath,
+  withModelMessageGatewayRoutes,
+} from "#e2e/helpers/coding-plan-model-routes";
 
 it("GLM-5.2 的标题夹具接纳明确关闭思考的实际请求字段", async () => {
   const dir = await mkdtemp(join(tmpdir(), "glm52-title-replay-"));
@@ -346,6 +353,94 @@ it("账号数据面转发到受控回放时保留首块、请求体和原地址�
   } finally {
     release();
     if (!stopped) await proxy.stop();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("官方套餐网关路径与直连路径命中同一数据面路由", async () => {
+  // 修复原因（2026-12-10，随上游 4.2.0 合并）：CLI 把官方套餐模型消息改写到
+  // /api/v1/ultra/anthropic/v1/messages，代理只登记直连路径时请求落到 Unhandled mock path。
+  const redirect = withModelMessageGatewayRoutes({
+    host: BIGMODEL_MODEL_MESSAGE_HOST,
+    path: DIRECT_MODEL_MESSAGE_PATH,
+    targetUrl: "http://127.0.0.1:9/messages",
+  });
+  expect(redirect.map((route) => route.path)).toEqual([
+    "/api/anthropic/v1/messages",
+    "/api/v1/ultra/anthropic/v1/messages",
+  ]);
+  expect(redirect.every((route) => route.targetUrl === "http://127.0.0.1:9/messages")).toBe(true);
+  expect(
+    withModelMessageGatewayRoutes({
+      host: ZAI_MODEL_MESSAGE_HOST,
+      path: DIRECT_MODEL_MESSAGE_PATH,
+      targetUrl: "http://127.0.0.1:9/messages",
+    }).map((route) => route.path),
+  ).toEqual(["/api/anthropic/v1/messages", "/api/v1/ultra-zai/anthropic/v1/messages"]);
+  // 其他 host 与非模型消息路径不得被改写，避免把账号或握手请求误当成模型消息。
+  const unrelated = { host: "example.invalid", path: DIRECT_MODEL_MESSAGE_PATH };
+  expect(withModelMessageGatewayRoutes(unrelated)).toEqual([unrelated]);
+  const handshake = { host: BIGMODEL_MODEL_MESSAGE_HOST, path: "/api/paas/c1f3a7e2/v2/client" };
+  expect(withModelMessageGatewayRoutes(handshake)).toEqual([handshake]);
+  for (const pathname of [
+    "/api/anthropic/v1/messages",
+    "/api/v1/ultra/anthropic/v1/messages",
+    "/api/v1/ultra-zai/anthropic/v1/messages",
+  ]) {
+    expect(isModelMessagePath(pathname)).toBe(true);
+  }
+  expect(isModelMessagePath("/api/v1/oauth/profile")).toBe(false);
+
+  const dir = await mkdtemp(join(tmpdir(), "zcode-coding-plan-gateway-"));
+  const upstream = createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.end("gateway-routed\n");
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const address = upstream.address();
+  if (!address || typeof address === "string") throw new Error("fixture 未绑定端口");
+  const proxy = await startE2ENetworkCaptureProxy({
+    artifactPath: join(dir, "capture.json"),
+    caDir: join(dir, "ca"),
+    requestRedirects: withModelMessageGatewayRoutes({
+      host: BIGMODEL_MODEL_MESSAGE_HOST,
+      path: DIRECT_MODEL_MESSAGE_PATH,
+      targetUrl: `http://127.0.0.1:${address.port}/messages`,
+    }),
+    responseMocks: withModelMessageGatewayRoutes({
+      host: BIGMODEL_MODEL_MESSAGE_HOST,
+      path: DIRECT_MODEL_MESSAGE_PATH,
+      body: "wrong-fallback",
+    }),
+  });
+  try {
+    // 两条路径都必须被重定向到受控上游；只看状态码无法与同样返回 200 的固定响应区分。
+    for (const pathname of ["/api/anthropic/v1/messages", "/api/v1/ultra/anthropic/v1/messages"]) {
+      const proxyAddress = new URL(proxy.proxyUrl);
+      const body = await new Promise<string>((resolve, reject) => {
+        const req = request(
+          {
+            hostname: proxyAddress.hostname,
+            port: proxyAddress.port,
+            path: `http://${BIGMODEL_MODEL_MESSAGE_HOST}${pathname}`,
+            method: "POST",
+            headers: { host: BIGMODEL_MODEL_MESSAGE_HOST, "content-type": "application/json" },
+          },
+          (res) => {
+            let text = "";
+            res.setEncoding("utf8");
+            res.on("data", (chunk: string) => (text += chunk));
+            res.on("end", () => resolve(text));
+          },
+        );
+        req.on("error", reject);
+        req.end("{}");
+      });
+      expect(body).toBe("gateway-routed\n");
+    }
+  } finally {
+    await proxy.stop();
     await new Promise<void>((resolve) => upstream.close(() => resolve()));
     await rm(dir, { recursive: true, force: true });
   }

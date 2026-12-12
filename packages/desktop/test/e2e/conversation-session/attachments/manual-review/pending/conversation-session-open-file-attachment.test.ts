@@ -1,4 +1,4 @@
-// OFA01–OFA05：系统「用 ZCode 打开」文件（docs/desktop/open-file-with-zcode.md）。
+// OFA01–OFA06：系统「用 ZCode 打开」文件（docs/desktop/open-file-with-zcode.md）。
 // 系统的文件关联最终落到三条入口：Windows/Linux 运行中走 second-instance 的 argv、macOS 走 open-file、
 // 冷启动走 process.argv。这里在 Main 进程直接 emit 前两个事件，保留真实的 Main → preload → 聚焦输入框链路。
 // 冷启动不在这里测：chromedriver 会给不带 -- 的启动参数补上 --（实测 `--/Users/.../x.pdf`），
@@ -186,6 +186,49 @@ describe("OFA：系统打开文件放进当前会话输入框", () => {
     await browser.saveScreenshot(
       join(process.env.ZCODE_E2E_ARTIFACT_DIR!, "OFA01-second-instance.png"),
     );
+  });
+
+  it("OFA06：辅助窗口聚焦时仍投递到工作台，忽略无效 IPC 载荷", async () => {
+    await clearComposerAttachments();
+    const mainHandle = await browser.getWindowHandle();
+    const { mainId, auxiliaryId } = await browser.electron.execute(async (electron) => {
+      const main = electron.BrowserWindow.getFocusedWindow()!;
+      const auxiliary = new electron.BrowserWindow({ parent: main, modal: true, show: false });
+      await auxiliary.loadURL("data:text/html,<h1>E2E_OFA06</h1>");
+      auxiliary.show();
+      auxiliary.focus();
+      return { mainId: main.id, auxiliaryId: auxiliary.id };
+    });
+    try {
+      await browser.waitUntil(
+        () =>
+          browser.electron.execute(
+            (electron, id) => electron.BrowserWindow.getFocusedWindow()?.id === id,
+            auxiliaryId,
+          ),
+        { timeout: 15_000, timeoutMsg: "辅助窗口没有获得焦点" },
+      );
+      await emitSecondInstance([MD]);
+      await browser.switchToWindow(mainHandle);
+      expect((await waitForCards(1))[0]?.text).toContain("e2e-open-file.md");
+      await browser.electron.execute(
+        (electron, id, channel, pdf, image) => {
+          const contents = electron.BrowserWindow.fromId(id)!.webContents;
+          contents.send(channel, [pdf, ""]);
+          contents.send(channel, [image]);
+        },
+        mainId,
+        PlatformChannels.OpenAttachmentPaths,
+        PDF,
+        PNG,
+      );
+      const cards = await waitForCards(2);
+      expect(cards.map((card) => card.kind).sort()).toEqual(["file", "image"]);
+    } finally {
+      await browser.electron.execute((electron, id) => {
+        electron.BrowserWindow.fromId(id)?.destroy();
+      }, auxiliaryId);
+    }
   });
 
   it("OFA02：macOS 的 open-file 事件同样加到当前输入框", async () => {

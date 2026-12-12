@@ -92,6 +92,10 @@ import {
 import {
   desktopMenuMessageIds,
   dataBaseDirRecoveryRequestSchema,
+  hostDataBaseDirRpcResultSchema,
+  HostResponseTypes,
+  DATA_BASE_DIR_MIGRATION_BUSY_ERROR_CODE,
+  DATA_BASE_DIR_MIGRATION_RESTART_REQUIRED_ERROR_CODE,
   type HostQuitBlocker,
   type HostDataBaseDirUpdateResult,
   type Locale,
@@ -904,15 +908,66 @@ const windowWorkspaceMap = new Map<number, Set<string>>();
 const windowTaskRealtimeHostIdMap = new Map<number, string>();
 const windowUnreadCountMap = new Map<number, number>();
 const windowHostProcessMap = new Map<number, ElectronUtilityProcess>();
+const workbenchWindows = new WeakSet<BrowserWindow>();
 const closingWindows = new WeakSet<BrowserWindow>();
+
+function listWorkbenchWindows(): BrowserWindow[] {
+  return BrowserWindow.getAllWindows().filter(
+    (win) => workbenchWindows.has(win) && !closingWindows.has(win),
+  );
+}
 let quitConfirmationOpen = false;
+let dataBaseDirMigrationRequiresRestart = false;
 let activeDataBaseDirMigration: {
   host: ElectronUtilityProcess;
   requestId: string;
   settle: (error?: Error) => void;
+  finished: Promise<void>;
 } | null = null;
 
+function controlHostMigrationRpc(
+  host: ElectronUtilityProcess,
+  requestId: string,
+  action: "pause" | "resume",
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      host.off("message", onMessage);
+      host.off("exit", onExit);
+    };
+    const onExit = () => {
+      cleanup();
+      // 已退出的进程无需恢复，暂停阶段则中止迁移。
+      if (action === "resume") resolve();
+      else reject(new Error("Window Host exited before confirming data directory pause"));
+    };
+    const onMessage = (raw: unknown) => {
+      if ((raw as { type?: unknown } | null)?.type !== HostResponseTypes.DataBaseDirRpcResult) {
+        return;
+      }
+      const result = hostDataBaseDirRpcResultSchema.safeParse(raw);
+      if (!result.success || result.data.requestId !== requestId || result.data.action !== action) {
+        return;
+      }
+      cleanup();
+      if (result.data.ok) resolve();
+      else reject(new Error(DATA_BASE_DIR_MIGRATION_BUSY_ERROR_CODE));
+    };
+    host.on("message", onMessage);
+    host.once("exit", onExit);
+    try {
+      host.postMessage({ type: HostMessageTypes.DataBaseDirRpcControl, requestId, action });
+    } catch (error) {
+      cleanup();
+      reject(error);
+    }
+  });
+}
+
 function updateDataBaseDirForWindow(win: BrowserWindow, dataBaseDir: string | undefined) {
+  if (dataBaseDirMigrationRequiresRestart) {
+    throw new Error(DATA_BASE_DIR_MIGRATION_RESTART_REQUIRED_ERROR_CODE);
+  }
   if (forceQuitRef.current || quitConfirmationOpen || activeDataBaseDirMigration) {
     throw new Error("Data directory migration or shutdown is already in progress");
   }
@@ -920,12 +975,22 @@ function updateDataBaseDirForWindow(win: BrowserWindow, dataBaseDir: string | un
   if (!host?.pid || closingWindows.has(win) || listDisposingHostProcesses().includes(host)) {
     throw new Error("Data directory migration requires a live window Host");
   }
+  const scheduler = cronScheduler;
+  if (!scheduler) throw new Error("Data directory migration requires the Scheduler");
 
+  const finished = Promise.withResolvers<void>();
   return new Promise<void>((resolve, reject) => {
     const requestId = randomUUID();
     const windowId = win.webContents.id;
     const { port1, port2 } = new MessageChannelMain();
     const promptAbort = new AbortController();
+    const participants = new Set([
+      ...windowHostProcessMap.values(),
+      ...listDisposingHostProcesses(),
+    ]);
+    const pauseRequested = new Set<ElectronUtilityProcess>();
+    let dispatched = false;
+    let settling = false;
     const closeConfirmation = () => {
       promptAbort.abort();
       port1.close();
@@ -933,26 +998,62 @@ function updateDataBaseDirForWindow(win: BrowserWindow, dataBaseDir: string | un
     const canConfirm = () =>
       activeDataBaseDirMigration?.requestId === requestId &&
       activeDataBaseDirMigration.host === host &&
+      !settling &&
       windowHostProcessMap.get(windowId) === host &&
       !win.isDestroyed() &&
       !closingWindows.has(win) &&
       !promptAbort.signal.aborted &&
       !forceQuitRef.current &&
       !quitConfirmationOpen;
-    const onExit = () => settle(new Error("Window Host exited during data directory migration"));
-    const settle = (error?: Error) => {
-      if (activeDataBaseDirMigration?.requestId !== requestId) return;
-      activeDataBaseDirMigration = null;
+    const onExit = () => {
+      void settle(new Error("Window Host exited during data directory migration"));
+    };
+    const settle = async (error?: Error) => {
+      if (settling || activeDataBaseDirMigration?.requestId !== requestId) return;
+      settling = true;
       host.off("exit", onExit);
       win.off("closed", closeConfirmation);
       closeConfirmation();
+      if (!dispatched) port2.close();
+      // 修复依据：失败后也要等本次暂停解除，避免下一次迁移与恢复调度交错。
+      dataBaseDirMigrationRequiresRestart = !error;
+      if (error) {
+        try {
+          const results = await Promise.allSettled(
+            [...pauseRequested]
+              .filter((participant) => participant.pid)
+              .map((participant) => controlHostMigrationRpc(participant, requestId, "resume")),
+          );
+          const failure = results.find((result) => result.status === "rejected");
+          if (failure) throw failure.reason;
+          await scheduler.resumeAfterDataMigration(requestId);
+        } catch (resumeError) {
+          dataBaseDirMigrationRequiresRestart = true;
+          logger.warn(`[data-directory-migration] migration participant resume failed (${requestId})`, {
+            error,
+            resumeError,
+          });
+          error = new Error(DATA_BASE_DIR_MIGRATION_RESTART_REQUIRED_ERROR_CODE, {
+            cause: resumeError,
+          });
+        }
+      }
+      activeDataBaseDirMigration = null;
+      finished.resolve();
       logger.info(`[data-directory-migration] ${error ? "failed" : "completed"} (${requestId})`);
       if (error) reject(error);
       else resolve();
     };
     // Renderer 的保存状态不随窗口/Host 生命周期延续。先在 Main 同步登记，再向唯一 Host 发令；
     // 不因 Renderer 重载、隐藏或超时释放，只接受同一 Host 的对应结果或真实退出。
-    activeDataBaseDirMigration = { host, requestId, settle };
+    activeDataBaseDirMigration = {
+      host,
+      requestId,
+      settle: (error) => {
+        if (dispatched) void settle(error);
+      },
+      finished: finished.promise,
+    };
     host.once("exit", onExit);
     win.once("closed", closeConfirmation);
     port1.once("message", ({ data }) => {
@@ -998,14 +1099,39 @@ function updateDataBaseDirForWindow(win: BrowserWindow, dataBaseDir: string | un
     });
     port1.start();
     logger.info(`[data-directory-migration] admitted (${requestId}), webContents=${windowId}`);
-    try {
-      host.postMessage({ type: HostMessageTypes.UpdateDataBaseDir, requestId, dataBaseDir }, [
-        port2,
-      ]);
-    } catch {
-      port2.close();
-      settle(new Error("Could not request data directory migration from window Host"));
-    }
+    void scheduler
+      .pauseForDataMigration(requestId)
+      .then(async () => {
+        if (settling) return;
+        // Scheduler 先确认，避免 Host 暂停时仍有调度派发等待回执。
+        const currentHosts = new Set([
+          ...windowHostProcessMap.values(),
+          ...listDisposingHostProcesses(),
+        ]);
+        const liveParticipants = [...participants].filter((participant) =>
+          currentHosts.has(participant),
+        );
+        if (liveParticipants.some((participant) => !participant.pid)) {
+          throw new Error(DATA_BASE_DIR_MIGRATION_BUSY_ERROR_CODE);
+        }
+        await Promise.all(
+          liveParticipants.map((participant) => {
+            pauseRequested.add(participant);
+            return controlHostMigrationRpc(participant, requestId, "pause");
+          }),
+        );
+        if (settling) return;
+        if (!canConfirm() || listDisposingHostProcesses().includes(host)) {
+          throw new Error("Window Host became unavailable before data directory migration");
+        }
+        host.postMessage({ type: HostMessageTypes.UpdateDataBaseDir, requestId, dataBaseDir }, [
+          port2,
+        ]);
+        dispatched = true;
+      })
+      .catch((error: unknown) => {
+        void settle(error instanceof Error ? error : new Error(String(error)));
+      });
   });
 }
 
@@ -2116,7 +2242,7 @@ function focusForceUpdateGateWindow() {
 }
 
 const primaryWindowCoordinator = createPrimaryWindowCoordinator({
-  listWindows: getApplicationWindowsExcludingCuaIndicator,
+  listWindows: listWorkbenchWindows,
   resolveStartupWindowBootstrap: () => {
     if (startupOpenWorkspaceRequest) {
       const request = startupOpenWorkspaceRequest;
@@ -3224,6 +3350,7 @@ function openUpdateStatusWindow() {
 }
 
 function createWindowInstance(startupBootstrap: StartupWindowBootstrap = {}) {
+  if (dataBaseDirMigrationRequiresRestart || activeDataBaseDirMigration) return;
   const runtimeProcessEnvPreparation = takeRuntimeProcessEnvPreparation();
   const win = createWindow({
     iconPath,
@@ -3257,6 +3384,8 @@ function createWindowInstance(startupBootstrap: StartupWindowBootstrap = {}) {
         hideWindow: () => win.hide(),
       }),
     windowHostProcessMap,
+    canSpawnLocalHost: () =>
+      dataBaseDirMigrationRequiresRestart ? false : activeDataBaseDirMigration?.finished ?? true,
     onHostProcessReady: (windowKey) => {
       cuaPipFocusRouter.refreshWindow(windowKey);
       // 登记新 Window Host；它的服务就绪（window-ready）后监管器再牵线扩展进程。
@@ -3393,6 +3522,7 @@ function createWindowInstance(startupBootstrap: StartupWindowBootstrap = {}) {
       await mainSettingService.update({ desktopWindowSize: state });
     },
   });
+  workbenchWindows.add(win);
   registerStabilityMainWindow(win);
   // 只为主业务窗口提供应用级恢复；网页 guest 和辅助窗口仍由各自 owner 处理。
   win.webContents.on("render-process-gone", (_event, details) => {
@@ -3423,10 +3553,11 @@ registerDeepLinkProtocol(logger, { iconPath: linuxDesktopIntegrationIconPath });
 // 多窗口时附件进用户最后在用的那个窗口，而不是窗口列表里的第一个（评审 CR-01）。
 let lastFocusedMainWindow: BrowserWindow | null = null;
 app.on("browser-window-focus", (_event, win) => {
-  if (getMainApplicationWindows().includes(win)) lastFocusedMainWindow = win;
+  // 辅助窗口也会触发全局焦点事件，但没有会话输入框，不能接收附件。
+  if (workbenchWindows.has(win)) lastFocusedMainWindow = win;
 });
 function resolveOpenAttachmentTargetWindow(): BrowserWindow | null {
-  const windows = getMainApplicationWindows();
+  const windows = listWorkbenchWindows();
   const focused = BrowserWindow.getFocusedWindow();
   if (focused && windows.includes(focused)) return focused;
   if (lastFocusedMainWindow && windows.includes(lastFocusedMainWindow)) {
@@ -3441,7 +3572,7 @@ function routeOpenAttachmentPaths(paths: readonly string[], source: string): voi
     focusForceUpdateGateWindow();
     return;
   }
-  if (app.isReady() && getApplicationWindowsExcludingCuaIndicator().length === 0) {
+  if (app.isReady() && !resolveOpenAttachmentTargetWindow()) {
     // macOS 关掉所有窗口后应用仍在运行，要先建窗口，附件等它的 renderer ready 后投递。
     void primaryWindowCoordinator.ensurePrimaryWindow("open-file");
   }
@@ -4122,6 +4253,7 @@ app.whenReady().then(async () => {
   });
 
   registerRemoteIpcHandlers({
+    isWorkbenchWindow: (win) => workbenchWindows.has(win) && !closingWindows.has(win),
     logger,
     confirmExecutableFileOpen,
     appTelemetryRuntime,

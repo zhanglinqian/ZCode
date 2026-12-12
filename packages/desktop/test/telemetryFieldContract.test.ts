@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { devNull, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, test } from "vitest";
@@ -14,15 +14,19 @@ afterEach(async () => {
 });
 
 async function fixture() {
-  const root = await mkdtemp(join(tmpdir(), "telemetry-fields-"));
-  roots.push(root);
+  const sandbox = await mkdtemp(join(tmpdir(), "telemetry-fields-"));
+  roots.push(sandbox);
+  const root = join(sandbox, "repo");
+  const globalConfig = join(sandbox, "empty.gitconfig");
+  // Git for Windows 读取 NUL 设备作为全局配置会报错，空文件放在仓库外以隔离用户配置。
+  await Promise.all([mkdir(root), writeFile(globalConfig, "")]);
   const git = (...args: string[]) =>
     exec("git", args, {
       cwd: root,
       env: {
         ...process.env,
         GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: devNull,
+        GIT_CONFIG_GLOBAL: globalConfig,
         GIT_AUTHOR_NAME: "Test",
         GIT_AUTHOR_EMAIL: "test@example.com",
         GIT_COMMITTER_NAME: "Test",

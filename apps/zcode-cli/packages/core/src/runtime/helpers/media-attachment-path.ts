@@ -50,7 +50,7 @@ export async function projectMessagesWithMediaAttachmentPaths(
           .filter(([block]) => !options.omitPathTextFor?.(block))
           .map(([block, path]) => ({
             type: "text" as const,
-            text: mediaSourceText(block.type, path),
+            text: mediaSourceText(block, path),
           })),
       );
       return {
@@ -114,8 +114,12 @@ function mediaAttachmentMaterializationError(
   });
 }
 
-function mediaSourceText(type: PathProjectableMediaBlock["type"], path: string): string {
-  const label = type === "image" ? "Image" : type === "video" ? "Video" : "File";
+function mediaSourceText(block: PathProjectableMediaBlock, path: string): string {
+  // PDF 沿用独立的来源标签，合并后普通文件的路径投影仍使用 File。
+  const isPdf =
+    block.type === "file" &&
+    block.mediaType.split(";", 1)[0]?.trim().toLowerCase() === "application/pdf";
+  const label = isPdf ? "PDF" : { image: "Image", video: "Video", file: "File" }[block.type];
   return `[${label}: source: ${path}]`;
 }
 

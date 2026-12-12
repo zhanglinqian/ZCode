@@ -483,7 +483,9 @@ describe("withOfficialCommandEnv", () => {
 });
 
 describe("createOfficialCommandAuthHeadersPort", () => {
-  const ask = (workspace: { workspacePath: string; workspaceIdentity?: string } = WORKSPACE_A) => ({
+  const ask = (
+    workspace: { workspaceKey?: string; workspacePath: string; workspaceIdentity?: string } = WORKSPACE_A,
+  ) => ({
     pluginId: "zcode-site",
     targetOrigin: "https://zcode.test",
     workspace,
@@ -509,6 +511,22 @@ describe("createOfficialCommandAuthHeadersPort", () => {
     expect(params[0]).not.toHaveProperty("mcpKey");
     expect(params[1]).toMatchObject({
       workspace: { workspaceIdentity: "remote:b", workspaceKey: "remote:b", workspacePath: "/w/b" },
+    });
+  });
+
+  it("routes a managed worktree command by the owning project workspace key", async () => {
+    const requestClient = vi.fn(async () => ({ ok: true as const, headers: IDENTITY }));
+    const port = createOfficialCommandAuthHeadersPort({
+      resolveContext: () => ({ requestClient }) as never,
+    });
+
+    await port.resolveHeaders(
+      ask({ workspaceKey: "/projects/repo", workspacePath: "/data/.zcode/worktrees/3f2a/repo" }),
+    );
+
+    expect((requestClient.mock.calls[0]?.[1] as { workspace: Record<string, string> }).workspace).toEqual({
+      workspaceKey: "/projects/repo",
+      workspacePath: "/data/.zcode/worktrees/3f2a/repo",
     });
   });
 

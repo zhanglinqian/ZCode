@@ -54,7 +54,7 @@ describe("AR01 attachment cold resume", () => {
     await clearAppData();
   });
 
-  it("重启后保留首轮正文顺序与三行路径说明", async function () {
+  it("重启后保留首轮正文与原件引用说明", async function () {
     this.timeout(240_000);
     await waitForDefaultWorkspaceReady();
     // 此用例不测模型选择；通过现有 fixture 设置启动模型，避免依赖已移除的旧 toolbar。
@@ -91,13 +91,23 @@ describe("AR01 attachment cold resume", () => {
     await sendV4Prompt(HOT);
     await waitForV4TimelineContaining("ATTACHMENT_RESUME_HOT_OK");
     await waitForV4Pane((s) => !s.canStop, "AR01 热态续聊未完成");
+    // 观察模式（ZCODE_E2E_AR01_OBSERVE=1）：打印 provider 实际收到的完整首轮 user content。
+    const observe = process.env.ZCODE_E2E_AR01_OBSERVE === "1";
     const hot = firstUserContent((await waitForUpstreamNetworkCapture(HOT)).requestJson);
     expect(hot[0]).toMatchObject({ type: "text", text: FIRST });
-    expect(hot[1]).toMatchObject({
-      type: "text",
-      text: expect.stringContaining("The file was sent by local path because"),
-    });
-    expect(String(hot[1]?.text).split("\n")).toHaveLength(3);
+    if (observe) {
+      console.info("AR01 observe hot", JSON.stringify(hot));
+    } else {
+      expect(hot).toHaveLength(3);
+      expect(hot[1]).toEqual({
+        type: "text",
+        text:
+          '[Attached original file: {"name":"resume-bundle.zip","mediaType":"application/octet-stream"}]\n' +
+          "The original has not been decoded. Use file tools to inspect it when needed.",
+      });
+      expect(hot[2]).toMatchObject({ type: "text" });
+      expect(hot[2]?.text).toMatch(/^\[File: source: .+attachment-cache[\\/].+$/u);
+    }
 
     // 原说明必须来自持久化事实；删除原文件后冷恢复也不应重新解析或丢失文案。
     await rm(path);
@@ -108,6 +118,7 @@ describe("AR01 attachment cold resume", () => {
     await sendV4Prompt(COLD);
     await waitForV4TimelineContaining("ATTACHMENT_RESUME_COLD_OK");
     const cold = firstUserContent((await waitForUpstreamNetworkCapture(COLD)).requestJson);
+    if (observe) console.info("AR01 observe cold", JSON.stringify(cold));
     expect(cold).toEqual(hot);
   });
 });
@@ -122,7 +133,7 @@ function firstUserContent(value: unknown): Array<Record<string, unknown>> {
   );
   if (!user || !Array.isArray(user.content))
     throw new Error("AR01 provider capture 缺少首轮 user content");
-  // SDK 会把此前的 user reminder 合并进同一 message；只截取本次要验证的正文及紧随其后的附件。
+  // SDK 会把此前的 user reminder 合并进同一 message；从本轮正文起保留全部后续附件内容块。
   const promptIndex = user.content.findIndex((block) => block?.text === FIRST);
-  return user.content.slice(promptIndex, promptIndex + 2);
+  return user.content.slice(promptIndex);
 }

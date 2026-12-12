@@ -63,7 +63,7 @@
 - CTP-CREDITS-ROLLOUT 并发：个人套餐已有 10% 提醒且加油包开启。模型请求返回并发错误后，出现模型错误横幅，关闭错误后也不出现加油包提示。
 - CTP-CREDITS-ELIGIBILITY：模拟月限额用完、无购买资格、商品为空、版本不支持、商品接口失败。两处都显示对应原因并保留已购记录，设置页禁用购买并保留可用余额，对话不显示购买。刷新后资格恢复时可再次购买。
 - CTP-CREDITS-CONVERSATION（已通过）：个人 10% 提醒 → 打开购买 → 完成通知保留 WebView → 返回原对话 → 耗尽有包自动使用提示 → 历史入口 → 关闭提醒。提醒不自动发送消息。
-- CTP-CREDITS / CTP-CREDITS-CONVERSATION 铺满窗口：设置页和对话横幅打开购买、已购记录时，`coding-plan-upgrade-surface` 都与窗口同大。横幅在输入区的 transform 层里，弹层未挂到 body 时只铺满输入区。
+- CTP-CREDITS / CTP-CREDITS-CONVERSATION 铺满窗口：设置页和对话横幅打开购买、已购记录时，`coding-plan-upgrade-surface` 都与窗口同大。验收对齐左、上边缘，并将 DOMRect 尺寸四舍五入到与窗口相同的整数 CSS 像素，避免 Windows 非整数缩放的舍入差异。横幅在输入区的 transform 层里，弹层未挂到 body 时只铺满输入区。
 - CTP-CREDITS-CONVERSATION 关闭按钮：在 1440、780 与最小窗口宽度 480 下，横幅关闭按钮中心点的最上层元素是按钮本身。
 - 加油包取消通过 Close 频道返回；订阅 PurchaseComplete 仍关闭并刷新。可信 origin 与当前 provider 双重约束完成通知。
 
@@ -80,3 +80,7 @@
 2026-12-02 购买资格收口后，加油包 macOS 桌面回归 4 项通过。五种购买限制、余额与历史入口独立可用、资格恢复的证据见 `desktop-e2e-20261202-104310-554`。
 
 2026-12-07 修复横幅弹层定位：修复前 CTP-CREDITS-CONVERSATION 在「加油包页没有铺满窗口」处失败，CTP-CREDITS 通过（`desktop-e2e-20261207065133369-p12403-050b8f4bf973fc07`）；修复后 `coding-plan-entitlement-presentation.test.ts` 14 项通过（`desktop-e2e-20261207071310816-p26121-b361baffd33d27cd`），CPUW-01/CN/03 3 项通过（`desktop-e2e-20261207070852244-p24507-f8355a425200eade`）。仅 macOS。
+
+2026-12-10 Windows 180% 缩放下，购买页 DOMRect 为 1202.222 × 802.222，视口宽高整数为 1202 × 802。按相同整数 CSS 像素比较后，CTP-CREDITS 定向复验通过（`desktop-e2e-20261210-015753-305`，1/1，退出 0）。CTP-CREDITS-CONVERSATION 的模型菜单遮挡待复验。
+
+2026-12-10 Windows 整组复验通过 14 项（`desktop-e2e-20261210-125944-175`，退出码 0）。CTP-CREDITS-CONVERSATION 的模型菜单遮挡已定位为测试辅助函数的收尾缺陷：目标模型已是当前模型时点击选项不触发选择，合并式弹层保持打开，在 780 宽度下盖住横幅关闭按钮；辅助函数现改为确认弹层关闭。同批还修复了网关路径与界面语言隔离两处，见 [Team Plan E2E 约束](coding-plan-team-e2e-cases.md#通用约束)。修复前整组为 2 通过、12 失败（`desktop-e2e-20261210-121253-080`）。

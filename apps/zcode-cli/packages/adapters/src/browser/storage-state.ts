@@ -2,6 +2,7 @@ import { readFile, stat } from "node:fs/promises";
 import type { Stats } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { ZCODE_DESKTOP_INSTANCE_DATA_BASE_DIR_ENV } from "@zcode/shared/node";
 import { z } from "zod";
 
 export type BrowserStateFileErrorCode =
@@ -146,7 +147,8 @@ export function resolveDefaultBrowserStatePath(
 ): string {
   // 数据根隔离优先：桌面双实例并行时 Host 注入 ZCODE_DATA_BASE_DIR，浏览器状态
   // （会话 cookie 等）必须随实例隔离，不能落到正式版目录。
-  const configuredBase = env.ZCODE_DATA_BASE_DIR?.trim();
+  const configuredBase =
+    env[ZCODE_DESKTOP_INSTANCE_DATA_BASE_DIR_ENV]?.trim() || env.ZCODE_DATA_BASE_DIR?.trim();
   if (configuredBase) {
     return join(configuredBase, ...DEFAULT_BROWSER_STATE_PATH_SEGMENTS);
   }

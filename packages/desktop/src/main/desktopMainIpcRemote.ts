@@ -195,6 +195,7 @@ function shouldKeepCodingPlanOpenExternalInWebview(currentUrl: string, targetUrl
 }
 
 export function registerRemoteIpcHandlers(options: {
+  isWorkbenchWindow: (win: BrowserWindow) => boolean;
   logger: {
     info: (...args: unknown[]) => void;
     warn: (...args: unknown[]) => void;
@@ -395,6 +396,9 @@ export function registerRemoteIpcHandlers(options: {
   );
 
   ipcMain.on(PlatformChannels.RendererReady, (event) => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    // 附件和深链暂存由工作台消费，辅助窗口就绪不得提前清空队列。
+    if (!window || !options.isWorkbenchWindow(window)) return;
     const hasPendingOAuthCallback = deliverPendingDeepLink(event.sender);
     options.appTelemetryRuntime.onRendererReady({
       hasPendingOAuthCallback,

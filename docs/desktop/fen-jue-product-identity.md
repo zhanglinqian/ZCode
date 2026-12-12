@@ -224,6 +224,8 @@ deb 的安装提权由客户端安装前授权弹窗（`confirmLinuxPackageAutho
 
 发布器支持两个通道：`stable` 落 `current/<platform>/`（缺省，兼容旧客户端），`preview` 落 `current-preview/<platform>/`。通道写进**已签名的发布清单**（`fenjue-release stage -channel preview`），未被签名的 URL 参数无法篡改；`promote -expected <旧摘要> <platform> <version>` 按清单通道自动落对应目录，stable 发布流程完全不变。中枢殿部署了支持通道的 publisher（旧二进制备份在 `/opt/fenjue-publisher/publisher.bak-preview`）。
 
+ROG-9 的 Windows 发布脚本收取 `-Channel preview`，并通过 `stage -channel` 写入清单。省略 `-Channel` 时默认为 `stable`。
+
 客户端设置「接受提前收到预览版更新」（`receivePreviewUpdates`，设置页已有开关）打开后，fenjue 打包态的更新检查把构建期注入的 manifest URL 的 `current/` 段替换为 `current-preview/`（`resolveManifestUrlForChannel`）；关闭则逐字节使用原 URL。设置变化即时生效，无需重启。
 
 **验证版版本号策略**：preview 包版本号 = stable 基线 + 1 的 `-a` 预发布号（stable 在 4.0.32 时用 `4.0.33-a`）——electron-updater 按 semver 判定更新，预发布基线必须高于线上正式版；`normalizeVersionForCompare` 已改为保留 prerelease 的比较，使验证版与转正版可区分。验证版转正 = 同一改动升正式号重发 stable 通道。

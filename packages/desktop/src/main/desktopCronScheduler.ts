@@ -52,6 +52,8 @@ export interface CronSchedulerHandle {
   handleOffPeakRunResult: (result: OffPeakRunResultPayload) => void;
   /** manual run 落库后立即唤醒 scheduler，不等待下一次轮询。 */
   wake: (automationId: string) => void;
+  pauseForDataMigration: (requestId: string) => Promise<void>;
+  resumeAfterDataMigration: (requestId: string) => Promise<void>;
   /** app 退出前优雅收尾（通知 scheduler 释放认领 + 关库，兜底强杀）。 */
   dispose: () => Promise<void>;
 }
@@ -72,19 +74,55 @@ export function spawnCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
   // 资源遥测的 scheduler 角色 pid 只有 spawn 点知道，这里登记到进程角色注册表。
   registerSchedulerProcess(child);
   let isDisposing = false;
+  let migration: {
+    requestId: string;
+    paused: ReturnType<typeof Promise.withResolvers<void>>;
+    resumed?: ReturnType<typeof Promise.withResolvers<void>>;
+  } | null = null;
+  let exited = false;
+  const dispatches = new Map<string, () => void>();
+
+  function watchDispatch(host: ElectronUtilityProcess, kind: "cron" | "offpeak", id: string) {
+    const key = `${kind}:${id}`;
+    dispatches.get(key)?.();
+    const onExit = () => {
+      dispatches.get(key)?.();
+      // Host 退出时无法确认是否已受理，保留原认领的恢复语义。
+      postToScheduler({ type: "scheduler-dispatch-lost", kind, id });
+    };
+    host.once("exit", onExit);
+    dispatches.set(key, () => {
+      host.off("exit", onExit);
+      dispatches.delete(key);
+    });
+  }
+
   let disposePromise: Promise<void> | null = null;
 
-  const postToScheduler = (message: MainToSchedulerMessage): void => {
+  const postToScheduler = (message: MainToSchedulerMessage): boolean => {
     try {
       child.postMessage(message);
+      return true;
     } catch (error) {
       deps.logger.warn("[cron-scheduler] postMessage to scheduler failed:", error);
+      return false;
     }
   };
 
   child.on("message", (raw: unknown) => {
     const msg = raw as SchedulerToMainMessage;
     if (!msg || typeof msg !== "object") return;
+
+    if (msg.type === "scheduler-pause-result" && migration?.requestId === msg.requestId) {
+      if (msg.ok === true) migration.paused.resolve();
+      else migration.paused.reject(new Error("Scheduler could not finish pending writes"));
+      return;
+    }
+    if (msg.type === "scheduler-resumed" && migration?.requestId === msg.requestId) {
+      migration.resumed?.resolve();
+      migration = null;
+      return;
+    }
 
     if (msg.type === "scheduler-log") {
       const level = msg.level === "warn" ? "warn" : msg.level === "error" ? "error" : "info";
@@ -144,6 +182,7 @@ export function spawnCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
           hostId: msg.hostId,
           additionalDirectories: msg.additionalDirectories,
         });
+        watchDispatch(host, "cron", msg.runId);
       } catch (error) {
         deps.logger.warn("[cron-scheduler] forward CronRun to host failed:", error);
         postToScheduler({
@@ -186,6 +225,7 @@ export function spawnCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
           hostId: msg.hostId,
           additionalDirectories: msg.additionalDirectories,
         });
+        watchDispatch(host, "offpeak", msg.offPeakTaskId);
       } catch (error) {
         deps.logger.warn("[cron-scheduler] forward OffPeakRun to host failed:", error);
         postToScheduler({
@@ -200,20 +240,54 @@ export function spawnCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
   });
 
   child.on("exit", (code) => {
+    exited = true;
+    for (const stopWatching of dispatches.values()) stopWatching();
+    const error = new Error("Scheduler exited during data directory migration");
+    migration?.paused.reject(error);
+    migration?.resumed?.reject(error);
+    migration = null;
     unregisterSchedulerProcess(child);
     deps.logger.info(`[cron-scheduler] scheduler process exited code=${code}`);
   });
 
   return {
     handleCronRunResult(result) {
+      dispatches.get(`cron:${result.runId}`)?.();
       postToScheduler({ type: "cron-dispatch-result", ...result });
     },
     handleOffPeakRunResult(result) {
+      dispatches.get(`offpeak:${result.offPeakTaskId}`)?.();
       postToScheduler({ type: "offpeak-dispatch-result", ...result });
     },
     wake(automationId) {
       if (isDisposing) return;
       postToScheduler({ type: "scheduler-wake", automationId });
+    },
+    async pauseForDataMigration(requestId) {
+      if (exited || isDisposing) throw new Error("Scheduler is unavailable");
+      if (migration?.requestId === requestId) return migration.paused.promise;
+      if (migration) throw new Error("Scheduler already has a data directory migration");
+      const paused = Promise.withResolvers<void>();
+      migration = { requestId, paused };
+      if (!postToScheduler({ type: "scheduler-pause", requestId })) {
+        migration = null;
+        paused.reject(new Error("Could not pause Scheduler"));
+      }
+      return paused.promise;
+    },
+    async resumeAfterDataMigration(requestId) {
+      const request = migration;
+      if (request?.requestId !== requestId) return;
+      await request.paused.promise.catch(() => {});
+      if (migration !== request) return;
+      if (migration.resumed) return migration.resumed.promise;
+      const resumed = Promise.withResolvers<void>();
+      migration.resumed = resumed;
+      if (!postToScheduler({ type: "scheduler-resume", requestId })) {
+        delete migration.resumed;
+        resumed.reject(new Error("Could not resume Scheduler"));
+      }
+      return resumed.promise;
     },
     dispose() {
       if (disposePromise) return disposePromise;

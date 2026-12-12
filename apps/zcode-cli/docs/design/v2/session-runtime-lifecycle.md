@@ -157,8 +157,9 @@ terminal 但仍在收尾的 run。旧脚本 Workflow 统一管理工具入口及
   没有在跑或排队的一轮）也调用。回调方每次都自己重新读状态，多调用一次不改变结果。后台启动的子代理靠
   命令队列清空时这一次调用判断一轮结束后是否还有后台工作。
 - MCP pool entry 拥有物理连接的信号；session lease 仅拥有自己的等待与调用。取消一个 waiter 不取消其他
-  session 的共享连接；lease close 禁止新准入并结束其等待，迟到结果不能复活 lease。最后的 session 隔离
-  lease 关闭等待实际资源关闭；workspace 共享连接仍由连接池管理。
+  session 的共享连接；lease close 禁止新准入并结束其等待，迟到结果不能复活 lease。普通关闭时最后的
+  workspace lease 仍按 idle grace 回收；受管 worktree 删除的 `releaseUnderDirectory` 使用专用 lease
+  释放入口，最后一个 cwd-scoped 引用关闭时等待实际资源退出，仍有其他 lease 的共享连接保持运行。
 - App 保留一个实际关闭链，所有 owner 先收到关闭请求，再等待真实完成，之后释放依赖和 store。
   调用方有界等待与实际关闭链分离；请求等待超时不改变 stopping，不跳过 drain、不提前关闭 store。
   实际成功正常结束；资源自身关闭失败才进入 faulted。永久不响应停止的工作沿显式进程恢复出口处理。

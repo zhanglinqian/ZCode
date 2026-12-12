@@ -628,6 +628,7 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
     const officialCommandEnv = options.officialCommandEnv;
     const officialCommandIdentity = options.runtimeConfig?.memory?.workspaceIdentity;
     const officialCommandWorkspace = {
+      ...(options.workspaceKey ? { workspaceKey: options.workspaceKey } : {}),
       workspacePath: workingDirectory,
       ...(officialCommandIdentity ? { workspaceIdentity: officialCommandIdentity } : {}),
     };

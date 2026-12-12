@@ -91,7 +91,9 @@ Active 的 schema 多了 `providerConfigOverrides`。旧版 CLI 读到它会把�
 
 ## 验收
 
-- Active 为 revision 48、49、50 时，OpenAI 模板的模型列表都含 fork 声明的模型，官方新增的模型不丢；Host 与 Worker 读取结果一致；相同 revision 重复刷新幂等。
+- Active 为高于包内的多个 revision 时（2026-12-10 起按包内 revision 偏移取值，不再写死 48、49、50），OpenAI 模板的模型列表都含 fork 声明的模型，官方新增的模型不丢；Host 与 Worker 读取结果一致；相同 revision 重复刷新幂等。
+
+> 2026-12-10 核对（随上游 4.2.0 合并，包内 revision 已为 53）：本页规定的唯一来源文件 `config/provider/zcode-builtin.fenjue-overrides.json` 与写入/校验脚本 `scripts/fenjue/builtin-overrides.mjs` 在仓库任何分支的历史中都不存在，检查点 C 尚未交付。当前 `zcode-builtin.json` 的两层专项层由检查点 B 的一次性脚本写入，内容与本页声明格式一致。后果：下次上游同步改动 `zcode-builtin.json` 后没有工具能发现专项层漂移，`check` 退出码约定目前无法执行。另：测试 Release `zcode-builtin.test.json` 不带专项层。
 - 换回不带专项层的包后，fork 声明的模型消失，官方列表完好。
 - 只改模板层声明、不改模型层声明时，快照 `revision` 仍然变化。
 - Bundled 的 `revision` 与上游一致；OpenAI 模板的官方列表与上游一致。

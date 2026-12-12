@@ -110,13 +110,11 @@ describe("复用构建时的共享只读快照", () => {
       sourceDir: out,
       destinationDir: run1,
       cacheRoot,
-      linkType: "dir",
     });
     const second = await stageE2EAppOutputWithSharedRenderer({
       sourceDir: out,
       destinationDir: run2,
       cacheRoot,
-      linkType: "dir",
     });
     expect(first.reused).toBe(false);
     expect(second.reused).toBe(true);
@@ -139,7 +137,6 @@ describe("复用构建时的共享只读快照", () => {
       sourceDir: out,
       destinationDir: join(base, "run3", "app"),
       cacheRoot,
-      linkType: "dir",
     });
     expect(third.renderer).not.toBe(first.renderer);
     expect(await readFile(join(run2, "renderer", "assets", "app.js"), "utf8")).toBe("renderer");

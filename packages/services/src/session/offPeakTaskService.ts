@@ -131,6 +131,7 @@ export class OffPeakTaskService implements IOffPeakTaskService {
   readonly residentExecutions: OffPeakResidentExecutions;
   private readonly retakes = new Map<string, Promise<void>>();
   private readonly releasedTicketOutbox = new Set<string>();
+  private automaticSyncFlight: Promise<void> | undefined;
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
   private syncRunning = false;
   private syncStopped = true;
@@ -622,6 +623,11 @@ export class OffPeakTaskService implements IOffPeakTaskService {
     }
   }
 
+  async pauseAutomaticSyncForMigration(): Promise<void> {
+    this.stopSync();
+    await this.automaticSyncFlight;
+  }
+
   /** disposeServiceResources 钩子：host 退出统一回收（停轮询 + 附加清理）。 */
   disposeAll(): void {
     this.residentExecutions.dispose();
@@ -638,7 +644,12 @@ export class OffPeakTaskService implements IOffPeakTaskService {
     if (this.syncTimer) clearTimeout(this.syncTimer);
     this.syncTimer = setTimeout(() => {
       this.syncTimer = null;
-      void this.runSyncCycle();
+      if (this.syncRunning) return;
+      const flight = this.runSyncCycle();
+      this.automaticSyncFlight = flight;
+      void flight.finally(() => {
+        if (this.automaticSyncFlight === flight) this.automaticSyncFlight = undefined;
+      });
     }, delayMs);
     // Node 定时器不阻止进程退出（host 生命周期由外部管理）。
     this.syncTimer.unref?.();

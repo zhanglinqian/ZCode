@@ -16,6 +16,7 @@ import type {
   McpWaitForServerOptions,
 } from "@zcode/contracts";
 import { randomUUID } from "node:crypto";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { McpTelemetryTracker } from "./telemetry.js";
 
 const DEFAULT_IDLE_GRACE_MS = 30_000;
@@ -45,6 +46,7 @@ export interface McpConnectionPoolOptions {
 export interface McpConnectionPool {
   acquireLease(options?: { leaseId?: string; sessionId?: string }): McpPort;
   close(): Promise<void>;
+  releaseConnectionsUnderDirectory(directory: string): Promise<void>;
   stats(): { activeConnections: number; pendingCloseConnections: number };
 }
 
@@ -53,6 +55,7 @@ interface PoolEntry {
   closeTimer?: ReturnType<typeof setTimeout>;
   connectionContext: McpConnectionContext;
   key: string;
+  processWorkingDirectory: string;
   refs: Set<string>;
   controller: AbortController;
   closing?: Promise<void>;
@@ -61,6 +64,8 @@ interface PoolEntry {
 
 export function createMcpConnectionPool(options: McpConnectionPoolOptions): McpConnectionPool {
   const entries = new Map<string, PoolEntry>();
+  const closingEntries = new Set<PoolEntry>();
+  const failedCloseEntries = new Set<PoolEntry>();
   const idleGraceMs = options.idleGraceMs ?? DEFAULT_IDLE_GRACE_MS;
   const logger = options.logger?.child({ module: "adapters.mcp.pool" });
   let closed = false;
@@ -86,19 +91,31 @@ export function createMcpConnectionPool(options: McpConnectionPoolOptions): McpC
       if (entry.closeTimer) clearTimeout(entry.closeTimer);
       entry.closeTimer = undefined;
       if (entries.get(entry.key) === entry) entries.delete(entry.key);
+      closingEntries.add(entry);
       entry.controller.abort(new Error("MCP connection closed"));
+      let closedSuccessfully = false;
       try {
-        await entry.adapter.close();
+        await Promise.resolve().then(() => entry.adapter.close());
+        closedSuccessfully = true;
+        closingEntries.delete(entry);
+        failedCloseEntries.delete(entry);
         logger?.info("MCP pooled connection closed", {
           ...entry.connectionContext,
           event: "mcp.pool.connection.closed",
           mcpServerName: entry.serverName,
           status: "completed",
         });
+      } catch (error) {
+        // 失败删除可重试：保留零引用 entry，下一次 worktree 删除能再次等待实际关闭。
+        closingEntries.delete(entry);
+        if (!closed) failedCloseEntries.add(entry);
+        entry.closing = undefined;
+        throw error;
       } finally {
-        options.telemetry?.unregisterConnection({
-          connectionId: entry.connectionContext.mcpConnectionId,
-        });
+        if (closedSuccessfully)
+          options.telemetry?.unregisterConnection({
+            connectionId: entry.connectionContext.mcpConnectionId,
+          });
       }
     })();
     return entry.closing;
@@ -218,12 +235,28 @@ export function createMcpConnectionPool(options: McpConnectionPoolOptions): McpC
       });
       if (entry.refs.size === 0) {
         // 配置移除（dispose）：旧配置不再被任何租约使用，立即关闭，失败只记日志。
-        // 租约关闭（immediate）：session 隔离的连接立即释放并等待完成，其余按宽限期回收。
+        // 普通 workspace lease 关闭仍走宽限期；session 隔离和 worktree 定向释放等待真实连接关闭。
         if (dispose) closeIdleEntry(entry);
-        else if (immediate && entry.connectionContext.mcpIsolation === "session")
+        else if (entry.connectionContext.mcpIsolation === "session" || immediate)
           return closeEntry(entry);
         else scheduleClose(entry);
       }
+    };
+
+    const closeLease = (immediate: boolean): Promise<void> => {
+      leaseClosed = true;
+      leaseShutdown.abort(new Error("MCP session lease closed"));
+      for (const listener of leaseListeners) snapshotListeners.delete(listener);
+      leaseListeners.clear();
+      leaseClose ??= Promise.allSettled(
+        [...leased.keys()].map((name) => release(name, false, immediate)),
+      ).then((results) => {
+        const errors = results.flatMap((result) =>
+          result.status === "rejected" ? [result.reason] : [],
+        );
+        if (errors.length) throw new AggregateError(errors, "MCP lease cleanup failed");
+      });
+      return leaseClose;
     };
 
     const acquire = async (
@@ -280,11 +313,16 @@ export function createMcpConnectionPool(options: McpConnectionPoolOptions): McpC
         // 连接归 pool，不能继承第一个 session 的关闭信号，否则会连带中止其他 lease。
         const controller = new AbortController();
         adapter.onSnapshotChanged?.(notifySnapshot);
+        const cwdBase = connectOptions.workingDirectory?.trim() || process.cwd();
         entry = {
           adapter,
           controller,
           connectionContext,
           key,
+          processWorkingDirectory: resolve(
+            cwdBase,
+            config.type === "stdio" ? (config.cwd ?? ".") : ".",
+          ),
           refs: new Set([leaseId]),
           serverName,
         };
@@ -553,21 +591,8 @@ export function createMcpConnectionPool(options: McpConnectionPoolOptions): McpC
         }
         return released;
       },
-      close(): Promise<void> {
-        leaseClosed = true;
-        leaseShutdown.abort(new Error("MCP session lease closed"));
-        for (const listener of leaseListeners) snapshotListeners.delete(listener);
-        leaseListeners.clear();
-        leaseClose ??= Promise.allSettled(
-          [...leased.keys()].map((name) => release(name, false, true)),
-        ).then((results) => {
-          const errors = results.flatMap((result) =>
-            result.status === "rejected" ? [result.reason] : [],
-          );
-          if (errors.length) throw new AggregateError(errors, "MCP lease cleanup failed");
-        });
-        return leaseClose;
-      },
+      close: () => closeLease(false),
+      releaseForWorktreeRemoval: () => closeLease(true),
       async connectConfiguredServers(
         servers: Record<string, McpServerConfig>,
         connectOptions: McpConnectOptions = {},
@@ -661,18 +686,60 @@ export function createMcpConnectionPool(options: McpConnectionPoolOptions): McpC
     acquireLease,
     async close(): Promise<void> {
       closed = true;
-      const pending = [...entries.values()];
+      const pending = [...entries.values(), ...closingEntries, ...failedCloseEntries];
       entries.clear();
+      closingEntries.clear();
+      failedCloseEntries.clear();
       await Promise.all(pending.map(closeEntry));
+    },
+    async releaseConnectionsUnderDirectory(directory: string): Promise<void> {
+      const root = resolve(directory);
+      const allEntries = () => [
+        ...entries.values(),
+        ...closingEntries,
+        ...failedCloseEntries,
+      ];
+      const underRoot = () =>
+        allEntries().filter((entry) => isPathWithin(root, entry.processWorkingDirectory));
+      const targets = underRoot();
+      const results = await Promise.allSettled(
+        targets.filter((entry) => entry.refs.size === 0).map(closeEntry),
+      );
+      const errors = results.flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : [],
+      );
+      const retained = underRoot();
+      if (retained.length > 0) {
+        errors.push(
+          new Error(
+            `MCP connections remain leased under worktree directory (${retained.length} connection(s)).`,
+          ),
+        );
+      }
+      if (errors.length)
+        throw new AggregateError(errors, "MCP worktree connection release failed");
     },
     stats() {
       return {
-        activeConnections: entries.size,
-        pendingCloseConnections: [...entries.values()].filter((entry) => entry.refs.size === 0)
-          .length,
+        activeConnections: entries.size + closingEntries.size + failedCloseEntries.size,
+        pendingCloseConnections: [
+          ...entries.values(),
+          ...closingEntries,
+          ...failedCloseEntries,
+        ].filter(
+          (entry) => entry.refs.size === 0,
+        ).length,
       };
     },
   };
+}
+
+function isPathWithin(parent: string, candidate: string): boolean {
+  const relativePath = relative(parent, candidate);
+  return (
+    relativePath === "" ||
+    (!relativePath.startsWith(`..${sep}`) && relativePath !== ".." && !isAbsolute(relativePath))
+  );
 }
 
 function createConnectionContext(input: {
@@ -706,11 +773,16 @@ function connectionKey(input: {
   // 共享按工作目录分组（stdio 进程的 cwd）；会话 key 也进入分组，因为 adapter 在创建时固定 key，
   // 同一 cwd 下 key 不同的会话（例如受管 worktree 目录又被单独添加为项目）若复用连接，官方 MCP
   // 授权头会按第一个会话的 key 路由（MR !3520 review SG-01）。
+  // 修复 Windows worktree 删除失败：workspace identity 相同也可能有不同 cwd；stdio 子进程持有创建时
+  // 的 cwd，因此必须把规范化 workingDirectory 纳入 scope，releaseUnderDirectory 才能精确回收目标连接。
   const scope =
     input.config.isolation === "workspace"
       ? [
           resolveWorkspaceKey(input.connectOptions) ?? "",
           input.connectOptions.workspaceKey ?? "",
+          input.connectOptions.workingDirectory?.trim()
+            ? resolve(input.connectOptions.workingDirectory.trim())
+            : "",
         ].join("\u0000")
       : input.leaseId;
   return [input.serverName, scope, mcpConfigKey(input.config)].join("\u0000");

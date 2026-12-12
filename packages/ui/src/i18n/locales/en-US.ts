@@ -4708,6 +4708,7 @@ const enUS: Record<string, string> = {
   "settings.dataBaseDirCopyFailed": "Data copy failed. Path was not changed.",
   "settings.dataBaseDirMigrationCorrupt":
     "The database failed its integrity check. The path and original files were not changed.",
+  "settings.dataBaseDirMigrationBusy": "Finish the running task before changing the data directory.",
   "settings.dataBaseDirMigrationSymlink":
     "The source data directory contains a symbolic link. The path was not changed. Replace the links you want to migrate with actual files or folders, then try again.",
   "settings.dataBaseDirMigrationUnverified":

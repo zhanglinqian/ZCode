@@ -733,6 +733,7 @@ export const HostMessageTypes = {
   CredentialKeyShareResult: "credential-key-share-result",
   /** Main → 发起窗口的 Host：执行已准入的数据目录迁移。 */
   UpdateDataBaseDir: "update-data-base-dir",
+  DataBaseDirRpcControl: "data-base-dir-rpc-control",
   /** main → Host：准备手机项目目录，只复用已在线物理 Source。 */
   PrepareProjectWorkspace: "prepare-project-workspace",
   DatabaseStartupControl: "database-startup-control",
@@ -812,6 +813,7 @@ export const HostResponseTypes = {
   CredentialKeyShareRequest: "credential-key-share-request",
   /** 发起窗口的 Host → Main：通知登记的迁移已完成或失败。 */
   DataBaseDirUpdateResult: "data-base-dir-update-result",
+  DataBaseDirRpcResult: "data-base-dir-rpc-result",
   /** Host → main：已准入的目录与 scope，main 不解释项目业务。 */
   ProjectWorkspacePrepared: "project-workspace-prepared",
   DatabaseStartupState: "database-startup-state",

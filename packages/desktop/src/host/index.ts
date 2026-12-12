@@ -131,6 +131,7 @@ import {
 import {
   CREDENTIAL_KEY_SHARE_UNAVAILABLE_ERROR_CODE,
   DATA_BASE_DIR_FORBIDDEN_WINDOWS_INSTALL_DIR_ERROR_CODE,
+  DATA_BASE_DIR_MIGRATION_BUSY_ERROR_CODE,
   getDataBaseDirMigrationErrorCode,
   dataBaseDirRecoveryReplySchema,
   isDataBaseDirForbiddenWindowsInstallDirError,
@@ -665,12 +666,14 @@ async function finalizeOffPeakRun(params: {
     `off-peak run finished task=${params.offPeakTaskId} status=${status} filesChanged=${filesChanged ?? "n/a"}`,
   );
   // 后台完成统一置未读，打开 task 时由导航链路清除（与 cron 同款）。
-  void params.zcodeTaskService.setTaskUnread({
-    taskId: params.taskId,
-    workspacePath: params.workspacePath,
-    ...(params.workspaceIdentity ? { workspaceIdentity: params.workspaceIdentity } : {}),
-    unread: true,
-  });
+  await params.zcodeTaskService
+    .setTaskUnread({
+      taskId: params.taskId,
+      workspacePath: params.workspacePath,
+      ...(params.workspaceIdentity ? { workspaceIdentity: params.workspaceIdentity } : {}),
+      unread: true,
+    })
+    .catch((error) => logger.warn("闲时任务未读状态写入失败:", error));
 }
 
 function trackOffPeakRunOutcome(params: {
@@ -702,9 +705,9 @@ function trackOffPeakRunOutcome(params: {
   });
   const disposable = params.zcodeAgentService.onDynamicOffPeakLifecycle(target)((event) => {
     if (event.executionId !== params.traceId || event.sessionId !== params.taskId) return;
-    void params.service.residentExecutions
-      .handle(event)
-      .catch((error) => logger.warn("off-peak 生命周期处理失败:", error));
+    void trackMigrationOperation(params.service.residentExecutions.handle(event)).catch((error) =>
+      logger.warn("off-peak 生命周期处理失败:", error),
+    );
   });
   offPeakRunSubscriptions.set(key, {
     dispose() {
@@ -995,11 +998,13 @@ function markCronRunOutcome(params: {
   outcome: ZCodeAutomationRunOutcome;
   error?: string;
 }): void {
-  void recordCronRunOutcomeBestEffort({
-    ...params,
-    repo: cronAutomationRepo,
-    logWarn: (message, error) => logger.warn(message, error),
-  });
+  void trackMigrationOperation(
+    recordCronRunOutcomeBestEffort({
+      ...params,
+      repo: cronAutomationRepo,
+      logWarn: (message, error) => logger.warn(message, error),
+    }),
+  );
 }
 
 function disposeCronRunSubscription(key: string): void {
@@ -1065,20 +1070,24 @@ function trackCronRunOutcome(params: {
   const disposable = params.zcodeTaskService.onDynamicTaskTerminalOutcome(params.taskId)(
     (result) => {
       if (result.inputId !== params.traceId) return;
-      void settleCronRunTerminalOutcome({
-        ...params,
-        outcome: result.outcome,
-        error: result.error,
-        repo: cronAutomationRepo,
-        logWarn: (message, error) => logger.warn(message, error),
-      });
+      void trackMigrationOperation(
+        settleCronRunTerminalOutcome({
+          ...params,
+          outcome: result.outcome,
+          error: result.error,
+          repo: cronAutomationRepo,
+          logWarn: (message, error) => logger.warn(message, error),
+        }),
+      );
       // 定时任务在后台完成后统一置为未读，真正打开 task 时再由导航链路清除。
-      void params.zcodeTaskService.setTaskUnread({
-        taskId: params.taskId,
-        workspacePath: params.workspacePath,
-        ...(params.workspaceIdentity ? { workspaceIdentity: params.workspaceIdentity } : {}),
-        unread: true,
-      });
+      void trackMigrationOperation(
+        params.zcodeTaskService.setTaskUnread({
+          taskId: params.taskId,
+          workspacePath: params.workspacePath,
+          ...(params.workspaceIdentity ? { workspaceIdentity: params.workspaceIdentity } : {}),
+          unread: true,
+        }),
+      ).catch((error) => logger.warn("cron 未读状态写入失败:", error));
       disposeCronRunSubscription(key);
     },
   );
@@ -1086,7 +1095,12 @@ function trackCronRunOutcome(params: {
     params.trigger === "manual"
       ? startManualClaimHeartbeat({
           ...params,
-          repo: cronAutomationRepo,
+          repo: {
+            touchManualClaim: (automationId, workspaceKey) =>
+              trackMigrationOperation(
+                cronAutomationRepo.touchManualClaim(automationId, workspaceKey),
+              ),
+          },
           logWarn: (message, error) => logger.warn(message, error),
         })
       : null;
@@ -3035,6 +3049,38 @@ const terminalOwners = createWindowHostTerminalOwners((error) => {
   logger.warn("failed to dispose mobile terminal owner", error);
 });
 
+const activeMigrationOperations = new Set<Promise<unknown>>();
+
+async function trackMigrationOperation<T>(operation: Promise<T>): Promise<T> {
+  activeMigrationOperations.add(operation);
+  try {
+    return await operation;
+  } finally {
+    activeMigrationOperations.delete(operation);
+  }
+}
+
+async function drainMigrationOperations(): Promise<void> {
+  // 已受理操作可能在结束前登记终态回写，单次快照会漏掉后续写入。
+  while (activeMigrationOperations.size > 0) {
+    await Promise.allSettled(activeMigrationOperations);
+  }
+}
+
+let migrationRpcPause: {
+  requestId: string;
+  drained: Promise<void>;
+  offPeakService?: OffPeakTaskService;
+} | null = null;
+
+async function runAttachmentCall(call: () => Promise<unknown>): Promise<unknown> {
+  if (migrationRpcPause) {
+    throw new Error(DATA_BASE_DIR_MIGRATION_BUSY_ERROR_CODE);
+  }
+  // RPC 取消会提前移除取消句柄，停写必须等业务方法自己的 Promise 结束。
+  return trackMigrationOperation(call());
+}
+
 function exposeServicesOnMessagePort(
   port: Electron.MessagePortMain,
   services: ServiceCollection,
@@ -3069,7 +3115,7 @@ function exposeServicesOnMessagePort(
   // renderer 会立即发请求但 channel 还没注册，导致 "Unknown channel" 超时错误。
   // attach 模式复用已就绪服务，必须立即初始化新的 RPC MessagePort。
   logger.info(`creating ChannelServer (deferInit=${deferInit})`);
-  const rawServer = new ChannelServer(protocol, "host", 1000, deferInit);
+  const rawServer = new ChannelServer(protocol, "host", 1000, deferInit, runAttachmentCall);
   const loggedServer = new LoggingChannelServer(rawServer, logRpc);
   const server = new NetworkTelemetryChannelServer(loggedServer);
   const agentService = services.getOptional(IZCodeAgentService);
@@ -3579,6 +3625,67 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
     hostNetworkCapture.setCaptureId(msg.control.captureId);
     return;
   }
+  if (msg.type === HostMessageTypes.DataBaseDirRpcControl) {
+    const { requestId, action } = msg;
+    const reply = (ok: boolean) =>
+      parentPort.postMessage({
+        type: HostResponseTypes.DataBaseDirRpcResult,
+        requestId,
+        action,
+        ok,
+      });
+    if (action === "resume") {
+      const pause = migrationRpcPause;
+      if (!pause) {
+        reply(true);
+        return;
+      }
+      if (pause.requestId !== requestId) {
+        reply(false);
+        return;
+      }
+      await pause.drained;
+      if (migrationRpcPause === pause) {
+        migrationRpcPause = null;
+        if (!disposeHostResourcesInFlight) pause.offPeakService?.startSync();
+      }
+      reply(true);
+      return;
+    }
+    if (
+      !activeServices ||
+      disposeHostResourcesInFlight ||
+      (migrationRpcPause && migrationRpcPause.requestId !== requestId)
+    ) {
+      reply(false);
+      return;
+    }
+    const canPause = () => activeV4SessionCount === 0 && legacyRuntimeTaskCount === 0;
+    if (!migrationRpcPause && !canPause()) {
+      reply(false);
+      return;
+    }
+    const offPeakService = activeServices.getOptional(IOffPeakTaskService) as
+      | OffPeakTaskService
+      | undefined;
+    const pause = (migrationRpcPause ??= {
+      requestId,
+      offPeakService,
+      drained: (async () => {
+        await offPeakService?.pauseAutomaticSyncForMigration();
+        await drainMigrationOperations();
+      })(),
+    });
+    await pause.drained;
+    reply(
+      migrationRpcPause === pause &&
+        !disposeHostResourcesInFlight &&
+        canPause() &&
+        cronRunSubscriptions.size === 0 &&
+        offPeakRunSubscriptions.size === 0,
+    );
+    return;
+  }
   if (msg.type === HostMessageTypes.UpdateDataBaseDir) {
     const response = {
       type: HostResponseTypes.DataBaseDirUpdateResult,
@@ -3589,6 +3696,16 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
     if (!services || !desktopDataBaseDirMigration || disposeHostResourcesInFlight) {
       confirmationPort?.close();
       parentPort.postMessage({ ...response, ok: false });
+      return;
+    }
+    if (activeV4SessionCount > 0 || legacyRuntimeTaskCount > 0) {
+      // 修复依据：数据迁移只能在 Host 确认会话空闲后开始，避免复制运行中的任务库并切换启动指针。
+      confirmationPort?.close();
+      parentPort.postMessage({
+        ...response,
+        ok: false,
+        errorCode: DATA_BASE_DIR_MIGRATION_BUSY_ERROR_CODE,
+      });
       return;
     }
     let confirmationClosed = false;
@@ -3812,73 +3929,81 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
   }
 
   if (msg.type === HostMessageTypes.CronRun) {
-    if (databaseStartup?.coordinator.snapshot.phase !== "ready") {
+    if (migrationRpcPause || databaseStartup?.coordinator.snapshot.phase !== "ready") {
       parentPort.postMessage({
         type: HostResponseTypes.CronRunResult,
         runId: msg.runId,
         ok: false,
-        error: "Local database startup is not ready",
+        error: migrationRpcPause
+          ? DATA_BASE_DIR_MIGRATION_BUSY_ERROR_CODE
+          : "Local database startup is not ready",
         failureKind: "transient",
       });
       return;
     }
-    void (async () => {
-      try {
-        const dispatchResult = await dispatchCronRun({
-          ...msg,
-          mode: msg.mode as ZCodeTaskMode | undefined,
-        });
-        parentPort.postMessage({
-          type: HostResponseTypes.CronRunResult,
-          runId: msg.runId,
-          ok: true,
-          ...dispatchResult,
-        });
-      } catch (error) {
-        parentPort.postMessage({
-          type: HostResponseTypes.CronRunResult,
-          runId: msg.runId,
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-          failureKind: "transient",
-        });
-      }
-    })();
+    void trackMigrationOperation(
+      (async () => {
+        try {
+          const dispatchResult = await dispatchCronRun({
+            ...msg,
+            mode: msg.mode as ZCodeTaskMode | undefined,
+          });
+          parentPort.postMessage({
+            type: HostResponseTypes.CronRunResult,
+            runId: msg.runId,
+            ok: true,
+            ...dispatchResult,
+          });
+        } catch (error) {
+          parentPort.postMessage({
+            type: HostResponseTypes.CronRunResult,
+            runId: msg.runId,
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+            failureKind: "transient",
+          });
+        }
+      })(),
+    );
     return;
   }
 
   if (msg.type === HostMessageTypes.OffPeakRun) {
-    if (databaseStartup?.coordinator.snapshot.phase !== "ready") {
+    if (migrationRpcPause || databaseStartup?.coordinator.snapshot.phase !== "ready") {
       parentPort.postMessage({
         type: HostResponseTypes.OffPeakRunResult,
         offPeakTaskId: msg.offPeakTaskId,
         ok: false,
-        error: "Local database startup is not ready",
+        error: migrationRpcPause
+          ? DATA_BASE_DIR_MIGRATION_BUSY_ERROR_CODE
+          : "Local database startup is not ready",
         failureKind: "transient",
       });
       return;
     }
-    void (async () => {
-      try {
-        const dispatchResult = await dispatchOffPeakRun(msg);
-        parentPort.postMessage({
-          type: HostResponseTypes.OffPeakRunResult,
-          offPeakTaskId: msg.offPeakTaskId,
-          ok: true,
-          ...dispatchResult,
-        });
-      } catch (error) {
-        parentPort.postMessage({
-          type: HostResponseTypes.OffPeakRunResult,
-          offPeakTaskId: msg.offPeakTaskId,
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-          // 确定性模型/凭证配置错误重试不会自愈；交给 scheduler 转 failed，
-          // 未知及生命周期错误仍按 transient 保持原退避语义。
-          failureKind: error instanceof OffPeakPermanentDispatchError ? "permanent" : "transient",
-        });
-      }
-    })();
+    void trackMigrationOperation(
+      (async () => {
+        try {
+          const dispatchResult = await dispatchOffPeakRun(msg);
+          parentPort.postMessage({
+            type: HostResponseTypes.OffPeakRunResult,
+            offPeakTaskId: msg.offPeakTaskId,
+            ok: true,
+            ...dispatchResult,
+          });
+        } catch (error) {
+          parentPort.postMessage({
+            type: HostResponseTypes.OffPeakRunResult,
+            offPeakTaskId: msg.offPeakTaskId,
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+            // 确定性模型/凭证配置错误重试不会自愈；交给 scheduler 转 failed，
+            // 未知及生命周期错误仍按 transient 保持原退避语义。
+            failureKind: error instanceof OffPeakPermanentDispatchError ? "permanent" : "transient",
+          });
+        }
+      })(),
+    );
     return;
   }
 
@@ -4958,67 +5083,71 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
         // 服务就绪后请 Main 牵线扩展进程（首个就绪的 Window Host 会拉起它）。
         windowHostExtensions.announceReady();
         // URL Host 复用相同启动开关与 Registry；项目发现不创建 logical workspace/Agent。
-        void runStartupReconnectBatch({
-          getSettings: () => services.get(ISettingService).get(),
-          listCandidates: async () =>
-            (await services.get(IRemoteProjectService).readDirectory()).hosts.filter(
-              (host) => host.kind === "server",
-            ),
-          reconnect: (hosts) =>
-            Promise.all(
-              hosts.map(async (host) => {
-                try {
-                  await services.get(IRemoteProjectService).connectHost(host.id);
-                } catch (error) {
-                  logger.warn("URL Server startup reconnect failed", { hostId: host.id, error });
-                }
-              }),
-            ),
-        }).catch((error) => logger.warn("URL Server startup directory unavailable", error));
+        void trackMigrationOperation(
+          runStartupReconnectBatch({
+            getSettings: () => services.get(ISettingService).get(),
+            listCandidates: async () =>
+              (await services.get(IRemoteProjectService).readDirectory()).hosts.filter(
+                (host) => host.kind === "server",
+              ),
+            reconnect: (hosts) =>
+              Promise.all(
+                hosts.map(async (host) => {
+                  try {
+                    await services.get(IRemoteProjectService).connectHost(host.id);
+                  } catch (error) {
+                    logger.warn("URL Server startup reconnect failed", { hostId: host.id, error });
+                  }
+                }),
+              ),
+          }),
+        ).catch((error) => logger.warn("URL Server startup directory unavailable", error));
 
         // Bug 原因：Directory 迁移属于远程附加能力，等待它完成会把本地 base attachment 的
         // 首帧一起拖住。base ready 后再后台初始化；失败 flight 清空，用户显式连接仍可重试。
-        void sourceServerDirectory
-          .initialize()
-          .then(async () =>
-            runStartupReconnectBatch({
-              getSettings: () => services.get(ISettingService).get(),
-              listCandidates: async () => {
-                const retained = new Set(
-                  (await services.get(IRemoteProjectService).readDirectory()).hosts.map(
-                    (host) => host.id,
-                  ),
-                );
-                return (await sourceServerDirectory!.listStartupReconnectCandidates()).filter(
-                  (candidate) => retained.has(remoteProjectHostIdForProfile(candidate.profile)),
-                );
-              },
-              reconnect: (candidates) =>
-                sourceServerConnectionManager!.reconnectOnStartup(candidates),
-            }),
-          )
-          .then((results) => {
-            const online = results.filter((result) => result.status === "online").length;
-            // Bug 原因：过去只记录失败计数，真实 Profile/reason 被吞掉，导致冷启动失败只能靠
-            // 手动重连再次触发。启动批次最多 3 个，逐项 warn 不会形成高频日志。
-            for (const result of results) {
-              if (result.status === "failed") {
-                logger.warn("Source Server startup reconnect failed", {
-                  profileId: result.profileId,
-                  error: result.error,
-                });
+        void trackMigrationOperation(
+          sourceServerDirectory
+            .initialize()
+            .then(async () =>
+              runStartupReconnectBatch({
+                getSettings: () => services.get(ISettingService).get(),
+                listCandidates: async () => {
+                  const retained = new Set(
+                    (await services.get(IRemoteProjectService).readDirectory()).hosts.map(
+                      (host) => host.id,
+                    ),
+                  );
+                  return (await sourceServerDirectory!.listStartupReconnectCandidates()).filter(
+                    (candidate) => retained.has(remoteProjectHostIdForProfile(candidate.profile)),
+                  );
+                },
+                reconnect: (candidates) =>
+                  sourceServerConnectionManager!.reconnectOnStartup(candidates),
+              }),
+            )
+            .then((results) => {
+              const online = results.filter((result) => result.status === "online").length;
+              // Bug 原因：过去只记录失败计数，真实 Profile/reason 被吞掉，导致冷启动失败只能靠
+              // 手动重连再次触发。启动批次最多 3 个，逐项 warn 不会形成高频日志。
+              for (const result of results) {
+                if (result.status === "failed") {
+                  logger.warn("Source Server startup reconnect failed", {
+                    profileId: result.profileId,
+                    error: result.error,
+                  });
+                }
               }
-            }
-            logger.info(
-              `Source Server startup reconnect finished, online=${online}, failed=${results.length - online}`,
-            );
-          })
-          .catch((error) =>
-            logger.warn(
-              "Source Server directory initialization failed; local services remain available",
-              error,
+              logger.info(
+                `Source Server startup reconnect finished, online=${online}, failed=${results.length - online}`,
+              );
+            })
+            .catch((error) =>
+              logger.warn(
+                "Source Server directory initialization failed; local services remain available",
+                error,
+              ),
             ),
-          );
+        );
       },
     });
     await databaseStartup.coordinator.start();

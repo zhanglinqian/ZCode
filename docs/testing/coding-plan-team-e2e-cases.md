@@ -59,6 +59,24 @@ pnpm --filter @zcode/desktop test:e2e -- --spec './test/e2e/settings/providers/p
   - `/api/monitor/usage/tool-usage`
 - `type=2` 表示 Team Plan；无 `type=2` 表示个人 Coding Plan。
 - mock server 提供 `/__e2e/coding-plan/scenario` 和 `/__e2e/coding-plan/requests` 供 spec 切换场景与断言请求。
+- 官方套餐模型消息路径（2026-12-10，随上游 4.2.0 合并）：CLI 的 `official-coding-plan-gateway` 把 `https://open.bigmodel.cn:443/api/anthropic/v1/messages` 改写为 `/api/v1/ultra/anthropic/v1/messages`，`https://api.z.ai:443/api/anthropic/v1/messages` 改写为 `/api/v1/ultra-zai/anthropic/v1/messages`，再发往 `ZCODE_ENDPOINT_ORIGIN`。桌面数据面代理与账号 mock 的路径匹配、重定向和响应 mock 必须让网关路径与旧路径 `/api/anthropic/v1/messages` 命中同一处理；只认旧路径会让请求落到 `Unhandled E2E mock path`，表现为额度文案缺失等与产品无关的失败。该规则由 `packages/desktop/test/e2eNetworkCaptureReplay.test.ts` 的工程回归覆盖。
+- 界面语言隔离（2026-12-10）：桌面主窗口解析语言时，localStorage 的 `zcode-locale-preference` 优先于 `setting.json`。`coding-plan-entitlement-presentation` 中改变外观的用例以 `pinE2ELocale("zh-CN")` 结束，会把该偏好留在保留的 Electron userData 里；后续用例的 `prepare()` 只改 `setting.json` 时会被残留偏好覆盖成中文，表现为所有英文文案断言同时失败（单跑同一用例则通过）。`prepare()` 固定语言时必须同时清除 localStorage 的语言偏好，使其从 `setting.json` 重新解析。
+
+### CTP-34 非中英语言的会话额度横幅降级可用（2026-12-10）
+
+**背景**：上游 4.2.0 带入的加油包与额度提示文案（`codingPlan.credits.*` 16 个 key、`chat.quota.*` 5 个 key）只有 en-US 与 zh-CN，其余 8 种界面语言缺失；焚诀原有的模型接力设置（`settings.modelRelay.*` 16 个 key）在 es/hi/id/pt/tr 缺失。`packages/ui/src/i18n/localeMessages.ts` 以 `{ ...enUS, ...<语言> }` 合并消息表，缺失的 key 在运行时回落为英文。
+
+**本用例验证的是降级后的可用性，不是翻译完整性**。它不要求、也不断言这些文案已被翻译；翻译缺失作为已知事实登记，是否补翻译另行决定。
+
+- Setup：沿用 CTP-14–19 的业务 mock；个人套餐有效、余额 10%，加油包为空。应用冷启动后只等待主界面可操作，然后从侧栏新建草稿；不要求恢复上一个用例的项目 tab。
+- Action：固定为 1100×900 的桌面内容区，再依次把界面语言切为 ja-JP、ko-KR、ru-RU、es-ES、pt-BR、tr-TR、id-ID、hi-IN，每种语言下查看会话额度横幅。最窄窗口另由 CTP-CREDITS-CONVERSATION 覆盖，不从本用例推断。
+- Assertions（每种语言都成立）：
+  1. 横幅文案回落为英文，不暴露消息 key 或未替换的占位符。
+  2. 额度横幅可见且不横向溢出，关闭按钮不被遮挡。
+  3. 横幅文案包含当前余额百分比（`10%`）。
+  4. 确认界面语言已切到目标语言，使用该语言的关闭按钮标签验证相邻文案不会一同回落。
+- 本用例不覆盖设置页的加油包入口、模型接力文案、手机 `/remote` 链路或翻译完整性。
+- 自动化：`packages/desktop/test/e2e/settings/providers/coding-plan-entitlement-presentation.test.ts`，用例名以「CTP-34」开头。
 
 ## Runner Preflight Contract
 

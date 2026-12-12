@@ -56,6 +56,8 @@ export interface ZCodeProtocolAgentDependencies {
   env?: NodeJS.ProcessEnv;
   loggerFactory?: LoggerFactory;
   mcpPort?: McpPort;
+  /** 清理 session 已卸载但仍处于 idle grace 的 MCP 子进程；由唯一 connection pool owner 执行。 */
+  releaseMcpConnectionsUnderDirectory?: (directory: string) => Promise<void>;
   /** 资源管理器：`process/childProcesses` 读取 MCP 子进程 pid 与插件归属 */
   mcpTelemetry?: Pick<McpTelemetryTracker, "listProcesses">;
   platform?: NodeJS.Platform | string;

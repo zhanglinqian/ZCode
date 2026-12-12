@@ -103,6 +103,10 @@ import {
   isOffPeakTeamPlanSpec,
 } from "./test/e2e/helpers/coding-plan-mock-env.js";
 import {
+  isModelMessagePath,
+  withModelMessageGatewayRoutes,
+} from "./test/e2e/helpers/coding-plan-model-routes.js";
+import {
   CN_UNLINKED_E2E_ZCODE_JWT,
   buildCnUnlinkedProfileResponse,
 } from "./test/e2e/helpers/start-plan-cn-unlinked-fixture.js";
@@ -2071,7 +2075,9 @@ async function startCodingPlanTeamMockIfNeeded(specs: string[] = []) {
       return;
     }
 
-    if (url.pathname === "/api/anthropic/v1/messages") {
+    // 修复原因（2026-12-10，随上游 4.2.0 合并）：官方套餐模型消息会被 CLI 改写到网关路径，
+    // 只认直连路径时请求落到下方的 Unhandled 分支。两条路径共用同一额度错误与默认回复。
+    if (isModelMessagePath(url.pathname)) {
       const requestBody = await readRequestJson<{ stream?: boolean }>(request);
       const body = JSON.stringify(requestBody);
       const limitCode = presentation?.modelLimitError;
@@ -2696,21 +2702,17 @@ async function startCodingPlanDataPlaneProxy(specs: readonly string[]) {
         spec.includes("conversation-session-highspeed-queue-edit.test.ts") ||
         spec.includes("conversation-session-model-provider-effective-selection.test.ts"),
     )
-      ? [
-          {
+      ? withModelMessageGatewayRoutes({
+          host: "open.bigmodel.cn",
+          path: "/api/anthropic/v1/messages",
+          targetUrl: `${upstreamE2EBaseUrl}/messages`,
+        })
+      : specs.some((spec) => spec.endsWith("coding-plan-entitlement-presentation.test.ts"))
+        ? withModelMessageGatewayRoutes({
             host: "open.bigmodel.cn",
             path: "/api/anthropic/v1/messages",
-            targetUrl: `${upstreamE2EBaseUrl}/messages`,
-          },
-        ]
-      : specs.some((spec) => spec.endsWith("coding-plan-entitlement-presentation.test.ts"))
-        ? [
-            {
-              host: "open.bigmodel.cn",
-              path: "/api/anthropic/v1/messages",
-              targetUrl: `${codingPlanTeamMockBaseUrl}/api/anthropic/v1/messages`,
-            },
-          ]
+            targetUrl: `${codingPlanTeamMockBaseUrl}/api/anthropic/v1/messages`,
+          })
         : [],
     responseMocks: [
       // 签名默认开启后，Account 用例的测试凭据也会发起握手；本地响应避免访问线上。
@@ -2733,7 +2735,8 @@ async function startCodingPlanDataPlaneProxy(specs: readonly string[]) {
             },
           ]
         : []),
-      {
+      // 网关路径与直连路径共用同一数据面响应，原因见 coding-plan-model-routes。
+      ...withModelMessageGatewayRoutes({
         ...(mcpResponse
           ? { body: mcpResponse, headers: dataPlaneResponseHeaders }
           : highspeedFixtures
@@ -2745,7 +2748,7 @@ async function startCodingPlanDataPlaneProxy(specs: readonly string[]) {
         host: "open.bigmodel.cn",
         method: "POST",
         path: "/api/anthropic/v1/messages",
-      },
+      }),
     ],
   });
   for (const [key, value] of Object.entries(codingPlanDataPlaneProxy.env)) {
@@ -2802,8 +2805,9 @@ async function startUpstreamCaptureProxy(specs: readonly string[]) {
             path: "/api/paas/c1f3a7e2/v2/client",
             body: JSON.stringify({ code: 500, msg: "E2E handshake unavailable" }),
           },
-          {
-            body: (body) =>
+          // 网关路径与直连路径共用同一数据面响应，原因见 coding-plan-model-routes。
+          ...withModelMessageGatewayRoutes({
+            body: (body: string) =>
               toolSearchResponses!.get(
                 toolSearchResponseStage(JSON.parse(body) as ToolSearchRequest),
               ).response.body,
@@ -2811,7 +2815,7 @@ async function startUpstreamCaptureProxy(specs: readonly string[]) {
             host: "open.bigmodel.cn",
             method: "POST",
             path: "/api/anthropic/v1/messages",
-          },
+          }),
         ]
       : responseMocks,
   });

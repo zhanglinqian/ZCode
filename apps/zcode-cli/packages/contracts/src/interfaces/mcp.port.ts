@@ -650,6 +650,11 @@ export interface McpPort {
   /** 删除 subscriberKey 以 prefix 开头的全部登记（会话关闭）；返回真正向 server 退订的 uri 数。 */
   unsubscribeResourcesBySubscriber?(subscriberKeyPrefix: string): Promise<number>;
   /**
+   * 受管 worktree 删除的定向释放：关闭本 lease 的准入；最后一个 cwd-scoped 引用关闭时等待实际退出。
+   * 其他 lease 仍持有共享连接时不关闭它。普通 session close 继续遵守连接池 idle grace。
+   */
+  releaseForWorktreeRemoval?(): Promise<void>;
+  /**
    * 关闭本端口的准入和所属资源。pool lease 只取消本会话等待/调用并归还引用；
    * 独占连接等待 adapter 释放，共享连接仍由 pool 与其余 lease 持有。
    * child 借用端口不得关闭父会话持有的 lease。

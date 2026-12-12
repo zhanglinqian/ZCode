@@ -26,6 +26,7 @@ import {
   databaseStartupControlSchema,
   databaseStartupStateSchema,
   databaseStartupPortPayloadSchema,
+  openAttachmentPathsSchema,
 } from "@zcode/shared";
 /* eslint-disable max-lines -- preload bridge 集中暴露桌面平台 IPC，拆散会让 contextBridge 权限边界更难审计。 */
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
@@ -243,7 +244,10 @@ ipcRenderer.on(PlatformChannels.OpenWorkspacePath, (_event: unknown, path: strin
   }
 });
 
-ipcRenderer.on(PlatformChannels.OpenAttachmentPaths, (_event: unknown, paths: string[]) => {
+ipcRenderer.on(PlatformChannels.OpenAttachmentPaths, (_event: unknown, payload: unknown) => {
+  const parsed = openAttachmentPathsSchema.safeParse(payload);
+  if (!parsed.success) return;
+  const paths = parsed.data;
   if (openAttachmentPathsCallbacks.size === 0) {
     // 只有聚焦会话的输入框订阅；冷启动或切换会话的空档里先接住，等输入框订阅后回放。
     pendingOpenAttachmentPaths.push(paths);
