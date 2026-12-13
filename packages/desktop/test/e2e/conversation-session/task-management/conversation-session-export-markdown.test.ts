@@ -1,22 +1,41 @@
 import { readdir, readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { deflateSync } from "node:zlib";
 import { Key } from "webdriverio";
 import { TID_TASK_ITEM } from "@zcode/shared/test-ids";
 import { clearAppData } from "#e2e/helpers/desktop-app";
 import { getToastMessages } from "#e2e/helpers/conversation-session-toast";
 import { ensureToolCrossProductFullAccessMode } from "#e2e/helpers/conversation-session-tool-cross-product";
 import {
+  clickV4Send,
   getV4PaneSnapshot,
   getV4SessionTitle,
+  pasteV4ComposerImageAttachment,
   prepareV4ConversationE2E,
   sendV4Prompt,
+  setV4ComposerText,
+  waitForV4AssistantMessageContaining,
+  waitForV4ConversationState,
   waitForV4Pane,
+  waitForV4RowAttachments,
   waitForV4TimelineContaining,
 } from "#e2e/helpers/v4-conversation";
 
 const CASE_TIMEOUT_MS = 180_000;
 const SEED_MARKER = "E2E_EXPORT_MD_SEED";
 const DONE_MARKER = "EXPORT_MD_DONE";
+// 长正文 + 大图场景：正文先攒出 128 KiB 以上的缓冲余量，再让一张超过单片上限的图片 data URL 落在它后面。
+const LONG_TEXT_MARKER = "E2E_EXPORT_MD_LONG_TEXT";
+const IMAGE_MARKER = "E2E_EXPORT_MD_IMAGE";
+// 两轮各有自己的回复标记：第二轮发送时时间线里已经有第一轮的回复，共用标记会让等待立即通过。
+const LONG_TEXT_REPLY = "EXPORT_MD_LONG_TEXT_DONE";
+const IMAGE_REPLY = "EXPORT_MD_IMAGE_DONE";
+// 长正文夹具：首标记 + 45000 个伪随机汉字 + 尾标记 = 135000 字节，落在原缺陷的失败区间（缓冲余量 128–384 KiB）内。
+// 期望值不在用例里重新生成，而是运行时从 case 夹具读出同一条响应——单一数据源，两边不可能漂移。
+const CASE_NAME = "conversation-session-export-markdown";
+const LONG_TEXT_FIXTURE_ID = "export-markdown-long-text";
+const LONG_TEXT_HEAD = "EXPORT_MD_LONG_HEAD";
+const LONG_TEXT_TAIL = "EXPORT_MD_LONG_TAIL";
 // 标题故意含文件系统敏感字符（: ?）与连续空白：导出文件名必须清洗它们。
 const CUSTOM_TITLE = "Export: Markdown?  E2E";
 const EXPORTED_TITLE_STEM = "Export Markdown E2E";
@@ -153,7 +172,161 @@ describe("会话导出为 Markdown E2E", () => {
     expect(filesAfter.filter((name) => name.endsWith(TEMP_FILE_SUFFIX))).toEqual([]);
     expect(countOutputLines(await readFile(exported.path, "utf8"))).toBe(headLineCount);
   });
+
+  it("长正文后的超大图片：分块不超单片上限，图片内嵌且与原件逐字一致", async function () {
+    this.timeout(CASE_TIMEOUT_MS);
+
+    await prepareV4ConversationE2E();
+    await setRendererLocale("zh-CN");
+
+    // 第一轮：一段 135000 字节的中文长正文，让落盘缓冲在图片之前攒到 128 KiB 以上。
+    await sendV4Prompt(
+      `${LONG_TEXT_MARKER}: reply with the long text, then end with "${LONG_TEXT_REPLY}".`,
+    );
+    // 只等 assistant 行：用户 prompt 里也带着回复标记的字面量，按整条时间线等会在用户消息上屏时就满足。
+    // 标记在长正文**之后**，所以它出现即长正文已全部输出。
+    await waitForV4AssistantMessageContaining(LONG_TEXT_REPLY, 60_000);
+    await waitForV4ConversationState(
+      (snapshot) =>
+        snapshot.state === "idle" &&
+        snapshot.queueCount === 0 &&
+        Boolean(snapshot.sessionId && snapshot.sessionId !== "draft"),
+      "长正文轮次没有回到 idle 并绑定正式 session",
+      45_000,
+    );
+    const taskId = (await getV4PaneSnapshot()).sessionId;
+    if (!taskId || taskId === "draft") {
+      throw new Error(`长正文大图 case 缺少 taskId: ${String(taskId)}`);
+    }
+
+    // 第二轮：粘贴一张 base64 后约 830 KB 的 PNG。图片必须整体内嵌，编排层把它作为**一个**片段让出；
+    // 落盘层要把这个片段切开，且切出的第一片加上缓冲里已有的正文不能超过主进程的 512 KiB 单片上限。
+    // 回归原因：切片上限原先按本片起点算、没扣缓冲已有字节，缓冲余量 > 128 KiB 时合并块超限，
+    // 整次导出失败（export_chunk_failed: chunk_too_large）。
+    const png = buildLargePng();
+    const imageFileName = `export-large-${Date.now()}.png`;
+    await setV4ComposerText(`${IMAGE_MARKER}: describe the image, then end with "${IMAGE_REPLY}".`);
+    await pasteV4ComposerImageAttachment(imageFileName, { base64: png.base64 });
+    await clickV4Send();
+    // 同理只等 assistant 行；第一轮的助手回复不含这个标记，不会被它抢先满足。
+    await waitForV4AssistantMessageContaining(IMAGE_REPLY, 60_000);
+    await waitForV4ConversationState(
+      (snapshot) => snapshot.state === "idle" && snapshot.queueCount === 0,
+      "图片轮次发送完成后没有回到 idle",
+      60_000,
+    );
+    // 等图片缩略图真正挂到 user 行上：附件引用就绪后导出才读得到图。
+    await waitForV4RowAttachments(60_000, [imageFileName]);
+
+    const downloadsDir = await readMainDownloadsDir();
+    const isolatedHome = process.env.ZCODE_E2E_HOME_DIR;
+    if (!isolatedHome) {
+      throw new Error("长正文大图 case 缺少 ZCODE_E2E_HOME_DIR，无法确认下载目录已隔离");
+    }
+    expect(isPathInside(downloadsDir, isolatedHome)).toBe(true);
+    // 两个用例共用同一个隔离 HOME 与下载目录：这里不能假设目录为空，只认**本会话**的那一个文件
+    // （文件名带会话 ID；本用例不重命名，标题取会话默认标题，所以不去拼完整文件名）。
+    expect(await listOwnExportFiles(downloadsDir, taskId)).toEqual([]);
+
+    await exportThroughTaskContextMenu(taskId);
+    // 失败形态是「导出失败：export_chunk_failed: chunk_too_large」的 toast 且没有文件；等到文件即成功。
+    const exportedPath = await waitForOwnedExportFile(downloadsDir, taskId);
+
+    const markdown = await readFile(exportedPath, "utf8");
+    // 长正文逐字完整：直接拿夹具里的响应正文比对，而不是只看首尾标记。
+    const longTextReply = await readFixtureReplyText(LONG_TEXT_FIXTURE_ID);
+    const longTextBody = longTextReply.slice(
+      longTextReply.indexOf(LONG_TEXT_HEAD),
+      longTextReply.indexOf(LONG_TEXT_TAIL) + LONG_TEXT_TAIL.length,
+    );
+    expect(longTextBody.length).toBeGreaterThan(45_000);
+    expect(markdown).toContain(longTextBody);
+    // 图片以 data URL 内嵌，且 base64 载荷与粘贴的原件逐字一致（不是占位、不是缩略图）。
+    expect(markdown).toContain(`![${imageFileName}](data:image/png;base64,${png.base64})`);
+    await waitForToastContainingPrefix("已导出「");
+    // 成功导出不留临时文件。
+    expect(
+      (await listDirectory(downloadsDir)).filter((name) => name.endsWith(TEMP_FILE_SUFFIX)),
+    ).toEqual([]);
+  });
 });
+
+/** 从 case 夹具里读出某条响应的文本（与 wdio 回放服务读的是同一个文件）。 */
+async function readFixtureReplyText(fixtureId: string): Promise<string> {
+  const fixturePath = resolve(
+    `test/e2e/fixtures/upstream/conversation-session/${CASE_NAME}.json`,
+  );
+  const fixture = JSON.parse(await readFile(fixturePath, "utf8")) as {
+    fixtures: { id: string; response?: { text?: unknown } }[];
+  };
+  const reply = fixture.fixtures.find((item) => item.id === fixtureId)?.response?.text;
+  const text = typeof reply === "string" ? reply : (reply as { text?: unknown } | undefined)?.text;
+  if (typeof text !== "string") {
+    throw new Error(`夹具 ${fixtureId} 的响应没有文本`);
+  }
+  return text;
+}
+
+/**
+ * 生成一张可正常解码、体积可控的大 PNG：伪随机像素（不可压缩）+ 存储滤波器，只用 node:zlib。
+ * 不能像 oversized 用例那样截断文件凑大小——生产代码用 Jimp 解码粘贴的图片，截断的 PNG 会被拒绝。
+ */
+function buildLargePng(): { base64: string; bytes: number } {
+  const width = 640;
+  const channels = 4;
+  const rowBytes = width * channels;
+  const targetBytes = 620_000;
+  const rows = Math.ceil(targetBytes / (rowBytes + 1));
+  const raw = Buffer.alloc(rows * (rowBytes + 1));
+  let seed = 0x2f6e2b1;
+  for (let y = 0; y < rows; y += 1) {
+    const rowStart = y * (rowBytes + 1);
+    raw[rowStart] = 0; // 滤波器类型：None
+    for (let x = 0; x < rowBytes; x += 1) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      raw[rowStart + 1 + x] = seed >>> 24;
+    }
+  }
+  const png = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk("IHDR", (() => {
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(width, 0);
+      ihdr.writeUInt32BE(rows, 4);
+      ihdr[8] = 8; // 位深
+      ihdr[9] = 6; // 颜色类型：RGBA
+      return ihdr;
+    })()),
+    pngChunk("IDAT", deflateSync(raw, { level: 9 })),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+  return { base64: png.toString("base64"), bytes: png.length };
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length);
+  const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(pngCrc32(body));
+  return Buffer.concat([length, body, crc]);
+}
+
+const PNG_CRC_TABLE = (() => {
+  const table = new Int32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c;
+  }
+  return table;
+})();
+
+function pngCrc32(buffer: Buffer): number {
+  let c = -1;
+  for (const byte of buffer) c = (PNG_CRC_TABLE[(c ^ byte) & 0xff] ?? 0) ^ (c >>> 8);
+  return (c ^ -1) >>> 0;
+}
 
 /** 从主进程读 Electron 实际使用的下载目录——断言的是真实值，不是配置推算。 */
 async function readMainDownloadsDir(): Promise<string> {
@@ -177,6 +350,38 @@ async function listDirectory(directory: string): Promise<string[]> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
+}
+
+/**
+ * 同一隔离 HOME 下可能已有别的用例导出的文件：只认本会话（文件名带会话 ID）的那一个。
+ * 返回最终路径；目录里出现多于一个匹配即报错。
+ */
+async function waitForOwnedExportFile(downloadsDir: string, taskId: string): Promise<string> {
+  let found: string | null = null;
+  await browser.waitUntil(
+    async () => {
+      const names = await listOwnExportFiles(downloadsDir, taskId);
+      if (names.length > 1) {
+        throw new Error(`下载目录出现多份同一会话的导出文件: ${JSON.stringify(names)}`);
+      }
+      const name = names[0];
+      if (!name) return false;
+      const path = join(downloadsDir, name);
+      // commit 是「写完临时文件 → rename」；最终路径非空即 rename 已发生，内容完整。
+      if ((await stat(path)).size === 0) return false;
+      found = path;
+      return true;
+    },
+    { timeout: 30_000, timeoutMsg: `下载目录没有出现本会话的导出文件: ${taskId}` },
+  );
+  if (!found) throw new Error("导出文件在等待后消失");
+  return found;
+}
+
+/** 下载目录里属于该会话的导出文件：文件名形如 `<标题>-<会话 ID>.md`，按会话 ID 段匹配。 */
+async function listOwnExportFiles(downloadsDir: string, taskId: string): Promise<string[]> {
+  const suffix = `-${taskId}.md`;
+  return (await listDirectory(downloadsDir)).filter((name) => name.endsWith(suffix));
 }
 
 async function waitForExportedFile(downloadsDir: string): Promise<{ name: string; path: string }> {

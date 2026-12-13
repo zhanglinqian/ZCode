@@ -175,7 +175,12 @@ async function exportToFile(
       let start = 0;
       // 单个文本片本身可能就超过上限（流式原件的一块解码后含多字节字符会膨胀）：按上限再切。
       while (start < bytes.byteLength) {
-        const end = Math.min(start + EXPORT_FLUSH_BYTES, bytes.byteLength);
+        // 上限要扣掉缓冲区里已有的字节：切片是相对本片起点算的，缓冲里若已攒了 B 字节
+        // （B < EXPORT_FLUSH_BYTES，尚未 flush），再切满一片合并后就是 B + EXPORT_FLUSH_BYTES，
+        // B > 128 KiB 时超过主进程的单片上限（512 KiB）而整次导出失败。
+        // 修复依据：预览版 4.0.42-a.4 上导出含大截图的会话报 chunk_too_large；用真实导出函数复现，
+        // 图前正文 131000 字节时首块 524344 字节被拒，修复后最大块恒为 393216。
+        const end = Math.min(start + (EXPORT_FLUSH_BYTES - bufferedBytes), bytes.byteLength);
         const slice = bytes.subarray(start, end);
         buffered.push(slice);
         bufferedBytes += slice.byteLength;

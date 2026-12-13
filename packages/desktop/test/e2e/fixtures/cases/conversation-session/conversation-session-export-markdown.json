@@ -31,6 +31,22 @@
       "source": "synthetic",
       "timingPolicy": "fast-text",
       "syntheticReason": "固定收尾文案，让会话进入可导出的终态。"
+    },
+    {
+      "id": "export-markdown-long-text",
+      "description": "长正文轮：回复 135000 字节的低重复度中文长正文，让落盘缓冲在图片前攒到 128 KiB 以上。",
+      "kind": "main",
+      "source": "synthetic",
+      "timingPolicy": "fast-text",
+      "syntheticReason": "回归需要一段超过 128 KiB 的正文落在超大图片之前。正文必须是低重复度的伪随机汉字：产品的模型重复循环检测会把高压缩比的输出（压缩比 < 0.08）判为退化并丢弃重发，45000 个相同汉字的压缩比是 0.0033，会被拦下。"
+    },
+    {
+      "id": "export-markdown-large-image",
+      "description": "图片轮：粘贴 base64 后约 830 KB 的 PNG 后的固定回复。",
+      "kind": "main",
+      "source": "synthetic",
+      "timingPolicy": "fast-text",
+      "syntheticReason": "导出的断言在落盘文件与附件读取；响应只需稳定收尾。"
     }
   ]
 }
