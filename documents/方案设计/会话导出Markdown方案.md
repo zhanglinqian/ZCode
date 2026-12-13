@@ -7,6 +7,8 @@
 > **实施状态（2026-12-13）**：第 1–4 步已实现并通过静态门禁与 E2E。E2E 暴露了首版方案的一处事实错误（§9 第 11 条）：Bash 大输出的完整内容**不进 artifact store**，走独立的运行时持久化文件，协议只把开头部分交给客户端。因此「工具大输出 = 真全量」对 Bash **不成立**，导出的是开头部分并明确标注——**这一条与 §1 的「全量不截断」决定不一致，是待用户裁决的未决项**，详见 §2.3 与 §10。
 >
 > **上线后缺陷（2026-12-13）**：mac 预览版 `4.0.42-a.4` 上，导出含大截图的会话报 `export_chunk_failed: chunk_too_large`。根因是落盘攒片的切片上限没有扣掉缓冲区里已有的字节（§9 第 12 条），已修复并补 E2E 回归，随 mac 预览版 `4.0.42-a.5` 于 2026-12-13 上线（stable 未动）。
+>
+> **上线后缺陷（2026-12-13，第二处）**：导出成功 toast 的「在文件管理器中显示」实际会用默认应用**打开导出文件**，而不是打开所在目录。根因是它调用的 `openInFileManager` 对文件路径的语义就是「默认程序打开」（§9 第 13 条）。已改为新增只做「显示」的平台方法 `showItemInFileManager`，三端走 `shell.showItemInFolder`。**尚未发版**。
 
 ## 1. 目标与已确认的产品决定
 
@@ -333,7 +335,7 @@ Bash 输出 > 30 000 字节
 - **片大小 384 KiB**，与附件上传的 `ATTACHMENT_UPLOAD_CHUNK_BYTES` 同值。说明：协议的「每帧 ≤ 1 MiB」约束的是 CLI NDJSON、Channel/Socket 与手机中继三条链路，桌面「渲染进程 → 主进程」通信不在其列（`attachmentChunkMaxBytes` 在 `packages/desktop/src` 零命中）；取这个量级是设计选择，不是硬性规定。
 - 每片的字节须是独立 `ArrayBuffer` 再过 IPC（`TextEncoder` 的结果可能是更大 buffer 的视图），写法照 [pluginUiDownloads.ts](../../packages/ui/src/plugin-ui/adapters/pluginUiDownloads.ts) 的 `toArrayBuffer`（该函数是模块私有，未导出）。
 - 进度 toast：`variant: "info"` 配合 `progress`（`ToastProgress` 只在 notice 样式渲染）。
-- 成功 toast：`variant: "success"`，带「在文件管理器中显示」动作（`openInFileManager`）。
+- 成功 toast：`variant: "success"`，带「在文件管理器中显示」动作。点击后打开**系统文件管理器**并定位到导出的文件（访达 / 资源管理器 / Linux 文件管理器），**不打开文件本身**。走新增的平台方法 `showItemInFileManager`（见 3e），不能复用 `openInFileManager`——后者对文件路径的语义是「默认程序打开」（§9 第 13 条）。
 - 不能用 `default` variant：它只渲染文本，不渲染进度和按钮。
 - **不自动弹出文件管理器**，只给 toast。`exportLogs` 写完会直接 `showItemInFolder`，但那是低频的诊断操作；会话导出可能连续做多次，每次都抢焦点会打扰。〔待确认：若希望写完即自动定位，改一行即可〕
 
@@ -342,6 +344,24 @@ Bash 输出 > 30 000 字节
 四个方法：`exportFileBegin` / `exportFileChunk` / `exportFileCommit` / `exportFileAbort`。
 
 **入参不接受路径**：下载目录由 main 用 `app.getPath("downloads")` 自取。依据 [resourceManagerStorage.ts](../../packages/desktop/src/main/resourceManagerStorage.ts) 的纪律——renderer 传来的路径不能成为系统操作的定位目标。
+
+**3e. 新增平台方法「在文件管理器中显示文件」**（上线后缺陷修复，§9 第 13 条）。
+
+`showItemInFileManager(path: string): Promise<{ success: boolean; error?: string }>`
+
+| 项 | 规定 |
+| --- | --- |
+| 语义 | 打开系统文件管理器并**定位到该文件**，不用任何应用打开文件 |
+| main 侧实现 | 路径非空 → `realpath`（失败则用规范化后的原路径）→ `stat` 确认存在且是普通文件 → `shell.showItemInFolder(path)` |
+| 各平台效果（Electron 44.7.0 源码） | macOS：`NSWorkspace selectFile:inFileViewerRootedAtPath:`（`platform_util_mac.mm:90`），访达打开所在目录并选中；Windows：`SHOpenFolderAndSelectItems` 一族（`platform_util_win.cc:355`），资源管理器打开并选中；Linux（`platform_util_linux.cc:83`）：有 xdg-desktop-portal 走 `OpenDirectory`，否则有 `org.freedesktop.FileManager1` 走 `ShowItems`，两者都没有、文件打不开或 D-Bus 调用失败时**只打开父目录**。portal 规范对 `OpenDirectory` 的措辞是「possibly selecting it」——**Linux 上是否选中取决于文件管理器，不保证**，但任何分支都不会退化成「打开文件」 |
+| 返回值的含义 | `success: true` 只表示**请求已发出**。`shell.showItemInFolder` 没有返回值，三端失败时都不向调用方报错（mac 只打 `LOG(WARNING)`，Windows COM 初始化失败直接 `return`，Linux 是异步 D-Bus），所以本方法**无法得知系统文件管理器是否真的打开**。`success: false` 只用于路径为空或文件不存在 |
+| 为什么不复用 `openInFileManager` | 它对文件路径的语义是「默认程序打开」（`desktopMainIpcHelpers.ts` 的 `openPathInFileManager`：mac `open <文件>`，Win/Linux `shell.openPath`），且现有调用点里有两处传的就是文件并依赖这个语义（技能条目「打开文件」、未配置编辑器时的「前往配置」兜底）。改它的语义会破坏这两处 |
+| 为什么不走 `openInEditor("finder" / "explorer", …)` | main 侧对这两个编辑器 id 的文件路径确实走 `shell.showItemInFolder`，但 `getSystemFileLocatorEditorId()` 在 Linux 上返回 `null`（[helpers.ts](../../packages/ui/src/workspace-file-tree/helpers.ts)），Linux 没有入口 |
+| Web 端 | `success: false`，与 `openInFileManager` 的 Web 实现一致（导出入口本就仅桌面端） |
+| 是否可选 | **可选**（`showItemInFileManager?(…)`），与它服务的 `exportFileBegin` 等四个导出事务方法一致：旧 preload 配新 renderer 时为 `undefined`。此时成功 toast **不渲染动作按钮**——不留一个点了没反应的按钮 |
+| 登记点 | 8 个文件：`channels.ts`（渠道名 + 类型映射）、`platform.ts`、`globals.d.ts`、`preload/index.ts`、`desktopPlatform.ts`、`desktopMainIpcPlatform.ts`（handler）、`desktopMainIpcHelpers.ts`（辅助函数）、`packages/web/src/platform/index.ts` |
+
+导出的取数、落盘与不自动弹出的规则不变。
 
 main 侧实现要点：
 
@@ -407,7 +427,9 @@ UI：`workspaceConnectionRegistry.ts`、`transport.ts`(ui)、`agentConversationT
 
 **复用**
 
-`rowsRange`、`attachmentReadRange`、`acquireWorkspaceConnection`、`loadAllRows` 的翻页校验逻辑、`pairSubagentRows`、`toast`/`updateToast`/`dismissToast`、`openInFileManager`；`toArrayBuffer`、`browserExportFileName`、`exportLogs` 三者作为写法范式照抄（均为模块私有或不直接适用）。
+`rowsRange`、`attachmentReadRange`、`acquireWorkspaceConnection`、`loadAllRows` 的翻页校验逻辑、`pairSubagentRows`、`toast`/`updateToast`/`dismissToast`；`toArrayBuffer`、`browserExportFileName`、`exportLogs` 三者作为写法范式照抄（均为模块私有或不直接适用）。`shell.showItemInFolder` 的调用写法照 `exportLogs.ts` 与 `openInEditor.ts`。
+
+**不复用** `openInFileManager`：首版方案把它列为成功 toast 的动作，但它对文件路径的语义是「默认程序打开」，不是「在文件管理器中显示」（§9 第 13 条）。
 
 ## 6. 验证
 
@@ -433,7 +455,7 @@ UI：`workspaceConnectionRegistry.ts`、`transport.ts`(ui)、`agentConversationT
 | 7 | **右键一个未打开的历史任务** | 导出成功（验证不依赖 UI 窗口） |
 | 8 | 几百行的长会话，被截断的工具调用在 60 行之外 | 原件仍能取回（验证授权用全量行而非尾部窗口） |
 | 9 | 任务运行中导出 | 成功；进行中的工具行有标注，不报错 |
-| 10 | 普通大小导出，全程观察 | **不出现任何对话框**；下载目录新增恰好一个 `<标题>-<会话 ID>.md`；toast 可定位文件；不自动弹出文件管理器 |
+| 10 | 普通大小导出，全程观察；导出成功后点 toast 的「在文件管理器中显示」 | **不出现任何对话框**；下载目录新增恰好一个 `<标题>-<会话 ID>.md`；点击动作后 `shell.showItemInFolder` **恰好调用一次**、参数是导出文件的完整路径，`shell.openPath` **零调用**（不用默认应用打开文件）；不自动弹出文件管理器 |
 | 11 | 同一会话连续导出两次 | 下载目录仍只有一个该会话的文件；内容为第二次的全量；无临时文件残留 |
 | 11b | **构造 > 50 MiB 导出**（多张大图内嵌 + 多个大工具原件） | **导出成功**，文件完整可打开；下载目录无残留；全程内存无明显失控。**取消总量上限后的核心验收点** |
 | 11c | 导出进行到一半时让取数失败 | 报错；临时文件已清理；下载目录没有半份 `.md` |
@@ -451,7 +473,7 @@ UI：`workspaceConnectionRegistry.ts`、`transport.ts`(ui)、`agentConversationT
 | # | 状态 | 说明 |
 | --- | --- | --- |
 | 2 | **不通过** | 见 §9 第 11 条。E2E 里 Bash 输出 62 KB（800 行），导出的是开头 384 行 + 截断说明 + 全量路径；全量文件本身完整（E2E 同时读它并核对 800 行）。其余工具与 ≤ 30 KB 的 Bash 输出是完整的 |
-| 10 | 通过（E2E） | 无对话框；下载目录恰好一个 `<清洗后标题>-<会话 ID>.md`；成功 toast 出现；标题里的 `:` `?` 与连续空白被清洗 |
+| 10 | 通过（E2E） | 无对话框；下载目录恰好一个 `<清洗后标题>-<会话 ID>.md`；成功 toast 出现；标题里的 `:` `?` 与连续空白被清洗。**点击 toast 动作的断言是上线后补的**（§9 第 13 条）：原实现在 mac 上走子进程 `open <文件>`，`shell.showItemInFolder` 零次；改为 `showItemInFileManager` 后 `shell.showItemInFolder` 恰好一次且参数是导出文件、`shell.openPath` 零次（后者是 Win/Linux 分支的补充守卫——原实现在 mac 上不经过 `shell.openPath`，单看它守不住）。E2E 拦截了 `shell`，**访达是否真的弹出并选中没有验证** |
 | 11 | 通过（E2E） | 第二次导出重写同一文件，目录里仍只有一个 `.md`，无 `.zcode-export.partial` 残留 |
 | — | 通过（E2E，新增守卫） | 下载目录必须落在隔离 HOME 内（`ZCODE_DESKTOP_DOWNLOADS_DIR`），从主进程读 `app.getPath("downloads")` 断言；开发者真实 `~/Downloads` 的 mtime 在多次运行前后不变 |
 | 6（图片内嵌部分） | 通过（E2E，上线后补） | 135 000 字节中文长正文之后粘贴 base64 后约 830 KB 的 PNG 再导出：导出成功、长正文逐字完整、图片 base64 与原件逐字一致、无临时文件残留。**同一用例在修复前的代码（= 线上 `4.0.42-a.4`）上失败**（导出失败、没有文件落盘），修复后通过——这是 §9 第 12 条的回归守卫。非图片附件清单、小图场景仍未执行 |
@@ -476,7 +498,7 @@ UI：`workspaceConnectionRegistry.ts`、`transport.ts`(ui)、`agentConversationT
 
 ## 9. 复审记录：首版方案的错误与纠正
 
-首版未经逐条核实。以下 12 处在两轮复审、实施期的 E2E 与上线后的用户反馈中发现，保留此节是为了让实施者知道哪些地方容易想当然。
+首版未经逐条核实。以下 13 处在两轮复审、实施期的 E2E 与上线后的用户反馈中发现，保留此节是为了让实施者知道哪些地方容易想当然。
 
 | # | 首版写法 | 问题 | 纠正 |
 | --- | --- | --- | --- |
@@ -492,6 +514,7 @@ UI：`workspaceConnectionRegistry.ts`、`transport.ts`(ui)、`agentConversationT
 | 10 | 「两处 `buildToolOutput` 调用点同步」 | 后台任务通知路径只传 `{success, content}` | 该路径不产出 `truncated`（1d） |
 | 11 | §2.1 把 Bash 画成「超限 → 完整内容进 artifact store」，验收场景 2 把「Bash 输出 > 1 MB 导出完整」定为核心验收点 | **错误，且两轮复审都没发现**。Bash 的完整输出走独立的运行时持久化文件；执行器看到的是未超限的 `<persisted-output>` 包装，artifact store 从未被写入。实施时导出器只读 `output.text`，导出的是约 2 KB 的模型包装且没有任何截断说明——**看起来像完整输出**。只有 E2E 里「首尾标记 + 中间行数一条不少」的守卫抓到了它（实测 25 行，应为 800） | 导出器遵循协议：有 `display.kind==="bash_output"` 时取 `display.output`，`truncated` 时写明「开头部分」与全量路径（§2.3 第 4 条）。**验收场景 2 不通过**，Bash 的真全量需要新增读取 `outputPath` 的能力，待用户裁决（§10） |
 | 12 | §9.1 第三轮的攒片设计：编排层让出的文本片「超过上限就按上限再切」，E2E 夹具里图片前只有几十字节 | **上线后才暴露**（预览版 `4.0.42-a.4`）：切片上限按**本片起点**算，没有扣掉缓冲区里已有的字节。缓冲里已攒 B 字节（B < 384 KiB，尚未 flush）时再来一个超过 384 KiB 的大片（图片 data URL），切出的第一片仍是满 384 KiB，合并后为 B + 384 KiB；**B > 128 KiB 即超过主进程 512 KiB 的单片上限**，整次导出失败（`export_chunk_failed: chunk_too_large`）。三段代码（编排层让出、渲染层再切、主进程校验）单独看都正确，错在衔接处的算术。用真实 `runConversationExport` 配合成输入复现（**不是**对线上那次失败会话的测量，线上会话只确认了两张截图 base64 后为 890 KB / 658 KB）：图前正文 100 000 字节 → `[493344, 393216, 124631]` 成功；131 000 字节 → `[524344]` 被拒；200 000 字节 → `[593344]`；300 000 字节 → `[693344]` | 切片上限改为 `EXPORT_FLUSH_BYTES - bufferedBytes`，合并块恒 ≤ 384 KiB。修复后同一组输入全部成功、最大块恒为 393216。E2E 补「135 000 字节中文长正文 + base64 后约 830 KB 的 PNG」场景（原代码在该输入上首块 528365 被拒）。**没守住的原因**：E2E 只有小图且图前内容很少，缓冲余量从未进入 128–384 KiB 区间；行为验证用的合成输入同样把图放在最前面。补用例时另踩一坑：夹具里的长正文不能是重复字符——CLI 的模型重复循环检测（`repetition-loop.ts`，4000 字符窗口 deflate 后压缩比 < 0.08 即判退化、丢弃并重发）会把 45000 个相同汉字（压缩比 0.0033）拦下，表现为助手行一直为空；带序号的行同样不行（0.0434）。改用伪随机汉字（最差窗口 0.5975），期望正文由用例运行时从 case 夹具读出、逐字比对 |
+| 13 | §4 第 3 步把成功 toast 的动作写成 `openInFileManager`，文案是「在文件管理器中显示」；两轮复审、实施与首轮 E2E 都没发现 | **上线后才暴露**（用户在 `4.0.42-a.5` 上反馈）：点「在文件管理器中显示」会用默认应用**打开导出的 `.md`**。`openInFileManager` 只对**目录**是「打开文件管理器」；对文件路径，main 侧 `openPathInFileManager` 在 mac 上是 `open <文件>`、在 Win/Linux 上是 `shell.openPath`，都是「默认程序打开」。凭方法名认定了它的语义，没有读实现；首轮 E2E 只断言成功 toast 出现（验收场景 10 写的是「toast 可定位文件」却从未点过按钮），所以没守住。实施期勘察记录里写的「9 个调用点都传目录」也不对——`SkillsSection.tsx:974` 传技能条目路径、「前往配置」没配编辑器时的兜底传配置文件路径，这两处依赖的正是「打开文件」 | 不改 `openInFileManager` 的语义（会破坏上述两处）。新增只做「显示」的平台方法 `showItemInFileManager`（3e），main 侧走 `shell.showItemInFolder`；导出的成功 toast 改调它并传入导出文件的完整路径。E2E 补「点击动作 → `showItemInFolder` 恰好调用一次且参数是导出文件 → `shell.openPath` 零调用」的断言（验收场景 10）。E2E 拦截了 `shell` 接口，所以它证明的是「调用对了接口、传对了路径」，不是「访达真的弹出并选中」——后者需要真机点一次 |
 
 另有三处遗漏并入正文：`unreadable` 行的处置（§3.3）、体积判定必须在渲染之后按实际字节做（3c，该条已被后续变更取代，见 §9.1）、产物随会话删除的 `retained` 例外（§2.3）。
 

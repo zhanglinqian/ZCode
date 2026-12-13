@@ -437,6 +437,8 @@ export const PlatformChannels = {
   CanOpenCommunity: "zcode:can-open-community",
   /** Renderer → Main：在系统文件管理器中打开路径 */
   OpenInFileManager: "zcode:open-in-file-manager",
+  /** Renderer → Main：在系统文件管理器中显示某个文件（打开所在目录并定位，不用应用打开它） */
+  ShowItemInFileManager: "zcode:show-item-in-file-manager",
   /** Renderer → Main：使用系统默认应用打开本地文件 */
   OpenExternalFile: "zcode:open-external-file",
   /** Renderer → Main：打开 ZCode Computer Use 权限引导 */
@@ -1316,6 +1318,10 @@ export interface PlatformChannelMap {
     response: boolean;
   };
   [PlatformChannels.OpenInFileManager]: {
+    request: string;
+    response: { success: boolean; error?: string };
+  };
+  [PlatformChannels.ShowItemInFileManager]: {
     request: string;
     response: { success: boolean; error?: string };
   };

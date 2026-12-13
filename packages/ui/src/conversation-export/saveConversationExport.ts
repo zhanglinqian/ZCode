@@ -49,8 +49,8 @@ export interface RunConversationExportInput {
   messages: ConversationExportUiMessages;
   /** 进度用的字节格式化（渲染器内部有一个，这里复用调用方的）。 */
   formatBytes: (bytes: number) => string;
-  /** 点击「在文件管理器中显示」。 */
-  showInFileManager: (path: string) => void;
+  /** 点击「在文件管理器中显示」：打开所在目录并定位到导出的文件。缺省时不渲染动作按钮。 */
+  showInFileManager?: (path: string) => void;
 }
 
 export type ConversationExportResult =
@@ -101,8 +101,13 @@ export async function runConversationExport(
         message: fill(messages.succeeded, { title: input.request.title }),
         variant: "success",
         durationMs: SUCCESS_TOAST_DURATION_MS,
-        actionLabel: messages.showInFileManager,
-        onAction: () => input.showInFileManager(result.path),
+        // 旧 preload 没有显示文件的方法时不留一个点了没反应的按钮。
+        ...(input.showInFileManager
+          ? {
+              actionLabel: messages.showInFileManager,
+              onAction: () => input.showInFileManager?.(result.path),
+            }
+          : {}),
       });
     } else {
       dismissToast(toastId);

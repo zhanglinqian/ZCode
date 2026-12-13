@@ -1139,6 +1139,13 @@ export interface IPlatformService {
   /** 在系统文件管理器中打开指定路径 */
   openInFileManager(path: string): Promise<{ success: boolean; error?: string }>;
 
+  /**
+   * 在系统文件管理器中显示某个文件：打开所在目录并定位到它，不用任何应用打开文件。
+   * 传目录没有意义——要打开目录用 openInFileManager。
+   * success 为 true 只表示请求已发出：系统文件管理器是否真的打开，应用无从得知。
+   */
+  showItemInFileManager?(path: string): Promise<{ success: boolean; error?: string }>;
+
   /** 使用系统默认应用打开本地文件；普通 Web 平台返回 unsupported。 */
   openExternalFile?(path: string): Promise<{ success: boolean; error?: string }>;
 

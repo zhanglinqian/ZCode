@@ -50,7 +50,11 @@ import { resolveDesktopZoomLevelFromFactor } from "./desktopZoom.js";
 import { resolveDesktopWindowChromeState } from "./desktopWindowChromeState.js";
 import { isWindowTransforming } from "./desktopWindowTransform.js";
 import { handleWindowUnreadCountSync } from "./desktopWindowLifecycle.js";
-import { captureWindowScreenshot, openPathInFileManager } from "./desktopMainIpcHelpers.js";
+import {
+  captureWindowScreenshot,
+  openPathInFileManager,
+  showItemInFileManager,
+} from "./desktopMainIpcHelpers.js";
 import { registerCuaPermissionIpcHandlers } from "./desktopCuaPermissionIpc.js";
 import {
   registerDesktopBrowserIpcHandlers,
@@ -411,6 +415,9 @@ export function registerPlatformIpcHandlers(options: {
 
   ipcMain.handle(PlatformChannels.OpenInFileManager, async (_event, rawPath: string) =>
     openPathInFileManager(rawPath, options.logger),
+  );
+  ipcMain.handle(PlatformChannels.ShowItemInFileManager, async (_event, rawPath: string) =>
+    showItemInFileManager(rawPath),
   );
 
   registerCuaPermissionIpcHandlers({

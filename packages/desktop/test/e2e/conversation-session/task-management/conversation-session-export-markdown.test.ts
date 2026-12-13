@@ -155,6 +155,38 @@ describe("会话导出为 Markdown E2E", () => {
     // 成功 toast 出现；全程不弹保存对话框（对话框会让导出卡在等待，文件不会落地）。
     await waitForToastContainingPrefix("已导出「");
 
+    // toast 的「在文件管理器中显示」：打开系统文件管理器并定位到导出的文件，不能用默认应用打开文件。
+    // 只拦截 Electron 的 shell 接口，菜单、preload、IPC 与主进程都走真实链路。
+    // 回归原因：原实现把它接到 openInFileManager，而那个方法对文件路径的语义是「默认程序打开」。
+    // 主断言是 showItemInFolder 的调用次数与参数——原实现在 mac 上走子进程 `open <文件>`，
+    // 根本不经过 shell.openPath，所以只看 openPath 零次守不住；openPath 只守 Win/Linux 分支。
+    const reveal = await browser.electron.mock("shell", "showItemInFolder");
+    await reveal.mockReturnValue(undefined);
+    const openPath = await browser.electron.mock("shell", "openPath");
+    await openPath.mockResolvedValue("");
+    try {
+      const showAction = $(
+        '//*[@id="zcode-toast-host"]//button[normalize-space(.)="在文件管理器中显示"]',
+      );
+      await showAction.waitForDisplayed({ timeout: 15_000 });
+      await showAction.click();
+      await browser.waitUntil(
+        async () => {
+          await reveal.update();
+          return reveal.mock.calls.length >= 1;
+        },
+        { timeout: 15_000, timeoutMsg: "点击「在文件管理器中显示」后没有调用 shell.showItemInFolder" },
+      );
+      expect(reveal.mock.calls).toHaveLength(1);
+      // 参数是导出文件的完整路径，不是下载目录。
+      expect(String(reveal.mock.calls[0]?.[0])).toBe(exported.path);
+      await openPath.update();
+      expect(openPath.mock.calls).toHaveLength(0);
+    } finally {
+      await reveal.mockRestore();
+      await openPath.mockRestore();
+    }
+
     // 同一会话重复导出覆盖同一个文件，目录里仍然只有一份。
     // 导出是点击后异步进行的：必须等第二次真的写完（文件被重写）再断言目录状态，
     // 否则会在它还在写临时文件时误判为「残留」。

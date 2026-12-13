@@ -103,7 +103,7 @@ export function useConversationExport({
   // 文案对象随 intl / locale 稳定：它进了下面 useCallback 的依赖，不能每次渲染都换引用，
   // 否则任务列表里每一行的 memo 都会因为回调变化而失效。
   const labels = useMemo(() => collectExportLabels(intl, locale), [intl, locale]);
-  const openInFileManager = platform.openInFileManager;
+  const showItemInFileManager = platform.showItemInFileManager;
   const {
     exportFileBegin,
     exportFileChunk,
@@ -146,10 +146,15 @@ export function useConversationExport({
         },
         messages: labels.uiMessages,
         formatBytes: labels.formatBytes,
-        showInFileManager: (path) => void openInFileManager?.(path),
+        // 「在文件管理器中显示」= 打开所在目录并定位到导出的文件。不能用 openInFileManager：
+        // 它对文件路径的语义是「用默认程序打开」，点了会直接打开导出的 .md。
+        // 旧 preload 没有这个方法时不给动作按钮（runConversationExport 对 undefined 不渲染）。
+        showInFileManager: showItemInFileManager
+          ? (path) => void showItemInFileManager(path)
+          : undefined,
       }).finally(() => connection.release());
     },
-    [exportFileAbort, exportFileBegin, exportFileChunk, exportFileCommit, labels, openInFileManager, services, tabStore],
+    [exportFileAbort, exportFileBegin, exportFileChunk, exportFileCommit, labels, services, showItemInFileManager, tabStore],
   );
 
   const canExport =

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BrowserWindow } from "electron";
@@ -99,6 +99,46 @@ export async function openPathInFileManager(
     });
     return { success: false, error };
   }
+  return { success: true };
+}
+
+/**
+ * 在系统文件管理器中显示一个文件：打开所在目录并定位到它，不用任何应用打开文件。
+ *
+ * 修复原因：会话导出的成功 toast 原先调用 openPathInFileManager，而那个方法只对**目录**是
+ * 「打开文件管理器」——对文件路径，它在 macOS 上执行 `open <文件>`、在 Windows/Linux 上走
+ * shell.openPath，都是「用默认程序打开」。结果是点「在文件管理器中显示」直接打开了导出的 .md。
+ * 该方法另有调用点依赖「打开文件」的语义（技能条目、未配置编辑器时的「前往配置」兜底），
+ * 所以不改它，另加这条只做「显示」的路径。shell.showItemInFolder 是仓库里日志导出
+ * （exportLogs.ts）与「在 Finder/资源管理器中显示」（openInEditor.ts）的既有做法。
+ *
+ * success: true 只表示请求已发出。shell.showItemInFolder 没有返回值，三端失败时都不向调用方
+ * 报错（Electron 44.7.0：macOS 的 selectFile 失败只打 LOG(WARNING)，Windows 的 COM 初始化失败
+ * 直接返回，Linux 是异步 D-Bus 调用），所以这里无法得知系统文件管理器是否真的打开。
+ * success: false 只用于路径为空、文件不存在或不是普通文件。
+ */
+export async function showItemInFileManager(
+  rawPath: string,
+): Promise<{ success: boolean; error?: string }> {
+  const trimmed = typeof rawPath === "string" ? rawPath.trim() : "";
+  if (!trimmed) {
+    return { success: false, error: "empty path" };
+  }
+  let target = normalize(trimmed);
+  try {
+    target = await realpath(target);
+  } catch {
+    // 解析失败时沿用规范化后的原路径，由下面的 stat 给出准确原因。
+  }
+  try {
+    const fileStat = await stat(target);
+    if (!fileStat.isFile()) {
+      return { success: false, error: "not a file" };
+    }
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : String(error) };
+  }
+  shell.showItemInFolder(target);
   return { success: true };
 }
 

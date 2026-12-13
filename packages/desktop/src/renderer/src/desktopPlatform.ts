@@ -82,6 +82,9 @@ export function createDesktopPlatform(options: {
     openCommunity: () => window.zcode.executeDesktopCommand(DesktopCommandIds.OpenCommunity),
     canOpenCommunity: (locale) => window.zcode.canOpenCommunity(locale),
     openInFileManager: (path) => window.zcode.openInFileManager(path),
+    showItemInFileManager: window.zcode.showItemInFileManager
+      ? (path) => window.zcode.showItemInFileManager?.(path)
+      : undefined,
     openExternalFile: (path) => window.zcode.openExternalFile(path),
     openCuaPermissionOnboarding: window.zcode.openCuaPermissionOnboarding
       ? (permissionOptions) =>
