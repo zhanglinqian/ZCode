@@ -818,6 +818,13 @@ export function createZCodeAgentConnectionScope(
         withTrustedConnection(params, forwardedConnection(params)),
       );
     },
+    async conversationBashOutputReadV4(params) {
+      assertReady();
+      // 同上：只读查询、同一条可信连接转发路径。这里既不持有路径也不持有 uri。
+      return base.conversationBashOutputReadV4(
+        withTrustedConnection(params, forwardedConnection(params)),
+      );
+    },
     async attachmentBeginV4(params) {
       assertReady();
       const forwarded = forwardedConnection(params);

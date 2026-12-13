@@ -58,6 +58,10 @@ export function collectExportLabels(intl: IntlInstance, locale: Locale): Convers
     attachmentEntry: t("label.attachmentEntry"),
     outputTruncatedUnavailable: t("label.outputTruncatedUnavailable"),
     outputBashTruncated: t("label.outputBashTruncated"),
+    bashOutputFileGone: t("label.bashOutputFileGone"),
+    imageNotEmbedded: t("label.imageNotEmbedded"),
+    imageFailureUnavailable: t("label.imageFailureUnavailable"),
+    imageFailureInconsistent: t("label.imageFailureInconsistent"),
     toolInProgress: t("label.toolInProgress"),
     toolError: t("label.toolError"),
     toolCancelled: t("label.toolCancelled"),
@@ -81,6 +85,7 @@ export function collectExportLabels(intl: IntlInstance, locale: Locale): Convers
     subagentUnavailable: t("subagent.unavailable"),
     subagentOmitted: t("subagent.omitted"),
     outputPartiallyLost: t("label.outputPartiallyLost"),
+    bashOutputStillRunning: t("label.bashOutputStillRunning"),
   };
   const uiMessages: ConversationExportUiMessages = {
     started: t("toast.started"),

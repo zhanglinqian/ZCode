@@ -23,6 +23,8 @@ import type {
   V4ConversationRowsRangeResult,
   V4ConversationToolOutputReadParams,
   V4ConversationToolOutputReadResult,
+  V4ConversationBashOutputReadParams,
+  V4ConversationBashOutputReadResult,
   V4ConversationWorkflowRunArtifactDataParams,
   V4ConversationWorkflowRunArtifactDataResult,
   V4ConversationWorkflowRunArtifactReadParams,
@@ -75,6 +77,14 @@ export interface ConversationTransport {
   toolOutputRead(
     params: V4ConversationToolOutputReadParams,
   ): Promise<V4ConversationToolOutputReadResult>;
+  /**
+   * v4/conversation/bashOutputRead：Bash 完整输出文件的字节，一次一块（≤ 512 KiB）；拼接归调用方。
+   * 只读、无订阅所有权、调用方从不传路径。`state: "unavailable"` 表示完整输出不可恢复
+   * （不是 Bash 调用 / 没有输出文件 / 文件已被系统清理），调用方按行上的开头部分导出。
+   */
+  bashOutputRead(
+    params: V4ConversationBashOutputReadParams,
+  ): Promise<V4ConversationBashOutputReadResult>;
   /** v4/conversation/plans：当前有效分支里的全部终态计划。 */
   plans(params: V4ConversationPlansParams): Promise<V4ConversationPlansResult>;
   /** v4/conversation/workflowRunEvents：workflow run 的事件日志分页（cursor = journal sequence）。 */

@@ -674,6 +674,29 @@ export interface ZCodeApp {
     | undefined
   >;
   /**
+   * 按 offset/limit 读一次 Bash 调用的**完整输出文件**的一片（会话导出取回 Bash 大输出与后台命令输出）。
+   *
+   * **调用方不传路径**，只传两个 id：输出文件路径由本方法从会话库取
+   * （`part.data.state.metadata.serialization.artifactPath`），过形态校验后才读——
+   * 客户端、网关、宿主三层没有任何一环能指定读哪个文件。
+   * 授权（toolCallId 必须属于请求的会话）在网关；本方法只认 id 不认人。
+   * 文件已被系统清理 / 路径校验不过 / 库里没有路径 / 执行器不是本 app 自建（拿不到它的根）都回 `undefined`。
+   */
+  readBashOutputFileRange?(input: {
+    sessionId: SessionId;
+    toolCallId: string;
+    offset: number;
+    limit: number;
+  }): Promise<
+    | {
+        bytes: Uint8Array;
+        contentType: string;
+        totalBytes: number;
+        nextOffset: number | null;
+      }
+    | undefined
+  >;
+  /**
    * workflow run 的工作区 transcript：`files.*` /
    * `git.*` / `world.run` 的 journal 行，两条一起注册、一起缺席（清单 + 一个节点的有界正文）。
    * 授权在端口实现侧（run 必须属于本会话）；不是你的 run / 未知 run 都回 `undefined`。

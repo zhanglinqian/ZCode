@@ -10329,6 +10329,13 @@ const enUS: Record<string, string> = {
     "The tool output became unavailable partway through; the code block below is incomplete.",
   "conversationExport.label.outputBashTruncated":
     "The command output was too long; the following is only the beginning. The full output is saved on this machine: {path}",
+  "conversationExport.label.bashOutputFileGone":
+    "The command output was too long; the following is only the beginning. The full output file is no longer on this machine and cannot be retrieved.",
+  "conversationExport.label.bashOutputStillRunning":
+    "This background command was still running when it was exported; the code block below is the output as of that moment, not the complete output.",
+  "conversationExport.label.imageNotEmbedded": "Image not embedded ({reason})",
+  "conversationExport.label.imageFailureUnavailable": "the attachment file is no longer on this machine or cannot be read",
+  "conversationExport.label.imageFailureInconsistent": "the file changed while it was being read",
   "conversationExport.label.toolInProgress": "In progress",
   "conversationExport.label.toolError": "Error: {code} — {message}",
   "conversationExport.label.toolCancelled": "Cancelled",

@@ -1316,6 +1316,13 @@ export interface SessionStorePort {
     sessionID: SessionId;
     contentProfile?: "full" | "index";
   }): Promise<MessageWithParts[]>;
+  /**
+   * 一次工具调用落在 part 上的输出文件路径（`state.metadata.serialization.artifactPath`）。只读；
+   * 按 sessionID + callID 定位单条 part，只取这一个字段，不读工具输出正文。
+   * 会话导出据此取回 Bash 完整输出（v4/conversation/bashOutputRead）。
+   * 可选：旧实现不提供时该导出能力缺席。返回的路径须经形态校验才能读文件。
+   */
+  toolPartArtifactPath?(input: { sessionID: SessionId; callID: string }): Promise<string | undefined>;
   saveSessionEntry?(input: SessionEntryInfo): Promise<void>;
   /** 已验证的同会话配置与命令提交事实，一次提交。 */
   saveSessionEntriesAtomically?(entries: readonly SessionEntryInfo[]): Promise<void>;

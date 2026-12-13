@@ -1,5 +1,6 @@
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readdir, readFile, rm, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { deflateSync } from "node:zlib";
 import { Key } from "webdriverio";
 import { TID_TASK_ITEM } from "@zcode/shared/test-ids";
@@ -24,6 +25,8 @@ import {
 const CASE_TIMEOUT_MS = 180_000;
 const SEED_MARKER = "E2E_EXPORT_MD_SEED";
 const DONE_MARKER = "EXPORT_MD_DONE";
+/** 「输出文件被清理」用例的独立标记：让它的首轮请求匹配自己的夹具，不与首个用例抢同一个。 */
+const GONE_MARKER = "E2E_EXPORT_MD_GONE";
 // 长正文 + 大图场景：正文先攒出 128 KiB 以上的缓冲余量，再让一张超过单片上限的图片 data URL 落在它后面。
 const LONG_TEXT_MARKER = "E2E_EXPORT_MD_LONG_TEXT";
 const IMAGE_MARKER = "E2E_EXPORT_MD_IMAGE";
@@ -35,14 +38,26 @@ const IMAGE_REPLY = "EXPORT_MD_IMAGE_DONE";
 const CASE_NAME = "conversation-session-export-markdown";
 const LONG_TEXT_FIXTURE_ID = "export-markdown-long-text";
 const LONG_TEXT_HEAD = "EXPORT_MD_LONG_HEAD";
+// 后台命令场景：行上没有 bash_output display；命令结束后 text 被换成完成摘要，导出靠「Background command "」识别它。
+const BACKGROUND_MARKER = "E2E_EXPORT_MD_BACKGROUND";
+const BACKGROUND_REPLY = "EXPORT_MD_BACKGROUND_DONE";
+const BACKGROUND_HEAD = "EXPORT_MD_BG_HEAD";
+const BACKGROUND_TAIL = "EXPORT_MD_BG_TAIL";
+const BACKGROUND_LINE_COUNT = 40;
+// 图片被清理场景：独立标记与回复，理由同上（等待不能被别的轮次抢先满足）。
+const IMAGE_GONE_MARKER = "E2E_EXPORT_MD_LOST_PICTURE";
+const IMAGE_GONE_REPLY = "EXPORT_MD_IMAGE_GONE_DONE";
+const IMAGE_NOT_EMBEDDED = "图片未能内嵌（";
 const LONG_TEXT_TAIL = "EXPORT_MD_LONG_TAIL";
 // 标题故意含文件系统敏感字符（: ?）与连续空白：导出文件名必须清洗它们。
 const CUSTOM_TITLE = "Export: Markdown?  E2E";
 const EXPORTED_TITLE_STEM = "Export Markdown E2E";
-// 命令输出共 800 行编号行，首尾各有一个标记行。协议只把开头部分（display=bash_output）交给导出，
-// 全量在 outputPath 指向的本机文件里；HEAD / TAIL 分别只在头部 / 全量里出现，用来区分两者。
+// 命令输出共 800 行编号行，首尾各有一个标记行。协议只把开头部分（display=bash_output）交给客户端，
+// 完整内容在输出文件里；导出经只读查询把完整内容取回来。HEAD / TAIL 用来区分「开头部分」与「全文」。
 const OUTPUT_HEAD_MARKER = "EXPORT_MD_OUTPUT_HEAD";
 const OUTPUT_TAIL_MARKER = "EXPORT_MD_OUTPUT_TAIL";
+// 输出文件已被系统清理时，导出回退为开头部分，并在截断说明里写明这件事（文案片段）。
+const BASH_OUTPUT_FILE_GONE = "完整输出文件已不在本机";
 // 不带 g 标志：带 g 的正则在 .test() 里会保留 lastIndex，交替调用时会漏匹配。
 const OUTPUT_LINE_PATTERN = /^0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 \d{4}$/u;
 const OUTPUT_LINE_COUNT = 800;
@@ -116,8 +131,10 @@ describe("会话导出为 Markdown E2E", () => {
     expect(markdown).toContain("**入参**");
     expect(markdown).toContain("**输出**");
 
-    // Bash 大输出在协议里是 display=bash_output：有界头部 + 真实截断事实 + 全量文件路径
-    // （shared/bash-output-display.ts：原始文件不进协议）。导出必须如实反映这件事。
+    // Bash 大输出：完整内容在输出文件里，协议只带开头部分（display=bash_output）。
+    // 导出必须取回完整内容——路径由 CLI 侧从会话库读出（serialization.artifactPath），
+    // 校验后分块读文件，所以这里断言的是 800 行一行不少、首尾标记都在。
+    // 回归原因：改造前导出的是开头 384 行 + 「命令输出过长，以下只是开头部分」。
     const toolStart = markdown.indexOf("工具调用: Bash");
     const outputLabelIndex = markdown.indexOf("**输出**", toolStart);
     const assistantStart = markdown.indexOf("### 助手", toolStart);
@@ -128,29 +145,25 @@ describe("会话导出为 Markdown E2E", () => {
     const beforeOutput = markdown.slice(toolStart, outputLabelIndex);
     const outputBody = markdown.slice(outputLabelIndex, assistantStart);
 
-    // 正文取用户可见的 display.output（开头部分），而不是给模型看的 <persisted-output> 包装。
+    // 完整输出：800 行一行不少，首尾标记都在。
+    expect(countOutputLines(outputBody)).toBe(OUTPUT_LINE_COUNT);
     expect(outputBody).toContain(OUTPUT_HEAD_MARKER);
-    const headLineCount = countOutputLines(outputBody);
-    expect(headLineCount).toBeGreaterThan(0);
-    expect(headLineCount).toBeLessThan(OUTPUT_LINE_COUNT);
+    expect(outputBody).toContain(OUTPUT_TAIL_MARKER);
+    // 取的是原始输出文件，不是给模型看的 <persisted-output> 包装。
     expect(outputBody).not.toContain("<persisted-output>");
     expect(outputBody).not.toContain("zcode-export-streamed-artifact");
-    // 头部不是全部：尾部标记在全量文件的第 802 行，不会出现在开头部分里。
-    // （只看正文段——入参的命令文本里也含这两个标记的字面量。）
-    expect(outputBody).not.toContain(OUTPUT_TAIL_MARKER);
-
-    // 既然不是全部，就必须在输出之前如实说明，并带上全量文件路径。
-    const noticeIndex = beforeOutput.indexOf("命令输出过长，以下只是开头部分");
-    expect(noticeIndex).toBeGreaterThanOrEqual(0);
-    const notice = beforeOutput.slice(noticeIndex);
-    expect(notice).toContain(`/${taskId}/`);
-    expect(notice).toContain("-stdout.log");
-
-    // 全量文件确实存在且完整：说明里指的路径不是空头支票（800 行一行不少）。
-    const fullPath = readFullPathFromNotice(notice);
+    // 既然取到了全文，就不能再说「只是开头部分」。
+    expect(beforeOutput).not.toContain("命令输出过长");
+    // 导出结果必须与磁盘上的完整文件逐字一致：证明取回的是原件而不是别的东西。
+    // outputBody 里除了正文还有结构件（「输出」小标题、开/闭代码块的围栏行），比较前先剥掉。
+    const fullPath = await readBashOutputFilePath(taskId, "toolu_e2e_export_markdown_bash");
     const fullOutput = await readFile(fullPath, "utf8");
     expect(countOutputLines(fullOutput)).toBe(OUTPUT_LINE_COUNT);
-    expect(fullOutput).toContain(OUTPUT_TAIL_MARKER);
+    // 两边都去掉首尾空白再比：流式代码块闭合前会补一个换行（与既有的工具原件流式路径同一形态），
+    // 所以导出正文比原文件多一个末尾空行；这里要证明的是内容逐字一致，不是末尾换行符的个数。
+    const fencedBody = normalizeLineEndings(extractFencedBody(outputBody));
+    const want = normalizeLineEndings(fullOutput.trimEnd());
+    expect(fencedBody.trimEnd()).toBe(want);
 
     // 成功 toast 出现；全程不弹保存对话框（对话框会让导出卡在等待，文件不会落地）。
     await waitForToastContainingPrefix("已导出「");
@@ -202,7 +215,78 @@ describe("会话导出为 Markdown E2E", () => {
     expect(filesAfter.filter((name) => name.endsWith(".md"))).toEqual([exported.name]);
     // 没有遗留半份临时文件。
     expect(filesAfter.filter((name) => name.endsWith(TEMP_FILE_SUFFIX))).toEqual([]);
-    expect(countOutputLines(await readFile(exported.path, "utf8"))).toBe(headLineCount);
+    expect(countOutputLines(await readFile(exported.path, "utf8"))).toBe(OUTPUT_LINE_COUNT);
+  });
+
+  it("输出文件被系统清理后再导出：回退为开头部分并如实标注，导出不失败", async function () {
+    this.timeout(CASE_TIMEOUT_MS);
+
+    await prepareV4ConversationE2E();
+    await setRendererLocale("zh-CN");
+    await ensureToolCrossProductFullAccessMode();
+    // 首轮用本用例自己的夹具 export-markdown-seed-gone（按 GONE 标记匹配）：export-markdown-seed 带
+    // maxMatches: 1，已被上一个用例消费，同一个 prompt 再发一次会 Missing Fixture → 500 → turn.failed
+    // （全量跑稳定复现、单独跑不复现，就是因为它）。final 夹具没有次数上限，按请求体里的 SEED 标记 +
+    // 工具调用 ID 匹配，所以 prompt 里两个标记都要带。
+    await sendV4Prompt(
+      `${SEED_MARKER} ${GONE_MARKER}: run the large output command once, then reply with "${DONE_MARKER}".`,
+    );
+    // 只等 assistant 行：prompt 里也带着回复标记的字面量。
+    await waitForV4AssistantMessageContaining(DONE_MARKER, 60_000);
+    await waitForV4ConversationState(
+      (snapshot) =>
+        snapshot.state === "idle" &&
+        snapshot.queueCount === 0 &&
+        Boolean(snapshot.sessionId && snapshot.sessionId !== "draft"),
+      "文件清理 case 没有回到 idle 并绑定正式 session",
+      45_000,
+    );
+    const taskId = (await getV4PaneSnapshot()).sessionId;
+    if (!taskId || taskId === "draft") {
+      throw new Error(`文件清理 case 缺少 taskId: ${String(taskId)}`);
+    }
+
+    // 模拟系统清理临时目录：把这次工具调用的输出文件删掉。路径从隔离会话库读（只读打开）。
+    const outputPath = await readBashOutputFilePath(taskId, "toolu_e2e_export_markdown_bash");
+    await rm(outputPath, { force: true });
+
+    const downloadsDir = await readMainDownloadsDir();
+    const isolatedHome = process.env.ZCODE_E2E_HOME_DIR;
+    if (!isolatedHome) {
+      throw new Error("文件清理 case 缺少 ZCODE_E2E_HOME_DIR，无法确认下载目录已隔离");
+    }
+    expect(isPathInside(downloadsDir, isolatedHome)).toBe(true);
+    // 同一 spec 里前一个用例导出的文件还在下载目录里：这里只认本会话的那一个。
+    expect(await listOwnExportFiles(downloadsDir, taskId)).toEqual([]);
+
+    await exportThroughTaskContextMenu(taskId);
+    // 读不到文件不是失败：导出照常落盘，只是内容回退。
+    const exportedPath = await waitForOwnedExportFile(downloadsDir, taskId);
+    const markdown = await readFile(exportedPath, "utf8");
+    await waitForToastContainingPrefix("已导出「");
+    // 读不到输出文件不是失败：不能出现「导出失败：…」的 toast。
+    // getToastMessages 返回字符串数组，要用「任一条以该前缀开头」来判，不能用 toContain（那是整串相等）。
+    const toastMessages = await getToastMessages();
+    expect(toastMessages.some((message) => message.startsWith("导出失败"))).toBe(false);
+
+    const toolStart = markdown.indexOf("工具调用: Bash");
+    const outputLabelIndex = markdown.indexOf("**输出**", toolStart);
+    const assistantStart = markdown.indexOf("### 助手", toolStart);
+    expect(toolStart).toBeGreaterThanOrEqual(0);
+    expect(outputLabelIndex).toBeGreaterThan(toolStart);
+    expect(assistantStart).toBeGreaterThan(outputLabelIndex);
+    const beforeOutput = markdown.slice(toolStart, outputLabelIndex);
+    const outputBody = markdown.slice(outputLabelIndex, assistantStart);
+
+    // 回退为开头部分：行数大于 0 且不足 800，尾部标记不在（它只在完整文件里）。
+    const lineCount = countOutputLines(outputBody);
+    expect(lineCount).toBeGreaterThan(0);
+    expect(lineCount).toBeLessThan(OUTPUT_LINE_COUNT);
+    expect(outputBody).toContain(OUTPUT_HEAD_MARKER);
+    expect(outputBody).not.toContain(OUTPUT_TAIL_MARKER);
+    // 既然只是开头，就必须在输出之前如实说明——既说明只是开头，也说明完整文件已不在本机。
+    expect(beforeOutput).toContain("命令输出过长，以下只是开头部分");
+    expect(beforeOutput).toContain(BASH_OUTPUT_FILE_GONE);
   });
 
   it("长正文后的超大图片：分块不超单片上限，图片内嵌且与原件逐字一致", async function () {
@@ -281,7 +365,174 @@ describe("会话导出为 Markdown E2E", () => {
       (await listDirectory(downloadsDir)).filter((name) => name.endsWith(TEMP_FILE_SUFFIX)),
     ).toEqual([]);
   });
+
+  it("后台命令的输出：命令已结束的行也能取回完整输出", async function () {
+    this.timeout(CASE_TIMEOUT_MS);
+
+    await prepareV4ConversationE2E();
+    await setRendererLocale("zh-CN");
+    await ensureToolCrossProductFullAccessMode();
+    // 模型发一次 run_in_background 的 Bash 调用；回放夹具给的是后台启动回执。
+    await sendV4Prompt(`${BACKGROUND_MARKER}: start the background command once, then reply with "${BACKGROUND_REPLY}".`);
+    await waitForV4AssistantMessageContaining(BACKGROUND_REPLY, 60_000);
+    await waitForV4ConversationState(
+      (snapshot) =>
+        snapshot.state === "idle" &&
+        snapshot.queueCount === 0 &&
+        Boolean(snapshot.sessionId && snapshot.sessionId !== "draft"),
+      "后台命令轮没有回到 idle 并绑定正式 session",
+      45_000,
+    );
+    const taskId = (await getV4PaneSnapshot()).sessionId;
+    if (!taskId || taskId === "draft") {
+      throw new Error(`后台命令 case 缺少 taskId: ${String(taskId)}`);
+    }
+
+    // 后台命令的输出文件从启动起就在写：等它写出结束标记再导出，否则断言的是半截输出。
+    // （命令还在跑时导出会走「仍在运行」分支并如实标注，那是另一条路径，本用例不测它。）
+    const bgOutputPath = await readBashOutputFilePath(taskId, "toolu_e2e_export_markdown_bg");
+    await waitUntilAsync(async () => (await readFile(bgOutputPath, "utf8")).includes(BACKGROUND_TAIL), 30_000);
+
+    const downloadsDir = await readMainDownloadsDir();
+    await exportThroughTaskContextMenu(taskId);
+    const exportedPath = await waitForOwnedExportFile(downloadsDir, taskId);
+    const markdown = await readFile(exportedPath, "utf8");
+    await waitForToastContainingPrefix("已导出「");
+
+    // 命令已结束：协议行上的 text 是完成摘要（product-projection 的 applyBackgroundTaskNotificationBlock
+    // 在通知那一轮按 tool-use-id 把工具行的 output 换成了它；启动回执只在命令运行期间可见）。
+    // 这句原样保留——它是这次调用的终态事实……
+    const toolStart = markdown.indexOf("工具调用: Bash");
+    const outputLabelIndex = markdown.indexOf("**输出**", toolStart);
+    const assistantStart = markdown.indexOf("### 助手", toolStart);
+    expect(toolStart).toBeGreaterThanOrEqual(0);
+    expect(outputLabelIndex).toBeGreaterThan(toolStart);
+    expect(assistantStart).toBeGreaterThan(outputLabelIndex);
+    expect(markdown.slice(toolStart, assistantStart)).toContain(
+      'Background command "background lines" completed (exit code 0)',
+    );
+    // ……完整输出跟在后面：40 行一行不少、首尾标记都在，且与磁盘上的文件逐字一致。
+    const outputBody = markdown.slice(outputLabelIndex, assistantStart);
+    expect(outputBody).toContain(BACKGROUND_HEAD);
+    expect(outputBody).toContain(BACKGROUND_TAIL);
+    expect(outputBody.match(/^bg-line-\d{3}$/gmu)?.length).toBe(BACKGROUND_LINE_COUNT);
+    const fenced = normalizeLineEndings(extractFencedBody(outputBody));
+    const original = normalizeLineEndings(await readFile(bgOutputPath, "utf8"));
+    expect(fenced.trimEnd()).toBe(original.trimEnd());
+    // 命令已经跑完，所以不该出现「仍在运行」的标注，也不该说文件不在。
+    expect(markdown.slice(toolStart, assistantStart)).not.toContain("仍在运行");
+    expect(markdown.slice(toolStart, assistantStart)).not.toContain(BASH_OUTPUT_FILE_GONE);
+  });
+
+  it("图片文件被清理后再导出：不再静默少一张图，清单行下写明未能内嵌", async function () {
+    this.timeout(CASE_TIMEOUT_MS);
+
+    await prepareV4ConversationE2E();
+    await setRendererLocale("zh-CN");
+    await ensureToolCrossProductFullAccessMode();
+    const png = buildLargePng();
+    const imageFileName = `export-image-gone-${Date.now()}.png`;
+    await setV4ComposerText(`${IMAGE_GONE_MARKER}: describe the image, then end with "${IMAGE_GONE_REPLY}".`);
+    await pasteV4ComposerImageAttachment(imageFileName, { base64: png.base64 });
+    await clickV4Send();
+    await waitForV4AssistantMessageContaining(IMAGE_GONE_REPLY, 60_000);
+    await waitForV4ConversationState(
+      (snapshot) => snapshot.state === "idle" && snapshot.queueCount === 0,
+      "图片被清理轮发送完成后没有回到 idle",
+      60_000,
+    );
+    const taskId = (await getV4PaneSnapshot()).sessionId;
+    if (!taskId || taskId === "draft") {
+      throw new Error(`图片被清理 case 缺少 taskId: ${String(taskId)}`);
+    }
+    // 等图片真正挂到 user 行上，附件引用就绪后导出才会去读它。
+    await waitForV4RowAttachments(60_000, [imageFileName]);
+
+    // 模拟系统清理：把这张图在 artifact store 里的文件删掉。路径按产品同一规则定位——
+    // <数据根>/cli/artifacts/<会话目录>/ 下文件名含 artifactId 的那一个（见 locateArtifactFile）。
+    const attachmentUri = await readImageAttachmentUri(taskId);
+    const artifactId = decodeURIComponent(attachmentUri.split("/").at(-1) ?? "");
+    const isolatedHome = process.env.ZCODE_E2E_HOME_DIR;
+    if (!isolatedHome) {
+      throw new Error("图片被清理 case 缺少 ZCODE_E2E_HOME_DIR，无法定位隔离数据根");
+    }
+    const artifactFile = await findArtifactFileContainingId(isolatedHome, taskId, artifactId);
+    await rm(artifactFile, { force: true });
+
+    const downloadsDir = await readMainDownloadsDir();
+    expect(isPathInside(downloadsDir, isolatedHome)).toBe(true);
+    await exportThroughTaskContextMenu(taskId);
+    // 图片读不到不是失败：导出照常落盘。
+    const exportedPath = await waitForOwnedExportFile(downloadsDir, taskId);
+    const markdown = await readFile(exportedPath, "utf8");
+    await waitForToastContainingPrefix("已导出「");
+
+    // 清单行还在（记录这次调用带了什么附件）……
+    expect(markdown).toContain(imageFileName);
+    // ……下面紧跟一行「未能内嵌」及原因；没有 data URL（没有把缩略图或占位当成原图）。
+    expect(markdown).toContain(IMAGE_NOT_EMBEDDED);
+    expect(markdown).not.toContain(`![${imageFileName}](data:image/png;base64,`);
+    // 不能出现「导出失败」的 toast。
+    const toastMessages = await getToastMessages();
+    expect(toastMessages.some((message) => message.startsWith("导出失败"))).toBe(false);
+  });
 });
+
+/** 轮询等到异步条件成立；用于「等后台命令把输出写完」这类没有 DOM 信号的等待。 */
+async function waitUntilAsync(check: () => Promise<boolean>, timeout: number): Promise<void> {
+  const deadline = Date.now() + timeout;
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error("异步条件在限定时间内未成立");
+    await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+  }
+}
+
+/**
+ * 只读打开隔离会话库，取这个会话里最新一条图片附件的引用 uri（zcode-artifact://<会话>/<artifactId>）。
+ * 附件在 part 表里是 type=file、mime=image/*，引用在 url 字段。
+ */
+async function readImageAttachmentUri(sessionId: string): Promise<string> {
+  const home = process.env.ZCODE_E2E_HOME_DIR;
+  if (!home) throw new Error("缺少 ZCODE_E2E_HOME_DIR，无法定位隔离会话库");
+  // 与 readBashOutputFilePath 同一位置：E2E 隔离 HOME 下的数据根是 .zcode。
+  const db = new DatabaseSync(join(home, ".zcode", "cli", "db", "db.sqlite"), { readOnly: true });
+  try {
+    const row = db
+      .prepare(
+        `select json_extract(data, '$.url') as url
+         from part
+         where session_id = ? and json_extract(data, '$.type') = 'file'
+           and json_extract(data, '$.mime') like 'image/%'
+         order by time_created desc limit 1`,
+      )
+      .get(sessionId) as { url?: unknown } | undefined;
+    if (typeof row?.url !== "string" || !row.url.startsWith("zcode-artifact://")) {
+      throw new Error(`会话 ${sessionId} 里没有找到图片附件的引用`);
+    }
+    return row.url;
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * 在 artifact store 的会话目录里找文件名含 artifactId 的文件（与产品 locateArtifactFile 同一规则）。
+ * artifact store 的根是 <数据根>/cli/artifacts（见 create-app 的 createNodeToolArtifactStore）。
+ */
+async function findArtifactFileContainingId(home: string, sessionId: string, artifactId: string): Promise<string> {
+  if (!artifactId) throw new Error("artifactId 为空，无法定位附件文件");
+  const sessionDir = join(
+    home,
+    ".zcode",
+    "cli",
+    "artifacts",
+    sessionId.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 120) || "unknown",
+  );
+  const match = (await readdir(sessionDir)).find((entry) => entry.includes(artifactId));
+  if (!match) throw new Error(`artifact store 的 ${sessionDir} 下没有含 ${artifactId} 的文件`);
+  return join(sessionDir, match);
+}
+
 
 /** 从 case 夹具里读出某条响应的文本（与 wdio 回放服务读的是同一个文件）。 */
 async function readFixtureReplyText(fixtureId: string): Promise<string> {
@@ -504,14 +755,58 @@ async function renameSessionReplacingInput(taskId: string, title: string): Promi
   await input.waitForExist({ reverse: true, timeout: 15_000 });
 }
 
-/** 截断说明是「…完整输出保存在本机：{path}」；冒号后到行尾就是全量文件路径。 */
-function readFullPathFromNotice(notice: string): string {
-  const marker = "完整输出保存在本机：";
-  const index = notice.indexOf(marker);
-  if (index < 0) throw new Error(`截断说明里找不到路径标记: ${JSON.stringify(notice)}`);
-  const path = notice.slice(index + marker.length).split("\n")[0]?.trim();
-  if (!path) throw new Error(`截断说明里的路径为空: ${JSON.stringify(notice)}`);
-  return path;
+/**
+ * 从隔离 HOME 的会话库里读出一次工具调用的 Bash 输出文件路径（只读打开）。
+ * 路径由执行器写在 part 的 state.metadata.serialization.artifactPath 上——它一直在写，只是导出以前不读。
+ * 用例用它拿到磁盘上的原件做逐字比对，以及模拟「文件被系统清理」。
+ */
+async function readBashOutputFilePath(sessionId: string, toolCallId: string): Promise<string> {
+  const isolatedHome = process.env.ZCODE_E2E_HOME_DIR;
+  if (!isolatedHome) {
+    throw new Error("导出 case 缺少 ZCODE_E2E_HOME_DIR，无法定位隔离会话库");
+  }
+  const dbPath = join(isolatedHome, ".zcode", "cli", "db", "db.sqlite");
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const row = db
+      .prepare(
+        `SELECT json_extract(data, '$.state.metadata.serialization.artifactPath') AS artifact_path
+           FROM part
+          WHERE session_id = ? AND json_extract(data, '$.type') = 'tool'
+            AND json_extract(data, '$.callID') = ?`,
+      )
+      .get(sessionId, toolCallId) as { artifact_path?: string } | undefined;
+    const path = row?.artifact_path;
+    if (!path) {
+      throw new Error(
+        `会话库里没有这次工具调用的输出文件路径: sessionId=${sessionId} toolCallId=${toolCallId}`,
+      );
+    }
+    return path;
+  } finally {
+    db.close();
+  }
+}
+
+/** 逐字比对前统一换行：导出的代码块以换行收尾，磁盘文件可能没有。 */
+function normalizeLineEndings(text: string): string {
+  return text.replaceAll("\r\n", "\n");
+}
+
+/**
+ * 从「输出」小标题开始的那一段里取出流式代码块的正文：第一个开围栏行之后、最后一个闭围栏行之前。
+ * 围栏是 128 根反引线（远超任何正文里可能出现的长度），所以按「整行只含反引线」识别，
+ * 不会误切到正文里用户内容自带的 ``` 。
+ */
+function extractFencedBody(section: string): string {
+  const FENCE_PREFIX = "`".repeat(64);
+  const lines = normalizeLineEndings(section).split("\n");
+  const isFenceLine = (line: string) => line.trim().startsWith(FENCE_PREFIX);
+  const open = lines.findIndex((line) => isFenceLine(line));
+  const close = lines.findLastIndex((line) => isFenceLine(line));
+  expect(open).toBeGreaterThan(-1);
+  expect(close).toBeGreaterThan(open);
+  return lines.slice(open + 1, close).join("\n");
 }
 
 /** 成功 toast 的文案含会话标题，按前缀匹配；超时信息带上当前 toast 便于定位。 */

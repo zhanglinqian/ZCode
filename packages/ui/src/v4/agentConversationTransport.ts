@@ -35,6 +35,8 @@ import {
   type V4ConversationResyncResult,
   type V4ConversationToolOutputReadParams,
   type V4ConversationToolOutputReadResult,
+  type V4ConversationBashOutputReadParams,
+  type V4ConversationBashOutputReadResult,
 } from "@zcode/shared/zcode-protocol-v4";
 import type { ConversationTransport } from "@/v4/transport.js";
 import { ensureAgentV4ConnectionHandshake } from "@/v4/agentV4ConnectionHandshake.js";
@@ -65,6 +67,7 @@ type ConversationV4AgentService = Pick<
   | "queryConversationCommandsV4"
   | "conversationRowsRangeV4"
   | "conversationToolOutputReadV4"
+  | "conversationBashOutputReadV4"
   | "conversationPlansV4"
   | "conversationWorkflowRunEventsV4"
   | "conversationWorkflowRunsV4"
@@ -502,6 +505,21 @@ export function createAgentConversationTransport(
     ): Promise<V4ConversationToolOutputReadResult> {
       await ensureHandshake();
       return agentService.conversationToolOutputReadV4({
+        ...workspace,
+        sessionId: params.sessionId,
+        toolCallId: params.toolCallId,
+        offset: params.offset,
+        limit: params.limit,
+      });
+    },
+    // Bash 完整输出文件的分片（会话导出）：与上一条同一姿态——只读、无状态、不建订阅。
+    // 调用方只传 toolCallId；输出文件路径由 CLI 从会话库取并校验，这里从不经手路径。
+    // 旧 CLI 不认识这个方法，会抛 method-not-found：由调用方（导出器）降级为导出开头部分。
+    async bashOutputRead(
+      params: V4ConversationBashOutputReadParams,
+    ): Promise<V4ConversationBashOutputReadResult> {
+      await ensureHandshake();
+      return agentService.conversationBashOutputReadV4({
         ...workspace,
         sessionId: params.sessionId,
         toolCallId: params.toolCallId,

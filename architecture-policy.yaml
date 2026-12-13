@@ -2955,4 +2955,5 @@ exceptions:
       - packages/ui/src/conversation-export/saveConversationExport.ts
       - packages/ui/src/conversation-export/useConversationExport.ts
       - packages/desktop/src/main/exportFileTransaction.ts
-    reason: 会话导出为 Markdown（documents/方案设计/会话导出Markdown方案.md）。UI 侧六个文件是只读的取数编排与纯函数渲染，经既有的 acquireWorkspaceConnection 与 v4/conversation/rowsRange、toolOutputRead、attachmentReadRange 取数，入口挂在既有的 TaskActionMenuContent 与分组侧栏菜单上，不新增状态 owner；main 侧 exportFileTransaction 是分块写入事务，形状照附件上传的 begin/chunk/commit/abort，与既有 desktopSaveFile.ts 同目录。接管 packages/ui/src 与 packages/desktop/src/main 两个未受管模块各自需要独立的边界重构，不属于本次范围。
+      - apps/zcode-cli/packages/adapters/src/exec/bash-output-path.ts
+    reason: 会话导出为 Markdown（documents/方案设计/会话导出Markdown方案.md）。UI 侧六个文件是只读的取数编排与纯函数渲染，经既有的 acquireWorkspaceConnection 与 v4/conversation/rowsRange、toolOutputRead、attachmentReadRange 取数，入口挂在既有的 TaskActionMenuContent 与分组侧栏菜单上，不新增状态 owner；main 侧 exportFileTransaction 是分块写入事务，形状照附件上传的 begin/chunk/commit/abort，与既有 desktopSaveFile.ts 同目录。接管 packages/ui/src 与 packages/desktop/src/main 两个未受管模块各自需要独立的边界重构，不属于本次范围。 本次增量（只读全量导出）新增 adapters/src/exec/bash-output-path.ts：Bash 完整输出的路径三道形态校验（会话目录名 / 文件名 / realpath 后的根）与按字节范围分片读，供 v4/conversation/bashOutputRead 的宿主端调用；与执行器的 sanitizePathSegment 同目录、复用它，不新增模块边界，接管整个 zcode-cli 不在本次范围内。

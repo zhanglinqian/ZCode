@@ -16,8 +16,10 @@ import type { ConversationAttachmentReadParams, ConversationTransport } from "@/
 import {
   STREAMED_ARTIFACT_FENCE,
   STREAMED_ARTIFACT_PLACEHOLDER,
+  imageKey,
   renderConversationRows,
   type ConversationExportLabels,
+  type ImageEmbedFailure,
   type RenderedToolContent,
 } from "./renderConversationMarkdown.js";
 
@@ -43,6 +45,11 @@ export interface ConversationExportCollectLabels extends ConversationExportLabel
   subagentOmitted: string;
   /** 工具原件读到一半消失，下面的内容不完整。 */
   outputPartiallyLost: string;
+  /**
+   * 后台命令的输出文件在读取期间仍在增长：命令没跑完就不存在「完整输出」，
+   * 这里写明导出里的是截至导出时刻的内容。无占位符。
+   */
+  bashOutputStillRunning: string;
 }
 
 export interface ConversationExportRequest {
@@ -59,7 +66,7 @@ export interface ConversationExportRequest {
 /** 导出器对传输面的依赖（= ConversationTransport 的只读子集，便于测试注入）。 */
 export type ConversationExportTransport = Pick<
   ConversationTransport,
-  "rowsRange" | "toolOutputRead" | "attachmentReadRange"
+  "rowsRange" | "toolOutputRead" | "bashOutputRead" | "attachmentReadRange"
 >;
 
 /** 取数失败、或会话在重试上限内持续变化。调用方据此中止并清理临时文件。 */
@@ -179,8 +186,10 @@ async function loadAllRowsOnce(
  * - unavailable：**一块都没让出**就发现读不到（首块即 unavailable / 空原件 0 字节除外）。
  *   此时调用方还没写出任何东西，可以整行改按「不可恢复」渲染。
  * - lost：已经让出部分正文后原件消失。此时代码块已开头，调用方必须把围栏闭合并标注。
+ * - growing（仅 Bash 输出文件）：读到了导出时刻的末尾，但读取期间文件还在变长——后台命令
+ *   没跑完就不存在「完整输出」。调用方闭合围栏并如实标注「截至导出时刻」。
  */
-type ArtifactStreamResult = "complete" | "unavailable" | "lost";
+type ArtifactStreamResult = "complete" | "unavailable" | "lost" | "growing";
 
 /**
  * 读完整一个工具输出原件，每取回一块就解码让出（调用方立刻写盘，不在内存里攒整份）。
@@ -250,6 +259,125 @@ async function* streamToolArtifact(
   }
 }
 
+/**
+ * 后台命令在协议行上的两种形态的共同特征。只决定**是否发起一次查询**，读不读得到完全由 CLI 侧的
+ * 授权与路径校验决定，所以判据不准的最坏结果是多一次返回 unavailable 的往返，不会读错东西。
+ *
+ * 为什么是两个而不是一个——同一个后台命令，协议行上的 text 会随时间变：
+ *   - 命令还在跑：启动回执，含「Output is being written to: <路径>」
+ *     （core/src/tool/handlers/bash-model-content.ts 的 formatBackgroundOutputPaths，唯一来源、无变体）
+ *   - 命令结束后：**被换成完成摘要**，以「Background command "」开头
+ *     （product-projection.ts 的 applyBackgroundTaskNotificationBlock：通知那一轮按 tool-use-id 找到
+ *     工具行并整个覆盖它的 output；摘要有 completed / failed / was stopped / state was lost 四种）。
+ *
+ * ⚠ 第二种是常态：用户导出时会话里的后台命令基本都已结束。早先只认第一种，是因为统计的是
+ * **会话库**里的 part.output（append-only，保留启动回执），而导出读的是**协议行**——两者不是同一份数据。
+ */
+const BACKGROUND_RECEIPT_MARKER = "Output is being written to: ";
+const BACKGROUND_SUMMARY_PREFIX = 'Background command "';
+
+/** 读完整一个 Bash 调用的输出文件，每取回一块就解码让出；语义与 streamToolArtifact 相同。 */
+async function* streamBashOutput(
+  transport: ConversationExportTransport,
+  scope: ConversationExportScope,
+  sessionId: string,
+  toolCallId: string,
+  signal?: AbortSignal,
+): AsyncGenerator<string, ArtifactStreamResult, void> {
+  let offset = 0;
+  let totalBytes: number | undefined;
+  let grewDuringRead = false;
+  const decoder = new TextDecoder();
+  for (;;) {
+    signal?.throwIfAborted();
+    const chunk = await transport.bashOutputRead({
+      ...scopeParams(scope),
+      sessionId,
+      toolCallId,
+      offset,
+      limit: READ_CHUNK_BYTES,
+    });
+    signal?.throwIfAborted();
+    if (chunk.state === "unavailable") {
+      // 首块就读不到：调用方尚未写出任何东西，可整行改按「不可恢复」渲染。
+      // 中途才读不到：部分正文已写出、代码块已开头，调用方需闭合围栏并标注。
+      // 后台命令还在跑时文件会持续变长，totalBytes 随之变——那不是不一致，见下方判断。
+      return offset === 0 ? "unavailable" : "lost";
+    }
+    // schema 把 chunk 的四个字段都声明成 optional（由 superRefine 保证 chunk 态在场），
+    // 这里一次收窄成局部常量，下面的比较与赋值都不再面对 undefined。
+    const { dataBase64, totalBytes: declaredTotalBytes, nextOffset: declaredNextOffset } = chunk;
+    if (
+      typeof dataBase64 !== "string" ||
+      typeof declaredTotalBytes !== "number" ||
+      declaredNextOffset === undefined
+    ) {
+      throw new ConversationExportCollectError(
+        "bash_output_malformed_chunk",
+        "Bash output chunk is missing required fields",
+      );
+    }
+    totalBytes ??= declaredTotalBytes;
+    const bytes = decodeBase64(dataBase64);
+    const nextOffset = offset + bytes.byteLength;
+    if (declaredTotalBytes < totalBytes) {
+      throw new ConversationExportCollectError(
+        "bash_output_changed_during_read",
+        "Bash output file shrank while reading",
+      );
+    }
+    // 读取期间文件变长 = 后台命令还在跑（导出允许在任务运行中进行）。不抛错也不去追：
+    // 命令没结束就不存在「完整输出」，这里读到导出时刻的末尾为止，由调用方如实标注。
+    if (declaredTotalBytes > totalBytes) grewDuringRead = true;
+    totalBytes = declaredTotalBytes;
+    if (declaredNextOffset !== null && declaredNextOffset !== nextOffset) {
+      throw new ConversationExportCollectError(
+        "bash_output_offset_mismatch",
+        "Bash output chunk offset mismatch",
+      );
+    }
+    const text = decoder.decode(bytes, { stream: true });
+    if (text) yield text;
+    if (declaredNextOffset === null) {
+      const tail = decoder.decode();
+      if (tail) yield tail;
+      return grewDuringRead ? "growing" : "complete";
+    }
+    if (bytes.byteLength === 0) {
+      throw new ConversationExportCollectError(
+        "bash_output_empty_chunk",
+        "Bash output returned an empty chunk",
+      );
+    }
+    offset = declaredNextOffset;
+  }
+}
+
+/**
+ * 这一行工具调用是否该去取 Bash 的完整输出，以及用哪个查询。只在终态判定（进行中的行还没有
+ * 完整的输出事实）。顺序有讲究：
+ *   1. 行上带原件定位键的，走既有的 toolOutputRead——那是更早落地、覆盖 artifact store 原件的路径，
+ *      Bash 行若有 artifactUri 也属于它（库里确有 90 条这样的记录），优先级最高，行为保持不变。
+ *   2. 前台大输出：display.kind === "bash_output" 且 truncated（输出超过了落盘阈值，才有文件）。
+ *   3. 后台命令（没有 bash_output display）：行上 text 是启动回执（含「Output is being written to:」）
+ *      或完成摘要（以「Background command "」开头）——见上面两个常量的说明。
+ * 30 KB 以内的前台命令从不落盘（persistOutput = on_truncate），库里没有路径也没有文件；它们的全文
+ * 本来就在行上，所以不在上面的判据里——对它们发查询只会得到 unavailable（真实数据里占 96%）。
+ */
+function bashOutputSourceForTerminalRow(row: ToolCallRow): "display" | "receipt" | undefined {
+  if (!TERMINAL_TOOL_STATUSES.has(row.status) || row.toolName !== "Bash") return undefined;
+  const display = row.output?.display;
+  if (display?.kind === "bash_output" && display.truncated) return "display";
+  // 后台命令没有 display；有 display 的行不走这条（它的 text 是 <persisted-output> 模型包装）。
+  if (display === undefined) {
+    const text = row.output?.text ?? "";
+    if (text.includes(BACKGROUND_RECEIPT_MARKER) || text.startsWith(BACKGROUND_SUMMARY_PREFIX)) {
+      return "receipt";
+    }
+  }
+  return undefined;
+}
+
 /** 一行工具调用的原件导出方式。只在终态判定：进行中的行还没有完整的输出事实。 */
 function truncatedBytesForTerminalRow(row: ToolCallRow): number | undefined {
   const truncated = row.output?.truncated;
@@ -259,14 +387,17 @@ function truncatedBytesForTerminalRow(row: ToolCallRow): number | undefined {
 
 // ── 附件图片 ──
 
+type AttachmentReadOutcome = { dataUrl: string } | { failure: ImageEmbedFailure };
+
 /**
  * 分块读完一个图片附件，编成 data URL。图片必须整体内嵌，无法逐块直写，所以这一处攒在内存。
- * 读到一半发现不一致（大小/类型变了、offset 错位、空块）返回 undefined：不内嵌，不阻断导出。
+ * 读到一半发现不一致（大小/类型变了、offset 错位、空块）返回失败：不内嵌，不阻断导出——
+ * 但原因会带出去，由渲染器在该图片的清单行下写明，不再静默。
  */
 async function readAttachmentDataUrl(
   transport: ConversationExportTransport,
   params: ConversationAttachmentReadParams,
-): Promise<string | undefined> {
+): Promise<AttachmentReadOutcome> {
   let offset = 0;
   const parts: Uint8Array[] = [];
   let totalBytes: number | undefined;
@@ -288,11 +419,11 @@ async function readAttachmentDataUrl(
       (result.nextOffset !== null && result.nextOffset !== nextOffset) ||
       nextOffset > result.totalBytes
     ) {
-      return undefined;
+      return { failure: "inconsistent" };
     }
     parts.push(result.bytes);
     if (result.nextOffset === null) {
-      if (nextOffset !== totalBytes) return undefined;
+      if (nextOffset !== totalBytes) return { failure: "inconsistent" };
       const bytes = new Uint8Array(totalBytes);
       let writeOffset = 0;
       for (const part of parts) {
@@ -302,9 +433,9 @@ async function readAttachmentDataUrl(
       // base64 必须按字节算：btoa 只认 Latin-1 字符串。
       let binary = "";
       for (const byte of bytes) binary += String.fromCharCode(byte);
-      return `data:${mediaType};base64,${btoa(binary)}`;
+      return { dataUrl: `data:${mediaType};base64,${btoa(binary)}` };
     }
-    if (result.bytes.byteLength === 0) return undefined;
+    if (result.bytes.byteLength === 0) return { failure: "inconsistent" };
     offset = result.nextOffset;
   }
 }
@@ -316,8 +447,9 @@ async function collectImageDataUrls(
   sessionId: string,
   rows: readonly ConversationRow[],
   signal?: AbortSignal,
-): Promise<Map<string, string>> {
+): Promise<{ dataUrls: Map<string, string>; failures: Map<string, ImageEmbedFailure> }> {
   const dataUrls = new Map<string, string>();
+  const failures = new Map<string, ImageEmbedFailure>();
   for (const row of rows) {
     if (row.kind !== "userInput") continue;
     for (const [index, attachment] of (row.attachments ?? []).entries()) {
@@ -326,18 +458,25 @@ async function collectImageDataUrls(
       signal?.throwIfAborted();
       // 授权全在 CLI 侧：target 与 attachmentIndex 取自权威行本身，不是 renderer 自报。
       // entityId 在旧快照上缺省；缺省时不带 target，CLI 走 ref-only 兼容分支（图片在该分支内放行）。
-      const dataUrl = await readAttachmentDataUrl(transport, {
+      const outcome = await readAttachmentDataUrl(transport, {
         sessionId,
         ref: attachment.previewRef ?? attachment.ref,
         mediaType: attachment.mime,
         ...(row.entityId ? { target: { rowId: row.rowId, entityId: row.entityId } } : {}),
         attachmentIndex: index,
         ...(signal ? { signal } : {}),
-      }).catch(() => undefined);
-      if (dataUrl) dataUrls.set(`${row.rowId}\0${index}`, dataUrl);
+      }).catch((error: unknown): AttachmentReadOutcome => {
+        // 用户取消不是「图片读不到」：照常往上抛，让导出中止。
+        signal?.throwIfAborted();
+        void error;
+        return { failure: "unavailable" };
+      });
+      const key = imageKey(row.rowId, index);
+      if ("dataUrl" in outcome) dataUrls.set(key, outcome.dataUrl);
+      else failures.set(key, outcome.failure);
     }
   }
-  return dataUrls;
+  return { dataUrls, failures };
 }
 
 /** 把一片渲染结果按原件占位符切成 [头, 尾]；不含占位符时尾为空串。 */
@@ -386,14 +525,24 @@ export async function* collectConversationExport(
       rows.filter(isAssistantWorkRow),
     );
     const toolContent = new Map<string, RenderedToolContent>();
+    // 要去取 Bash 完整输出的行 → 它的判据来源（display / receipt）。读不到时才知道该回退成什么。
+    const bashOutputSources = new Map<string, "display" | "receipt">();
     for (const row of rows) {
       if (row.kind !== "toolCall") continue;
-      if (isRecoverableToolRow(row)) toolContent.set(row.toolCallId, { streamed: true });
-      else {
-        const truncatedUnavailableBytes = truncatedBytesForTerminalRow(row);
-        if (truncatedUnavailableBytes !== undefined) {
-          toolContent.set(row.toolCallId, { truncatedUnavailableBytes });
-        }
+      if (isRecoverableToolRow(row)) {
+        // 行上带原件定位键：走既有的 toolOutputRead，优先于 Bash 判据（见 bashOutputSourceForTerminalRow）。
+        toolContent.set(row.toolCallId, { streamed: true });
+        continue;
+      }
+      const bashOutputSource = bashOutputSourceForTerminalRow(row);
+      if (bashOutputSource !== undefined) {
+        // 先登记、不设任何标注：读得到就该干干净净地写全文，读不到再回退（见下方的流式分支）。
+        bashOutputSources.set(row.toolCallId, bashOutputSource);
+        continue;
+      }
+      const truncatedUnavailableBytes = truncatedBytesForTerminalRow(row);
+      if (truncatedUnavailableBytes !== undefined) {
+        toolContent.set(row.toolCallId, { truncatedUnavailableBytes });
       }
     }
     // 没配对到 Agent 行的 subagent 行：有 childSessionId 也无法按界面语义归位，原位写明。
@@ -402,7 +551,13 @@ export async function* collectConversationExport(
       if (row.kind !== "subagent" || claimedSubagentRowIds.has(row.rowId)) continue;
       orphanSubagentNotes.set(row.rowId, row.summaryText);
     }
-    const imageDataUrls = await collectImageDataUrls(transport, scope, sessionId, rows, signal);
+    const { dataUrls: imageDataUrls, failures: imageFailures } = await collectImageDataUrls(
+      transport,
+      scope,
+      sessionId,
+      rows,
+      signal,
+    );
 
     for (const piece of renderConversationRows({
       rows,
@@ -411,21 +566,71 @@ export async function* collectConversationExport(
       ...(depth === 1 ? { title: request.title, headerMeta: request.headerMeta } : {}),
       toolContent,
       imageDataUrls,
+      imageFailures,
       orphanSubagentNotes,
     })) {
       const { row } = piece;
-      if (row?.kind === "toolCall" && toolContent.get(row.toolCallId)?.streamed) {
-        const [head, tail] = splitAroundArtifactPlaceholder(piece.markdown);
-        const stream = streamToolArtifact(transport, scope, sessionId, row.toolCallId, signal);
-        let next = await stream.next();
+      // Bash 行：进循环前把渲染状态切到「全文待流式」，这样这一片的正文位置才是占位符。
+      const bashOutputSource =
+        row?.kind === "toolCall" ? bashOutputSources.get(row.toolCallId) : undefined;
+      const isStreamed =
+        row?.kind === "toolCall" && toolContent.get(row.toolCallId)?.streamed === true;
+      if (row?.kind === "toolCall" && (isStreamed || bashOutputSource !== undefined)) {
+        const toolCallId = row.toolCallId;
+        // Bash 行进循环时渲染状态还是空的（预扫描只登记、不设标注），当前这一片里没有占位符。
+        // 先把状态切到「全文待流式」，再单独重渲染这一行来取带占位符的 markdown。
+        let markdown = piece.markdown;
+        if (bashOutputSource !== undefined) {
+          toolContent.set(toolCallId, { bashOutputStreaming: true });
+          for (const rerendered of rerenderRow(
+            row,
+            rows,
+            depth,
+            toolContent,
+            imageDataUrls,
+            imageFailures,
+            orphanSubagentNotes,
+          )) {
+            markdown = rerendered.text;
+            break;
+          }
+        }
+        const [head, tail] = splitAroundArtifactPlaceholder(markdown);
+        const stream =
+          bashOutputSource === undefined
+            ? streamToolArtifact(transport, scope, sessionId, toolCallId, signal)
+            : streamBashOutput(transport, scope, sessionId, toolCallId, signal);
+        let next: IteratorResult<string, ArtifactStreamResult>;
+        try {
+          next = await stream.next();
+        } catch (error) {
+          signal?.throwIfAborted();
+          if (bashOutputSource === undefined) throw error;
+          // Bash 查询在首块就抛错：最常见的是旧 CLI 不认识这个方法（method-not-found）。
+          // 对导出来说这与「读不到」是同一个事实——按回退渲染，不让整次导出失败。
+          // 用户取消不走这里：上面的 throwIfAborted 已经把它重新抛出。
+          next = { done: true, value: "unavailable" };
+        }
         if (next.done) {
           // 一个正文片都没让出就结束了：unavailable（读不到）或 complete（空原件）。
           if (next.value === "unavailable") {
-            // 还什么都没写出 → 整行按「已截断、原件不可恢复」渲染，不留半截代码块。
-            toolContent.set(row.toolCallId, {
-              truncatedUnavailableBytes: truncatedBytesForTerminalRow(row),
-            });
-            yield* rerenderRow(row, rows, depth, toolContent, imageDataUrls, orphanSubagentNotes);
+            // 还什么都没写出 → 整行按「读不到」重新渲染，不留半截代码块。
+            if (bashOutputSource === undefined) {
+              toolContent.set(toolCallId, {
+                truncatedUnavailableBytes: truncatedBytesForTerminalRow(row),
+              });
+            } else {
+              toolContent.set(toolCallId, { bashOutputUnavailable: true });
+            }
+            yield* rerenderRow(
+              row,
+              rows,
+              depth,
+              toolContent,
+              imageDataUrls,
+              imageFailures,
+              orphanSubagentNotes,
+            );
             continue;
           }
           if (head) yield { text: head, continuation: false };
@@ -438,11 +643,15 @@ export async function* collectConversationExport(
             next = await stream.next();
             if (next.done) break;
           }
-          if (next.value === "lost") {
+          if (next.value === "lost" || next.value === "growing") {
             // 部分正文已写出、代码块已开头：闭合并标注，不让后面的文档被吞进代码块。
             yield { text: `\n${STREAMED_ARTIFACT_FENCE}\n`, continuation: true };
             yield {
-              text: `> ⚠ ${fill(labels.outputPartiallyLost, {})}`,
+              text: `> ⚠ ${
+                next.value === "growing"
+                  ? labels.bashOutputStillRunning
+                  : fill(labels.outputPartiallyLost, {})
+              }`,
               continuation: false,
             };
           } else if (tail) {
@@ -466,6 +675,7 @@ export async function* collectConversationExport(
     depth: number,
     toolContent: ReadonlyMap<string, RenderedToolContent>,
     imageDataUrls: ReadonlyMap<string, string>,
+    imageFailures: ReadonlyMap<string, ImageEmbedFailure>,
     orphanSubagentNotes: ReadonlyMap<number, string>,
   ): Generator<Draft, void, void> {
     // 复用逐行渲染器，只取这一行的那一片。它是 head 的延续（同一行内不空行）。
@@ -475,6 +685,7 @@ export async function* collectConversationExport(
       depth,
       toolContent,
       imageDataUrls,
+      imageFailures,
       orphanSubagentNotes,
     });
     for (const piece of iter) {

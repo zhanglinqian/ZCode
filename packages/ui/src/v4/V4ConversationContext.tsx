@@ -18,6 +18,8 @@ import type {
   V4ConversationFileRewindPreviewResult,
   V4ConversationToolOutputReadParams,
   V4ConversationToolOutputReadResult,
+  V4ConversationBashOutputReadParams,
+  V4ConversationBashOutputReadResult,
   V4ConversationWorkflowRunArtifactDataParams,
   V4ConversationWorkflowRunArtifactDataResult,
   V4ConversationWorkflowRunArtifactReadParams,
@@ -63,6 +65,10 @@ export interface V4ConversationContextValue {
   toolOutputRead(
     params: V4ConversationToolOutputReadParams,
   ): Promise<V4ConversationToolOutputReadResult>;
+  /** Bash 完整输出文件的字节，一次一块（≤ 512 KiB）；只读、无订阅所有权、从不传路径。 */
+  bashOutputRead(
+    params: V4ConversationBashOutputReadParams,
+  ): Promise<V4ConversationBashOutputReadResult>;
   /** workflow run 事件日志分页（详情页审计面）；只读、无状态、超时重发安全。 */
   workflowRunEvents(
     params: V4ConversationWorkflowRunEventsParams,
@@ -187,6 +193,8 @@ function ReadyV4ConversationProvider({
         transport.fileRewindPreview(params),
       toolOutputRead: (params: V4ConversationToolOutputReadParams) =>
         transport.toolOutputRead(params),
+      bashOutputRead: (params: V4ConversationBashOutputReadParams) =>
+        transport.bashOutputRead(params),
       workflowRunEvents: (params: V4ConversationWorkflowRunEventsParams) =>
         transport.workflowRunEvents(params),
       workflowRunArtifacts: (params: V4ConversationWorkflowRunArtifactsParams) =>
@@ -382,6 +390,8 @@ function ReadyV4PaneConversationProvider({
           lease.transport.fileRewindPreview(params),
         toolOutputRead: (params: V4ConversationToolOutputReadParams) =>
           lease.transport.toolOutputRead(params),
+        bashOutputRead: (params: V4ConversationBashOutputReadParams) =>
+          lease.transport.bashOutputRead(params),
         workflowRunEvents: (params: V4ConversationWorkflowRunEventsParams) =>
           lease.transport.workflowRunEvents(params),
         workflowRunArtifacts: (params: V4ConversationWorkflowRunArtifactsParams) =>

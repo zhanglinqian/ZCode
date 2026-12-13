@@ -299,6 +299,37 @@ export async function messageWithParts(
 }
 
 /**
+ * 取一次工具调用落在 part 上的输出文件路径（`state.metadata.serialization.artifactPath`）。只读。
+ *
+ * 会话导出取回 Bash 完整输出用（v4/conversation/bashOutputRead）：这个路径由执行器的
+ * serializeOutput 一直在写，只是此前没有读取方。按 session_id + callID 定位单条 part，
+ * 并且只 json_extract 这一个字段——不把工具输出正文读进 JS 堆（同 INDEX_PART_DATA 的理由）。
+ *
+ * 返回的路径**不能直接拿来读文件**：artifactPath 的回落值可能来自工具输出对象，
+ * 调用方必须先按会话 ID / 调用 ID / 合法根做形态校验（exec/bash-output-path.ts）。
+ * 同一调用有多条 part 时取最早的一条（重试会追加，首条即首次执行）。
+ */
+export function toolPartArtifactPath(
+  db: DatabaseSync,
+  input: { sessionID: SessionId; callID: string },
+): string | undefined {
+  const row = db
+    .prepare(
+      `
+      select json_extract(data, '$.state.metadata.serialization.artifactPath') as artifact_path
+      from part
+      where session_id = ? and json_extract(data, '$.type') = 'tool'
+        and json_extract(data, '$.callID') = ?
+      order by time_created, id
+      limit 1
+      `,
+    )
+    .get(input.sessionID, input.callID) as { artifact_path?: unknown } | undefined;
+  const path = row?.artifact_path;
+  return typeof path === "string" && path.length > 0 ? path : undefined;
+}
+
+/**
  * 有序 assistant 消息的块 part 按 blockIndex 稳定排序，消费方（V4 冷恢复、services、fork）拿到流顺序，
  * 而不是写库顺序（只读工具在流中写库，reasoning/text 在流结束后写库）。
  * 只在块 part 占用的位置之间重排；step-start、step-finish、file、截图等其他 part 位置不变。

@@ -24,7 +24,10 @@ import {
 } from "@zcode/adapters/config";
 import {
   createNodeExecutionAdapter,
+  readBashOutputFileRange,
   resolveEffectiveBashShellSelection,
+  resolveReadableBashOutputPath,
+  type BashOutputRoots,
 } from "@zcode/adapters/exec";
 import { createNodeFileSystemAdapter } from "@zcode/adapters/fs";
 import { createNodeWebFetchHttpClientAdapter } from "@zcode/adapters/http";
@@ -611,6 +614,12 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
       },
     }).guard(rawMcpPort);
     const ownsMcpPort = options.mcpPort === undefined && mcpPort !== undefined;
+    // Bash 输出文件的两个根。提出来是为了让「读回 Bash 输出」的路径校验与执行器写入时
+    // 用同一份值：校验函数只认调用方传入的根，不从环境变量反推（见 resolveReadableBashOutputPath）。
+    const bashOutputRoots: BashOutputRoots = {
+      outputRootDir: join(storageRoot, "cli", "exec"),
+      bashOutputTempDir: tmpdir(),
+    };
     const baseExecutionPort =
       options.executionPort ??
       createNodeExecutionAdapter({
@@ -620,8 +629,8 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
           noProxy: configResult.config.network.noProxy,
           caCertFile: configResult.config.network.caCertFile,
         },
-        outputRootDir: join(storageRoot, "cli", "exec"),
-        bashOutputTempDir: tmpdir(),
+        outputRootDir: bashOutputRoots.outputRootDir,
+        bashOutputTempDir: bashOutputRoots.bashOutputTempDir,
         processEnv: options.env ?? process.env,
       });
     // 本 app 只服务一个 session：它的子进程统一带上这个 session 的官方命令端点 env。
@@ -1633,6 +1642,43 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
                 totalBytes: chunk.totalBytes,
                 nextOffset: chunk.nextOffset,
               };
+            },
+          }),
+      // Bash 完整输出文件的分片读（会话导出）。与上一条同一个分层：授权在网关，本方法只按 id 读字节。
+      // 但这里连路径都不由调用方给——从会话库取 serialization.artifactPath 后必须过
+      // resolveReadableBashOutputPath 的三道形态校验才读（那个字段的回落值可能来自工具输出对象，
+      // 协议注释明确说过不能直接当读取依据）。
+      // 两个缺席条件：会话库没有按 id 取路径的方法；执行器是外部注入的（options.executionPort）——
+      // 那时拿不到它写入时用的两个根，校验无从谈起，宁可不注册也不能拿猜的根去比。
+      ...(typeof sessionStore.toolPartArtifactPath !== "function" || !ownsExecutionPort
+        ? {}
+        : {
+            readBashOutputFileRange: async (input: {
+              sessionId: SessionId;
+              toolCallId: string;
+              offset: number;
+              limit: number;
+            }) => {
+              const storedPath = await sessionStore.toolPartArtifactPath!({
+                sessionID: input.sessionId,
+                callID: input.toolCallId,
+              });
+              if (storedPath === undefined) return undefined;
+              const readablePath = await resolveReadableBashOutputPath(
+                storedPath,
+                { sessionId: input.sessionId, toolCallId: input.toolCallId },
+                bashOutputRoots,
+              );
+              if (readablePath === null) return undefined;
+              try {
+                return await readBashOutputFileRange(readablePath, {
+                  offset: input.offset,
+                  limit: input.limit,
+                });
+              } catch {
+                // 文件在「校验通过」和「打开」之间被系统清掉：对调用方就是读不到，不是故障。
+                return undefined;
+              }
             },
           }),
       // workflow run 的工作区 transcript：两条一起

@@ -267,6 +267,12 @@ export class ReplaceableConversationTransport implements ConversationTransport {
     return this.current.toolOutputRead(params);
   }
 
+  bashOutputRead(
+    params: Parameters<ConversationTransport["bashOutputRead"]>[0],
+  ): ReturnType<ConversationTransport["bashOutputRead"]> {
+    return this.current.bashOutputRead(params);
+  }
+
   onFrame(listener: FrameListener): () => void {
     this.frameListeners.add(listener);
     this.bindFrameListener();

@@ -751,6 +751,10 @@ export class ZCodeProtocolAgentServer {
       // 授权在网关（toolCallId 须在本会话权威投影里且行上带原件定位键）。
       case V4_METHODS.conversationToolOutputRead:
         return await this.requireV4Gateway().toolOutputRead(request.params);
+      // Bash 完整输出文件的分片（会话导出）。同样是只读 query、无状态、超时重发安全；
+      // 授权在网关（toolCallId 须在本会话权威投影里），调用方从不传路径。
+      case V4_METHODS.conversationBashOutputRead:
+        return await this.requireV4Gateway().bashOutputRead(request.params);
       // 附件只能走小 RPC transaction，禁止 full-data attachment/put 单行。
       case V4_METHODS.attachmentBegin:
         return await this.requireV4Gateway().attachmentBegin(request.params);

@@ -9735,6 +9735,13 @@ const zhCN: Record<string, string> = {
     "工具输出读到一半时原件已不可用，以下代码块内容不完整。",
   "conversationExport.label.outputBashTruncated":
     "命令输出过长，以下只是开头部分。完整输出保存在本机：{path}",
+  "conversationExport.label.bashOutputFileGone":
+    "命令输出过长，以下只是开头部分。完整输出文件已不在本机，无法取回。",
+  "conversationExport.label.bashOutputStillRunning":
+    "这个后台命令在导出时仍在运行，以下代码块是截至导出时刻的输出，不是完整输出。",
+  "conversationExport.label.imageNotEmbedded": "图片未能内嵌（{reason}）",
+  "conversationExport.label.imageFailureUnavailable": "附件文件已不在本机或无法读取",
+  "conversationExport.label.imageFailureInconsistent": "读取过程中文件内容发生了变化",
   "conversationExport.label.toolInProgress": "进行中",
   "conversationExport.label.toolError": "出错：{code} — {message}",
   "conversationExport.label.toolCancelled": "已取消",

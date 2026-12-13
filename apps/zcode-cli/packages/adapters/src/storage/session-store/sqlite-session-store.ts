@@ -835,6 +835,12 @@ export class SqliteSessionStore
     return messageRepository.messages(this.db, input);
   }
 
+  async toolPartArtifactPath(
+    input: { sessionID: SessionId; callID: string },
+  ): Promise<string | undefined> {
+    return messageRepository.toolPartArtifactPath(this.db, input);
+  }
+
   async saveSessionEntry(input: SessionEntryInfo): Promise<void> {
     this.throwBeforeWrite();
     return sessionEntryRepository.saveSessionEntry(this.db, input);

@@ -344,6 +344,7 @@ import type {
   ZCodeAgentConversationWorkflowRunArtifactDataParams,
   ZCodeAgentConversationWorkflowRunArtifactReadParams,
   ZCodeAgentConversationToolOutputReadParams,
+  ZCodeAgentConversationBashOutputReadParams,
   ZCodeAgentConversationWorkflowRunArtifactsParams,
   ZCodeAgentConversationWorkflowRunNodeResultParams,
   ZCodeAgentConversationWorkflowRunWorkspaceParams,
@@ -404,6 +405,7 @@ import {
   v4ConversationWorkflowRunArtifactDataResultSchema,
   v4ConversationWorkflowRunArtifactReadResultSchema,
   v4ConversationToolOutputReadResultSchema,
+  v4ConversationBashOutputReadResultSchema,
   v4ConversationWorkflowRunArtifactsResultSchema,
   v4ConversationWorkflowRunNodeResultResultSchema,
   v4ConversationWorkflowRunWorkspaceResultSchema,
@@ -7655,6 +7657,23 @@ export function createZCodeAgentService(
           limit: params.limit,
         },
         v4ConversationToolOutputReadResultSchema,
+      );
+    },
+
+    // 同上，只读 query。这里连路径都不经手：toolCallId 只用于在权威投影里查行，
+    // Bash 输出文件的路径由 CLI 从会话库读取并过形态校验后才读。
+    async conversationBashOutputReadV4(params: ZCodeAgentConversationBashOutputReadParams) {
+      const client = await getReadOnlyClient(params);
+      return client.request(
+        V4_METHODS.conversationBashOutputRead,
+        {
+          ...coldResumeWorkspace(params),
+          sessionId: params.sessionId,
+          toolCallId: params.toolCallId,
+          offset: params.offset,
+          limit: params.limit,
+        },
+        v4ConversationBashOutputReadResultSchema,
       );
     },
 

@@ -9,3 +9,5 @@ export type { ResolvedSpawnCommand } from "./execution-command.js";
 export type { NodeExecutionAdapterOptions } from "./execution-adapter-types.js";
 export { createNodeExecutionAdapter, NodeExecutionAdapter } from "./node-execution-adapter.js";
 export { decodeExecutionOutputBuffer } from "./outputEncoding.js";
+export { readBashOutputFileRange, resolveReadableBashOutputPath } from "./bash-output-path.js";
+export type { BashOutputFileRange, BashOutputRoots } from "./bash-output-path.js";

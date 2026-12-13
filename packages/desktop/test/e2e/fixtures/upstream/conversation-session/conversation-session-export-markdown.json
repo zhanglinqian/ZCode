@@ -58,6 +58,38 @@
       }
     },
     {
+      "id": "export-markdown-seed-gone",
+      "description": "会话导出 E2E 首段：调用一次 Bash 输出约 60 KB，超过 resultBudget，原件落 artifact store。",
+      "metadata": {
+        "kind": "main",
+        "timingPolicy": "fast-text",
+        "source": "synthetic",
+        "syntheticReason": "导出的核心链路是从 artifact store 流式读回工具输出原件；只有真实超过 maxModelBytes 的 Bash 输出才会走这条路。"
+      },
+      "maxMatches": 1,
+      "match": {
+        "method": "POST",
+        "pathIncludes": "/messages",
+        "lastUserMessageIncludes": [
+          "E2E_EXPORT_MD_GONE"
+        ],
+        "bodyExcludes": [
+          "Generate a concise title",
+          "CRITICAL: Respond with TEXT ONLY"
+        ]
+      },
+      "response": {
+        "statusCode": 200,
+        "toolUse": {
+          "id": "toolu_e2e_export_markdown_bash",
+          "name": "Bash",
+          "input": {
+            "command": "printf 'EXPORT_MD_OUTPUT_HEAD\\n'; for i in $(seq 1 800); do printf '%s %04d\\n' '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789' \"$i\"; done; printf 'EXPORT_MD_OUTPUT_TAIL\\n'"
+          }
+        }
+      }
+    },
+    {
       "id": "export-markdown-final",
       "description": "会话导出 E2E 工具结果回传后的最终回复。",
       "metadata": {
@@ -81,6 +113,92 @@
       "response": {
         "statusCode": 200,
         "text": "EXPORT_MD_DONE"
+      }
+    },
+    {
+      "id": "export-markdown-background-seed",
+      "description": "会话导出 E2E 首段：调用一次 Bash 输出约 60 KB，超过 resultBudget，原件落 artifact store。",
+      "metadata": {
+        "kind": "main",
+        "timingPolicy": "fast-text",
+        "source": "synthetic",
+        "syntheticReason": "导出的核心链路是从 artifact store 流式读回工具输出原件；只有真实超过 maxModelBytes 的 Bash 输出才会走这条路。"
+      },
+      "maxMatches": 1,
+      "match": {
+        "method": "POST",
+        "pathIncludes": "/messages",
+        "lastUserMessageIncludes": [
+          "E2E_EXPORT_MD_BACKGROUND"
+        ],
+        "bodyExcludes": [
+          "Generate a concise title",
+          "CRITICAL: Respond with TEXT ONLY"
+        ]
+      },
+      "response": {
+        "statusCode": 200,
+        "toolUse": {
+          "id": "toolu_e2e_export_markdown_bg",
+          "name": "Bash",
+          "input": {
+            "command": "printf 'EXPORT_MD_BG_HEAD\\n'; for i in $(seq 1 40); do printf 'bg-line-%03d\\n' \"$i\"; done; printf 'EXPORT_MD_BG_TAIL\\n'",
+            "run_in_background": true,
+            "description": "background lines"
+          }
+        }
+      }
+    },
+    {
+      "id": "export-markdown-background-final",
+      "description": "会话导出 E2E 工具结果回传后的最终回复。",
+      "metadata": {
+        "kind": "main",
+        "timingPolicy": "fast-text",
+        "source": "synthetic",
+        "syntheticReason": "固定收尾文案，让会话进入可导出的终态。"
+      },
+      "match": {
+        "method": "POST",
+        "pathIncludes": "/messages",
+        "bodyIncludes": [
+          "E2E_EXPORT_MD_BACKGROUND",
+          "toolu_e2e_export_markdown_bg"
+        ],
+        "bodyExcludes": [
+          "Generate a concise title",
+          "CRITICAL: Respond with TEXT ONLY"
+        ]
+      },
+      "response": {
+        "statusCode": 200,
+        "text": "EXPORT_MD_BACKGROUND_DONE"
+      }
+    },
+    {
+      "id": "export-markdown-image-gone-seed",
+      "description": "会话导出 E2E 首段：调用一次 Bash 输出约 60 KB，超过 resultBudget，原件落 artifact store。",
+      "metadata": {
+        "kind": "main",
+        "timingPolicy": "fast-text",
+        "source": "synthetic",
+        "syntheticReason": "导出的核心链路是从 artifact store 流式读回工具输出原件；只有真实超过 maxModelBytes 的 Bash 输出才会走这条路。"
+      },
+      "maxMatches": 1,
+      "match": {
+        "method": "POST",
+        "pathIncludes": "/messages",
+        "bodyIncludes": [
+          "E2E_EXPORT_MD_LOST_PICTURE"
+        ],
+        "bodyExcludes": [
+          "Generate a concise title",
+          "CRITICAL: Respond with TEXT ONLY"
+        ]
+      },
+      "response": {
+        "statusCode": 200,
+        "text": "EXPORT_MD_IMAGE_GONE_DONE"
       }
     },
     {

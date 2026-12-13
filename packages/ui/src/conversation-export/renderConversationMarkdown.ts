@@ -35,6 +35,17 @@ export interface ConversationExportLabels {
   outputTruncatedUnavailable: string;
   /** {path}；命令输出过长，协议只带有界头部，完整输出在本机的这个文件里 */
   outputBashTruncated: string;
+  /**
+   * Bash 完整输出取不回来时的标注（文件已被系统清理 / 当初就没有落盘 / 旧 CLI 不支持查询）。
+   * 前一句沿用 outputBashTruncated 的开头（「以下只是开头部分」），后面如实说明文件已不在。
+   */
+  bashOutputFileGone: string;
+  /** {reason}；附件图片读取失败，未内嵌到文档里 */
+  imageNotEmbedded: string;
+  /** imageNotEmbedded 的 {reason}：读取被拒或文件已不在 */
+  imageFailureUnavailable: string;
+  /** imageNotEmbedded 的 {reason}：读取过程中数据前后不一致 */
+  imageFailureInconsistent: string;
   toolInProgress: string;
   /** {code} {message} */
   toolError: string;
@@ -75,6 +86,13 @@ export interface ConversationExportLabels {
   /** {name} {type} {bytes} {sha256} */
   artifactEntry: string;
 }
+
+/**
+ * 图片没内嵌的原因。用稳定的分类键而不是原始错误文本：后者可能带本机路径，不该写进导出文档。
+ * - unavailable：读取被拒或文件不在了（CLI 抛错）。
+ * - inconsistent：读到一半数据前后不一致（大小或类型变了、offset 错位、空块）。
+ */
+export type ImageEmbedFailure = "unavailable" | "inconsistent";
 
 /** 文档结构：会话 #、轮 ##、角色 ###；子代理会话内各降一级（depth = 2 时轮 ###、角色 ####）。 */
 const TURN_HEADING_OFFSET = 1;
@@ -143,6 +161,17 @@ export interface RenderedToolContent {
    * （不经过渲染器、不在内存里攒整份）。编排层把这一行的渲染结果按占位符切成头/尾两段。
    */
   streamed?: boolean;
+  /**
+   * Bash 调用的完整输出由编排层经 v4/conversation/bashOutputRead 逐块直写（占位符机制同 streamed）。
+   * 与 streamed 分开记：两者的取数查询不同，且 Bash 行在 streamed 之下有自己的渲染分支（display）。
+   * 有值时不写 outputBashTruncated——下面紧跟的就是全文，那句「保存在本机」既多余又可能不实。
+   */
+  bashOutputStreaming?: boolean;
+  /**
+   * Bash 完整输出取不回来（文件已被系统清理 / 当初就没有落盘 / 旧 CLI 不支持查询）。
+   * 有值时仍写行上的开头部分，并如实标注完整输出已不在本机——不再说「保存在本机：{path}」。
+   */
+  bashOutputUnavailable?: boolean;
 }
 
 /**
@@ -171,6 +200,8 @@ export interface RenderConversationInput {
   toolContent?: ReadonlyMap<string, RenderedToolContent>;
   /** userInput 行内嵌的图片 data URL；键 = `${rowId}\0${attachmentIndex}`。 */
   imageDataUrls?: ReadonlyMap<string, string>;
+  /** 读取失败、未内嵌的图片及原因；键同上。有值时在该图片的清单行下写明，不静默。 */
+  imageFailures?: ReadonlyMap<string, ImageEmbedFailure>;
   /** 没配对到 Agent 工具行、也没有 childSessionId 可下钻的 subagent 行（rowId → 说明文字）。 */
   orphanSubagentNotes?: ReadonlyMap<number, string>;
 }
@@ -179,8 +210,20 @@ function isAssistantWorkRow(row: ConversationRow): row is AssistantWorkRow {
   return row.kind !== "turnHeader" && row.kind !== "userInput";
 }
 
-function imageKey(rowId: number, index: number): string {
+/**
+ * 图片在 imageDataUrls / imageFailures 里的键。导出给编排层：两边必须算出同一个键，
+ * 格式只能有一处定义。
+ */
+export function imageKey(rowId: number, index: number): string {
   return `${rowId}\0${index}`;
+}
+
+/** 失败分类 → 读者能懂的一句话。 */
+function imageFailureReason(
+  failure: ImageEmbedFailure | undefined,
+  labels: ConversationExportLabels,
+): string {
+  return failure === "inconsistent" ? labels.imageFailureInconsistent : labels.imageFailureUnavailable;
 }
 
 function renderUserInput(row: UserInputRow, input: RenderConversationInput): string {
@@ -203,8 +246,17 @@ function renderUserInput(row: UserInputRow, input: RenderConversationInput): str
           bytes: formatBytes(attachment.bytes),
         })}`,
       );
-      const dataUrl = input.imageDataUrls?.get(imageKey(row.rowId, index));
+      const key = imageKey(row.rowId, index);
+      const dataUrl = input.imageDataUrls?.get(key);
       if (dataUrl) lines.push(`  ![${attachment.fileName}](${dataUrl})`);
+      else if (input.imageFailures?.has(key)) {
+        // 图片读不到：以前是静默跳过（导出成功但少一张图，读者无从得知）。现在如实写明。
+        // 只说分类原因，不写原始错误文本——那可能带本机路径。
+        const failure = input.imageFailures.get(key);
+        lines.push(
+          `  - ${fill(labels.imageNotEmbedded, { reason: imageFailureReason(failure, labels) })}`,
+        );
+      }
     });
     parts.push(lines.join("\n"));
   }
@@ -272,21 +324,49 @@ function renderToolCall(row: ToolCallRow, input: RenderConversationInput): strin
   }
   const display = row.output?.display;
   const bashOutput = display?.kind === "bash_output" ? display : undefined;
-  if (bashOutput?.truncated) {
+  const bashOutputStreaming = content?.bashOutputStreaming === true;
+  if (bashOutput?.truncated && !bashOutputStreaming) {
     // 修复原因：Bash 大输出的 output.text 是给模型看的 <persisted-output> 包装（约 2 KB），
     // 面向用户的内容在 display（bash_output：有界头部 + 真实截断事实 + 全量文件路径）。
     // 此前只读 output.text，导出的是模型包装而不是用户在界面看到的内容，也没有任何截断说明。
     // 协议明示原始文件不进协议（shared/bash-output-display.ts），这里如实说明，不把头部伪装成全部。
-    parts.push(
-      `> ⚠ ${fill(labels.outputBashTruncated, {
-        path: bashOutput.outputPath ?? "",
-      })}`,
-    );
+    // 走流式时不写：下面紧跟的就是全文。
+    if (content?.bashOutputUnavailable) {
+      // 完整输出取不回来：保留「以下只是开头部分」的提醒，但如实说明文件已不在本机——
+      // 原文案「完整输出保存在本机：{path}」在这种时候是假的。
+      parts.push(`> ⚠ ${labels.bashOutputFileGone}`);
+    } else {
+      parts.push(
+        `> ⚠ ${fill(labels.outputBashTruncated, {
+          path: bashOutput.outputPath ?? "",
+        })}`,
+      );
+    }
   }
-  if (content?.streamed || row.output?.text || display?.kind === "file_diff" || bashOutput) {
+  if (content?.bashOutputUnavailable && !bashOutput) {
+    // 后台命令的启动回执：行上没有 display（bash-result-display.ts 对 backgrounded 不产出），
+    // 正文只有那句「Output is being written to: …」。完整输出读不到时如实标注，不留下假的指引。
+    parts.push(`> ⚠ ${labels.bashOutputFileGone}`);
+  }
+  if (
+    content?.streamed ||
+    bashOutputStreaming ||
+    row.output?.text ||
+    display?.kind === "file_diff" ||
+    bashOutput
+  ) {
     parts.push(`**${labels.toolOutput}**`);
   }
-  if (bashOutput) {
+  if (bashOutputStreaming) {
+    if (!bashOutput && row.output?.text) {
+      // 后台命令的启动回执：原样保留（它是这次调用的事实记录，含任务 ID），全文跟在后面。
+      parts.push(row.output.text);
+    }
+    // Bash 完整输出由编排层逐块直写：这里只给代码块骨架，占位符标记正文位置。
+    parts.push(
+      `${STREAMED_ARTIFACT_FENCE}text\n${STREAMED_ARTIFACT_PLACEHOLDER}\n${STREAMED_ARTIFACT_FENCE}`,
+    );
+  } else if (bashOutput) {
     // bash_output 的正文以 display 为准（用户可见的那一份），不取 output.text。
     if (bashOutput.output) parts.push(codeBlock("text", bashOutput.output));
   } else if (content?.streamed) {

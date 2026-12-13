@@ -2178,6 +2178,18 @@ export function createConversationV4Gateway(
       }
       return record.app.readToolResultArtifactRange(input);
     },
+    // Bash 完整输出文件的分片读（会话导出）。授权同样已在上游网关完成（toolCallId 属于本会话）。
+    // 这里比上一条少一个参数：不传 uri，输出文件路径由 app 侧从会话库取并校验后才读。
+    readBashOutputFileRange: async (sessionId, input) => {
+      const record = context.sessions.get(sessionId);
+      if (!record) {
+        throw new Error(`fault.bashOutputRead.sessionNotFound: ${sessionId}`);
+      }
+      if (!record.app.readBashOutputFileRange) {
+        throw new V4CapabilityUnsupportedError("readBashOutputFileRange", sessionId);
+      }
+      return record.app.readBashOutputFileRange({ sessionId: sessionId as SessionId, ...input });
+    },
     // dwf 工作区 transcript 的两个读面：能力条件同上。
     listDynamicWorkflowRunWorkspaceNodes: async (sessionId, input) => {
       const record = context.sessions.get(sessionId);

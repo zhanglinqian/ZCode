@@ -25,6 +25,38 @@
       "syntheticReason": "导出的核心链路是从 artifact store 流式读回工具输出原件；只有真实超过预算的 Bash 输出才会走 artifact 策略，固定 tool_use 让该路径稳定可断言。"
     },
     {
+      "id": "export-markdown-seed-gone",
+      "description": "「输出文件被清理」轮：与 seed 同一次 Bash 调用，但按独立的用户消息标记匹配。",
+      "kind": "main",
+      "source": "synthetic",
+      "timingPolicy": "fast-text",
+      "syntheticReason": "export-markdown-seed 带 maxMatches: 1，被首个用例消费后不再匹配；同一 spec 里第二个需要同样一轮对话的用例如果复用它，请求会因 Missing Fixture 得到 500、整轮 turn.failed（全量跑时稳定复现，单独跑不复现）。这里用独立标记 E2E_EXPORT_MD_GONE 让两个用例各消费各的夹具。"
+    },
+    {
+      "id": "export-markdown-background-seed",
+      "description": "后台命令轮：模型发一次 run_in_background 的 Bash 调用。",
+      "kind": "main",
+      "source": "synthetic",
+      "timingPolicy": "fast-text",
+      "syntheticReason": "后台命令的启动回执行没有 bash_output display，库里带输出文件路径；导出靠行上的「Output is being written to:」识别并取回全文，只有真实启动一次后台命令才能稳定断言这条路径。"
+    },
+    {
+      "id": "export-markdown-background-final",
+      "description": "后台命令启动回执后的最终回复。",
+      "kind": "main",
+      "source": "synthetic",
+      "timingPolicy": "fast-text",
+      "syntheticReason": "固定收尾文案，让会话进入可导出的终态。"
+    },
+    {
+      "id": "export-markdown-image-gone-seed",
+      "description": "图片被清理轮：粘贴一张图片后的固定回复。",
+      "kind": "main",
+      "source": "synthetic",
+      "timingPolicy": "fast-text",
+      "syntheticReason": "图片附件存在 artifact store；测试在导出前删掉它，断言导出不再静默少一张图而是在清单行下写明未能内嵌及原因。"
+    },
+    {
       "id": "export-markdown-final",
       "description": "工具结果回传后的最终回复。",
       "kind": "main",

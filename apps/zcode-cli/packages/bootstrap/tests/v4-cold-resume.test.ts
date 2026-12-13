@@ -526,6 +526,312 @@ describe("v4 冷恢复（gateway 单元）", () => {
     });
   });
 
+
+  // 会话导出全量（documents/方案设计/会话导出Markdown方案.md §3.5，只读方案）：
+  // bashOutputRead 取回 Bash 的完整输出。与 toolOutputRead 的差别在第 3 步——网关**不传路径**，
+  // 只把两个 id 交给宿主；输出文件路径由宿主从会话库取、过形态校验后才读。
+  // 这组只验证网关的授权（宿主是桩）；「查库 → 校验 → 读字节」由 app 层用例覆盖。
+  // 同样遵守上面的规矩：每条负例先断言工具行在场，否则在空投影上假绿。
+  describe("bashOutputRead", () => {
+    const sessionId = "sess-bash-export";
+
+    function turnStarted(seq: number, turnId: string, input: string) {
+      return {
+        ...makeEvent(sessionId, seq, SessionEventType.TurnStarted, {
+          input,
+          turnNumber: 1,
+        }),
+        turnId,
+      } as SessionEvent;
+    }
+
+    function scheduledEvent(seq: number, turnId: string, toolCallId: string) {
+      return {
+        ...makeEvent(
+          sessionId,
+          seq,
+          SessionEventType.ToolCallScheduled,
+          {
+            toolCallId,
+            toolName: "Bash",
+            input: { command: "yes | head -c 5000000" },
+            schedule: { parallelGroups: [[toolCallId]], executionOrder: [toolCallId] },
+          },
+        ),
+        turnId,
+      } as SessionEvent;
+    }
+
+    /** Bash 大输出：行上只有开头预算内的 text + 截断事实，路径不在行上（在会话库里）。 */
+    function bashResultEvent(seq: number, turnId: string, toolCallId: string) {
+      return {
+        ...makeEvent(sessionId, seq, SessionEventType.ToolCallResult, {
+          toolCallId,
+          duration: 5,
+          result: {
+            success: true,
+            content: "preview",
+            truncated: true,
+            originalBytes: 5_000_000,
+            returnedBytes: 30_000,
+            budgetStrategy: "artifact",
+            artifactPath: "/tmp/zcode-bash-abc123/sess-bash-export/call-big-stdout.log",
+          },
+        }),
+        turnId,
+      } as SessionEvent;
+    }
+
+    function turnComplete(seq: number, turnId: string) {
+      return {
+        ...makeEvent(sessionId, seq, SessionEventType.TurnComplete, {
+          response: "done",
+          tokenCount: 100,
+          toolCallCount: 1,
+          duration: 10,
+          resultType: "success",
+        }),
+        turnId,
+      } as SessionEvent;
+    }
+
+    /** 一轮「用户提问 → 一次大输出的 Bash 调用 → 完成」，seq 从 `from` 起。 */
+    function bashTurn(from: number, turnId: string, toolCallId: string): SessionEvent[] {
+      return [
+        turnStarted(from, turnId, `run ${toolCallId}`),
+        scheduledEvent(from + 1, turnId, toolCallId),
+        bashResultEvent(from + 2, turnId, toolCallId),
+        turnComplete(from + 3, turnId),
+      ];
+    }
+
+    type BashReadPort = NonNullable<
+      ConstructorParameters<typeof ConversationV4Gateway>[0]["readBashOutputFileRange"]
+    >;
+
+    function makeBashExportGateway(host: ColdHostStub, read?: BashReadPort) {
+      return new ConversationV4Gateway(
+        {
+          sessionExists: (id) => host.sessions.has(id),
+          emitWireFrame: () => {},
+          executeCommand: async () => undefined,
+          resumePersistedSession: coldResumeHook(host),
+          loadPersistedEvents: async (id) => ({
+            events: host.persistedEvents.get(id) ?? [],
+            synthesized: false,
+          }),
+          getSessionUsageSeed: () => null,
+          ...(read ? { readBashOutputFileRange: read } : {}),
+        },
+        { createLogEpoch: () => "epoch-bash-export" },
+      );
+    }
+
+    /** 前置：目标工具行必须真的在投影里，否则后面的断言证明不了任何授权逻辑。 */
+    async function expectToolRow(gateway: ConversationV4Gateway, toolCallId: string) {
+      const page = await gateway.rowsRange({ sessionId, limit: 200 });
+      const row = page.rows.find(
+        (candidate) => candidate.kind === "toolCall" && candidate.toolCallId === toolCallId,
+      );
+      expect(row, `工具行 ${toolCallId} 应在投影里`).toBeDefined();
+      return row;
+    }
+
+    it("冷会话：只把两个 id 交给宿主端口，路径不出现在网关的调用参数里", async () => {
+      const host = makeColdHost();
+      host.persistedEvents.set(sessionId, bashTurn(1, "turn-1", "call-big"));
+      const original = new Uint8Array(Array.from({ length: 10 }, (_value, index) => index));
+      const read = vi.fn<BashReadPort>(async () => ({
+        bytes: original.subarray(0, 4),
+        contentType: "text/plain",
+        totalBytes: 10,
+        nextOffset: 4,
+      }));
+      const gateway = makeBashExportGateway(host, read);
+
+      const row = await expectToolRow(gateway, "call-big");
+      // 行上带截断事实，但**没有路径**——这正是需要新查询而不是复用 toolOutputRead 的原因。
+      expect(row.output?.truncated).toMatchObject({ budgetStrategy: "artifact" });
+      expect(row.output?.truncated).not.toHaveProperty("artifactUri");
+      expect(JSON.stringify(row)).not.toContain("zcode-bash-abc123");
+
+      const result = await gateway.bashOutputRead({
+        sessionId,
+        toolCallId: "call-big",
+        offset: 0,
+        limit: 4,
+      });
+      expect(result).toEqual({
+        state: "chunk",
+        dataBase64: Buffer.from([0, 1, 2, 3]).toString("base64"),
+        contentType: "text/plain",
+        totalBytes: 10,
+        nextOffset: 4,
+      });
+      // 宿主收到的是且仅是 sessionId + toolCallId + 分片参数，没有任何路径。
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(read).toHaveBeenCalledWith(sessionId, { toolCallId: "call-big", offset: 0, limit: 4 });
+    });
+
+    it("授权负例：toolCallId 不在本会话 ⇒ unavailable，且不碰宿主端口", async () => {
+      const host = makeColdHost();
+      host.persistedEvents.set(sessionId, bashTurn(1, "turn-1", "call-big"));
+      const read = vi.fn<BashReadPort>();
+      const gateway = makeBashExportGateway(host, read);
+      // 对照：同会话里确有一次 Bash 调用，缺的只是调用方给的那个 id。
+      await expectToolRow(gateway, "call-big");
+
+      await expect(
+        gateway.bashOutputRead({
+          sessionId,
+          toolCallId: "call-not-in-this-session",
+          offset: 0,
+          limit: 4,
+        }),
+      ).resolves.toEqual({ state: "unavailable" });
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it("授权负例：拿投影里别的行的 rowId 冒充 toolCallId ⇒ unavailable", async () => {
+      const host = makeColdHost();
+      host.persistedEvents.set(sessionId, bashTurn(1, "turn-1", "call-big"));
+      const read = vi.fn<BashReadPort>();
+      const gateway = makeBashExportGateway(host, read);
+      const page = await gateway.rowsRange({ sessionId, limit: 200 });
+      // 对照：投影里确实有非 toolCall 的行，它们与工具行一样有 rowId。
+      const nonToolRows = page.rows.filter((row) => row.kind !== "toolCall");
+      expect(nonToolRows.length).toBeGreaterThan(0);
+      const impersonated = String(nonToolRows[0].rowId);
+
+      await expect(
+        gateway.bashOutputRead({ sessionId, toolCallId: impersonated, offset: 0, limit: 4 }),
+      ).resolves.toEqual({ state: "unavailable" });
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it("授权负例：参数里即使塞了路径也不会被采用（schema strict 拒收）", async () => {
+      const host = makeColdHost();
+      host.persistedEvents.set(sessionId, bashTurn(1, "turn-1", "call-big"));
+      const read = vi.fn<BashReadPort>();
+      const gateway = makeBashExportGateway(host, read);
+      await expectToolRow(gateway, "call-big");
+
+      await expect(
+        gateway.bashOutputRead({
+          sessionId,
+          toolCallId: "call-big",
+          offset: 0,
+          limit: 4,
+          path: "/etc/passwd",
+          artifactPath: "/etc/passwd",
+          uri: "file:///etc/passwd",
+        } as never),
+      ).rejects.toThrow();
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it("授权负例：另一个会话里同名的 toolCallId ⇒ unavailable", async () => {
+      // 场景：会话 B 里有一次调用，id 恰好与受害者会话 A 的调用相同。
+      // 调用方拿 A 的 sessionId + 这个 toolCallId 来问，不能读到 B 的输出文件。
+      const host = makeColdHost();
+      const otherSessionId = "sess-bash-other";
+      host.persistedEvents.set(otherSessionId, bashTurn(1, "turn-1", "call-shared"));
+      host.sessions.add(otherSessionId);
+      // 受害者会话 A 是空的：里面没有任何工具调用。
+      host.persistedEvents.set(sessionId, [
+        makeEvent(sessionId, 1, SessionEventType.SessionCreated, {
+          mode: "default",
+          contextWindow: 200_000,
+        }),
+      ]);
+      const read = vi.fn<BashReadPort>();
+      const gateway = makeBashExportGateway(host, read);
+      // 对照：B 里那一行确实存在（换个会话 id 就能查到）。
+      const otherPage = await gateway.rowsRange({ sessionId: otherSessionId, limit: 200 });
+      expect(
+        otherPage.rows.some((row) => row.kind === "toolCall" && row.toolCallId === "call-shared"),
+      ).toBe(true);
+
+      await expect(
+        gateway.bashOutputRead({ sessionId, toolCallId: "call-shared", offset: 0, limit: 4 }),
+      ).resolves.toEqual({ state: "unavailable" });
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it("查行用投影全量行：目标工具调用在下发窗口（60 行）之外也能取到", async () => {
+      const events: SessionEvent[] = [...bashTurn(1, "turn-1", "call-early")];
+      for (let index = 0; index < 40; index += 1) {
+        events.push(...bashTurn(5 + index * 4, `turn-fill-${index}`, `call-fill-${index}`));
+      }
+      const host = makeColdHost();
+      host.persistedEvents.set(sessionId, events);
+      const read = vi.fn<BashReadPort>(async () => ({
+        bytes: new Uint8Array([7]),
+        contentType: "text/plain",
+        totalBytes: 2,
+        nextOffset: 1,
+      }));
+      const gateway = makeBashExportGateway(host, read);
+
+      const page = await gateway.rowsRange({ sessionId, limit: 200 });
+      expect(page.rows.length).toBeGreaterThan(60);
+      // 对照：下发窗口（末 60 行）里确实没有目标行。
+      expect(
+        page.rows.slice(-60).some((row) => row.kind === "toolCall" && row.toolCallId === "call-early"),
+      ).toBe(false);
+
+      const result = await gateway.bashOutputRead({
+        sessionId,
+        toolCallId: "call-early",
+        offset: 0,
+        limit: 2,
+      });
+      expect(result.state).toBe("chunk");
+      expect(read).toHaveBeenCalledWith(sessionId, { toolCallId: "call-early", offset: 0, limit: 2 });
+    });
+
+    it("宿主端口缺席（外部注入了执行器 / 旧宿主）⇒ unavailable", async () => {
+      const host = makeColdHost();
+      host.persistedEvents.set(sessionId, bashTurn(1, "turn-1", "call-big"));
+      const gateway = makeBashExportGateway(host);
+      await expectToolRow(gateway, "call-big");
+
+      await expect(
+        gateway.bashOutputRead({ sessionId, toolCallId: "call-big", offset: 0, limit: 4 }),
+      ).resolves.toEqual({ state: "unavailable" });
+    });
+
+    it("宿主回 undefined（文件已被系统清理 / 路径校验不过）⇒ unavailable，不带原因", async () => {
+      const host = makeColdHost();
+      host.persistedEvents.set(sessionId, bashTurn(1, "turn-1", "call-big"));
+      const gateway = makeBashExportGateway(host, async () => undefined);
+      await expectToolRow(gateway, "call-big");
+
+      const result = await gateway.bashOutputRead({
+        sessionId,
+        toolCallId: "call-big",
+        offset: 0,
+        limit: 4,
+      });
+      // 归一且不带原因：不告诉探测者卡在哪一步。
+      expect(result).toEqual({ state: "unavailable" });
+      expect(Object.keys(result)).toEqual(["state"]);
+    });
+
+    it("limit 超过 512 KiB 块界被 strict schema 拒收", async () => {
+      const host = makeColdHost();
+      const gateway = makeBashExportGateway(host, vi.fn<BashReadPort>());
+      await expect(
+        gateway.bashOutputRead({
+          sessionId,
+          toolCallId: "call-big",
+          offset: 0,
+          limit: PROTOCOL_V4_LIMITS.attachmentChunkMaxBytes + 1,
+        }),
+      ).rejects.toThrow();
+    });
+  });
+
   it("冷订阅未加载会话：单一 READY 完成 activation 与 hydration", async () => {
     const host = makeColdHost();
     host.persistedEvents.set("sess-cold", [

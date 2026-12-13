@@ -26,6 +26,7 @@ export type WorkspaceConnectionAgentService = Pick<
   | "queryConversationCommandsV4"
   | "conversationRowsRangeV4"
   | "conversationToolOutputReadV4"
+  | "conversationBashOutputReadV4"
   | "conversationPlansV4"
   | "conversationWorkflowRunEventsV4"
   | "conversationWorkflowRunsV4"

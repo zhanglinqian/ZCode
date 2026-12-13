@@ -410,6 +410,11 @@ export const V4_METHODS = {
   // 授权在 CLI 侧（toolCallId 必须在本会话权威投影里且行上带原件定位键）。
   // 旧 CLI 返回 method-not-found，调用方降级为导出已截断内容。
   conversationToolOutputRead: "v4/conversation/toolOutputRead",
+  // Bash 完整输出文件的分片：会话导出取回 Bash 大输出与后台命令的完整输出。只读、无状态、
+  // 超时重发安全。授权在 CLI 侧（toolCallId 必须在本会话权威投影里）；调用方**从不传路径**，
+  // 输出文件路径由 CLI 从会话库取并过形态校验后才读。
+  // 旧 CLI 返回 method-not-found，调用方降级为导出开头部分。
+  conversationBashOutputRead: "v4/conversation/bashOutputRead",
   // Share 读取 userInput 附件：允许 text/plain 等非媒体类型，仍按 row/index 授权并分块返回。
   conversationAttachmentRead: "v4/conversation/attachmentRead",
   // Share 预检 userInput 附件元数据：只做 row/index 授权和 stat，不读取完整文件。
@@ -683,6 +688,100 @@ export const v4ConversationToolOutputReadResultSchema = z
   });
 export type V4ConversationToolOutputReadResult = z.infer<
   typeof v4ConversationToolOutputReadResultSchema
+>;
+
+// ── bashOutputRead（Bash 完整输出文件的分片）──
+// 分块形状**逐字照 `toolOutputRead`**：同样的入参、同样的结果、同样的 ≤ 512 KiB 上限
+// （attachmentChunkMaxBytes，不另铸），host→CLI 每请求 ≤ 1 MiB 的既有证明因此原样沿用。
+//
+// 为什么不复用 toolOutputRead：它按行上的 `output.truncated.artifactUri` 取原件，而 Bash 的
+// 完整输出不在 artifact store 里——它是执行器落盘的输出文件，路径只记录在会话库的
+// `part.data.state.metadata.serialization.artifactPath`，协议行上没有（行上只有开头预算内的 text）。
+//
+// 授权链在 CLI 侧，三步缺一不可：toolCallId 必须出现在 **sessionId 这个会话的权威投影**里；
+// 输出文件路径只由 CLI 从会话库取，客户端传来的任何 id / 路径 / uri **绝不**直接成为读取目标。
+// 不满足时返回 `{ state: "unavailable" }` 而不是抛错，理由与 toolOutputRead 相同。
+export const v4ConversationBashOutputReadParamsSchema = z
+  .object({
+    workspace: v4ColdResumeWorkspaceSchema,
+    sessionId: z.string().min(1),
+    clientMode: z.enum(["desktop-continuous", "web-remote-replayable"]).optional(),
+    toolCallId: z.string().min(1),
+    offset: z.number().int().nonnegative(),
+    limit: z.number().int().positive().max(PROTOCOL_V4_LIMITS.attachmentChunkMaxBytes),
+  })
+  .strict();
+export type V4ConversationBashOutputReadParams = z.infer<
+  typeof v4ConversationBashOutputReadParamsSchema
+>;
+
+export const v4ConversationBashOutputReadResultSchema = z
+  .object({
+    /**
+     * `unavailable`：该 toolCallId 不在本会话、会话库里没有输出文件路径、路径校验不过、
+     * 或文件已被系统清理。不带原因，调用方按「完整输出不可恢复」导出开头部分。
+     */
+    state: z.enum(["chunk", "unavailable"]),
+    /** base64（不带 data: 前缀）；解码后 ≤ attachmentChunkMaxBytes。仅 `chunk` 在场。 */
+    dataBase64: z.string().optional(),
+    /** 输出文件的 contentType（Bash 输出固定为 text/plain）。仅 `chunk` 在场。 */
+    contentType: z.string().min(1).max(128).optional(),
+    /** 输出文件总字节数，每块都带。仅 `chunk` 在场。 */
+    totalBytes: z.number().int().nonnegative().optional(),
+    /** 下一块的 offset；本块读到尾时为 null。仅 `chunk` 在场。 */
+    nextOffset: z.number().int().positive().nullable().optional(),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (value.state === "unavailable") {
+      for (const key of ["dataBase64", "contentType", "totalBytes", "nextOffset"] as const) {
+        if (value[key] !== undefined) {
+          context.addIssue({
+            code: "custom",
+            message: `${key} must be absent when state is unavailable`,
+            path: [key],
+          });
+        }
+      }
+      return;
+    }
+    if (typeof value.dataBase64 !== "string") {
+      context.addIssue({ code: "custom", message: "dataBase64 is required", path: ["dataBase64"] });
+      return;
+    }
+    if (typeof value.contentType !== "string" || typeof value.totalBytes !== "number") {
+      context.addIssue({
+        code: "custom",
+        message: "contentType and totalBytes are required",
+        path: ["state"],
+      });
+      return;
+    }
+    const decodedBytes = decodedBase64ByteLength(value.dataBase64);
+    if (decodedBytes === null) {
+      context.addIssue({ code: "custom", message: "invalid base64", path: ["dataBase64"] });
+      return;
+    }
+    if (decodedBytes > PROTOCOL_V4_LIMITS.attachmentChunkMaxBytes) {
+      context.addIssue({
+        code: "too_big",
+        maximum: PROTOCOL_V4_LIMITS.attachmentChunkMaxBytes,
+        origin: "string",
+        inclusive: true,
+        message: "tool output read chunk exceeds decoded byte limit",
+        path: ["dataBase64"],
+      });
+    }
+    if (value.nextOffset !== undefined && value.nextOffset !== null && value.nextOffset > value.totalBytes) {
+      context.addIssue({
+        code: "custom",
+        message: "nextOffset exceeds totalBytes",
+        path: ["nextOffset"],
+      });
+    }
+  });
+export type V4ConversationBashOutputReadResult = z.infer<
+  typeof v4ConversationBashOutputReadResultSchema
 >;
 
 // ── conversation plans directory ──

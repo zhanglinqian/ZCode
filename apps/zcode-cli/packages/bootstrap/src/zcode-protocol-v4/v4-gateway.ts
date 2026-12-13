@@ -86,6 +86,7 @@ import type {
   V4ConversationWorkflowRunsResult,
   V4ConversationRowsRangeResult,
   V4ConversationToolOutputReadResult,
+  V4ConversationBashOutputReadResult,
   CodexModelCatalog,
   WorkspaceConfigState,
   WorkspaceConfigTopicFrame,
@@ -137,6 +138,8 @@ import {
   v4ConversationWorkflowRunWorkspaceResultSchema,
   v4ConversationToolOutputReadParamsSchema,
   v4ConversationToolOutputReadResultSchema,
+  v4ConversationBashOutputReadParamsSchema,
+  v4ConversationBashOutputReadResultSchema,
   WORKFLOW_WORKSPACE_LIMITS,
   WORKFLOW_RUN_EVENTS_PAGE_LIMITS,
   v4ConversationWorkflowRunEventsParamsSchema,
@@ -495,6 +498,19 @@ export interface V4GatewayHost {
   readToolResultArtifactRange?(
     sessionId: string,
     input: { uri: string; offset: number; limit: number },
+  ): Promise<
+    | { bytes: Uint8Array; contentType: string; totalBytes: number; nextOffset: number | null }
+    | undefined
+  >;
+  /**
+   * 按 offset/limit 读一次 Bash 调用的**完整输出文件**的一片（会话导出）。与上一条同一分层：
+   * **本端口不做授权**，调用前网关必须在该会话的权威投影里确认 toolCallId 存在。
+   * 区别在定位键：这里网关连 uri 都不传——输出文件路径由宿主从会话库取并校验，
+   * 所以这一条比上一条更严（上一条至少还由网关给 uri）。宿主回 `undefined` = 读不到。
+   */
+  readBashOutputFileRange?(
+    sessionId: string,
+    input: { toolCallId: string; offset: number; limit: number },
   ): Promise<
     | { bytes: Uint8Array; contentType: string; totalBytes: number; nextOffset: number | null }
     | undefined
@@ -2186,6 +2202,64 @@ export class ConversationV4Gateway {
       return { state: "unavailable" };
     }
     return v4ConversationToolOutputReadResultSchema.parse({
+      state: "chunk",
+      dataBase64: Buffer.from(chunk.bytes).toString("base64"),
+      contentType: chunk.contentType,
+      totalBytes: chunk.totalBytes,
+      nextOffset: chunk.nextOffset,
+    });
+  }
+
+  /**
+   * Bash 完整输出文件的分片（会话导出取回 Bash 大输出与后台命令的完整输出）：一次一块、≤ 512 KiB。
+   *
+   * **授权全在这里**，三步缺一不可：
+   *   1. 定位到的 publisher 必须是 `sessionId` 这个会话的（与 toolOutputRead 逐字相同的恢复管线）；
+   *   2. `toolCallId` 必须出现在该会话的**权威投影**里（全量行，理由见 toolOutputRead）；
+   *   3. 网关**不传任何路径**——只把两个 id 交给宿主，输出文件路径由宿主从会话库取、
+   *      过形态校验后才读。renderer 传来的 toolCallId 只用于第 2 步的查行。
+   *
+   * 第 3 步与 toolOutputRead 的差别：那边网关从行上取 uri 再传给宿主；这边行上没有路径
+   * （Bash 的完整输出是执行器落盘的文件，协议行只有开头预算内的 text），路径只在会话库里，
+   * 所以由离会话库更近的宿主去取，网关不经手。
+   *
+   * 失败归一成 `{ state: "unavailable" }`，理由与 toolOutputRead 相同。
+   */
+  async bashOutputRead(rawParams: unknown): Promise<V4ConversationBashOutputReadResult> {
+    const params = v4ConversationBashOutputReadParamsSchema.parse(rawParams);
+    if (!this.host.readBashOutputFileRange) {
+      return { state: "unavailable" };
+    }
+    const existingReady = this.readyFlights.get(params.sessionId);
+    const publisher = this.historyOpenings.has(params.sessionId)
+      ? await this.historyOpenings.get(params.sessionId)!.history
+      : this.publishers.get(params.sessionId)?.getSnapshot().runtimeInitialization?.status ===
+          "failed"
+        ? this.publishers.get(params.sessionId)!
+        : existingReady
+          ? await existingReady
+          : !this.hasLiveConversation(params.sessionId)
+            ? await this.ensureColdReadyPublisher(params.sessionId, undefined, params.workspace)
+            : await this.hydratePublisher(params.sessionId);
+    // 权威投影的全量行里必须有这个 toolCall（不能用下发窗口，理由见 toolOutputRead）。
+    const rowExists = publisher
+      .getSnapshot()
+      .rows.window.some(
+        (candidate): candidate is Extract<typeof candidate, { kind: "toolCall" }> =>
+          candidate.kind === "toolCall" && candidate.toolCallId === params.toolCallId,
+      );
+    if (!rowExists) {
+      return { state: "unavailable" };
+    }
+    const chunk = await this.host.readBashOutputFileRange(params.sessionId, {
+      toolCallId: params.toolCallId,
+      offset: params.offset,
+      limit: params.limit,
+    });
+    if (!chunk) {
+      return { state: "unavailable" };
+    }
+    return v4ConversationBashOutputReadResultSchema.parse({
       state: "chunk",
       dataBase64: Buffer.from(chunk.bytes).toString("base64"),
       contentType: chunk.contentType,
