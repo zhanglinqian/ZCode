@@ -1,7 +1,8 @@
 {
   "name": "zcode",
-  "version": "4.0.42-a.8",
+  "version": "4.2.1",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "imports": {
     "#libreoffice/*": "./scripts/preinstalled-tools/libreoffice/*.mjs",
@@ -155,5 +156,7 @@
       "chokidar@4.0.3": "patches/chokidar@4.0.3.patch"
     }
   },
-  "license": "Apache-2.0"
+  "zcodeCompatibility": {
+    "minCompatibleVersion": "4.2.0"
+  }
 }
