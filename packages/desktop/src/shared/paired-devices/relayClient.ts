@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
 import {
   RELAY_STREAM_CHUNK_BYTES,
+  isPairedDeviceProductCompatible,
   pairingRequestSigningPayload,
   relayAuthSigningPayload,
   relayServerMessageSchema,
@@ -12,6 +13,7 @@ import {
   type RelayClientMessage,
   type RelayServerMessage,
 } from "@zcode/shared/paired-devices";
+import { ZCODE_PRODUCT_ID } from "@zcode/shared";
 import { signDeviceMessage, verifyDeviceMessage } from "./deviceIdentity.js";
 import { createPairedDeviceStore } from "./pairedDeviceStore.js";
 import type { PairedDeviceIdentity } from "./contract.js";
@@ -231,6 +233,20 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
       request.signature,
     );
     if (!valid || !options.onPairingRequest) {
+      send({
+        type: "pair-resolve",
+        pairRequestId: message.pairRequestId,
+        accept: false,
+      });
+      return;
+    }
+    if (
+      !isPairedDeviceProductCompatible(ZCODE_PRODUCT_ID, request.requester.productId)
+    ) {
+      // 方案 §4.7：经中继的跨产品配对同样拒绝，不进入用户确认弹窗。
+      options.logger.warn(
+        `[paired-devices][relay] rejected product mismatch device=${request.requester.deviceId}`,
+      );
       send({
         type: "pair-resolve",
         pairRequestId: message.pairRequestId,
@@ -523,6 +539,7 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
         platform: identity.platform,
         appVersion: identity.appVersion,
         publicKey: identity.publicKey,
+        productId: identity.productId ?? ZCODE_PRODUCT_ID,
       };
       const request: PairingRequest = {
         ...(pairingToken ? { pairingToken } : {}),
@@ -554,6 +571,14 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
           reject(error);
         }
       })) as PairedDeviceRecord;
+      if (
+        !isPairedDeviceProductCompatible(
+          identity.productId ?? ZCODE_PRODUCT_ID,
+          peer.productId,
+        )
+      ) {
+        throw new Error("paired-device.pair.productMismatch");
+      }
       return peer;
     },
     revoke(targetDeviceId) {

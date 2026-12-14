@@ -68,6 +68,8 @@ export const deviceSessionHelloSchema = z
     protocolVersion: z.literal(1),
     deviceId: pairedDeviceIdSchema,
     peerDeviceId: pairedDeviceIdSchema,
+    /** 产品归属；旧端缺省按官方处理，焚诀端据此拒绝跨产品会话。 */
+    productId: z.enum(["zcode", "fenjue"]).optional(),
     /** X25519 临时公钥，base64。 */
     ephemeralPublicKey: z.string().min(32).max(64),
     /** Ed25519 签名，base64。 */

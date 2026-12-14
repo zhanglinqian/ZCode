@@ -13,6 +13,7 @@ import {
 import {
   deviceSessionDataFrameSchema,
   deviceSessionHelloSchema,
+  isPairedDeviceProductCompatible,
   mobileDeviceSessionHelloSchema,
   mobileDeviceHelloSigningPayload,
   type MobileDeviceSessionHello,
@@ -21,6 +22,7 @@ import {
   type PairedDeviceId,
   type PairedDevicePublicKey,
 } from "@zcode/shared/paired-devices";
+import { ZCODE_PRODUCT_ID } from "@zcode/shared";
 import type { PairedDevicePeerSession } from "./contract.js";
 
 const SESSION_PROTOCOL = "zcode-paired-device/v1";
@@ -43,7 +45,7 @@ function helloSignatureMessage(
 
 /** 每条连接新建一次；临时私钥只随返回值留在调用方内存，握手完成后即可丢弃。 */
 export function createDeviceSessionHandshake(params: {
-  identity: { deviceId: PairedDeviceId; privateKey: string };
+  identity: { deviceId: PairedDeviceId; privateKey: string; productId?: "zcode" | "fenjue" };
   peerDeviceId: PairedDeviceId;
 }): DeviceSessionOwnHello {
   const { publicKey, privateKey } = generateKeyPairSync("x25519");
@@ -59,6 +61,7 @@ export function createDeviceSessionHandshake(params: {
     protocolVersion: 1,
     deviceId: params.identity.deviceId,
     peerDeviceId: params.peerDeviceId,
+    productId: params.identity.productId ?? ZCODE_PRODUCT_ID,
     ephemeralPublicKey,
     signature: signBytes(
       null,
@@ -89,6 +92,15 @@ export function completeDeviceSession(params: {
     peerHello.protocolVersion !== params.own.hello.protocolVersion
   ) {
     throw new Error("paired-device.handshake.identityMismatch");
+  }
+  if (
+    !isPairedDeviceProductCompatible(
+      params.own.hello.productId ?? ZCODE_PRODUCT_ID,
+      peerHello.productId,
+    )
+  ) {
+    // 方案 §4.4/§4.7：配对会话同样受产品门禁约束，产品不同不得建立端到端会话。
+    throw new Error("paired-device.handshake.productMismatch");
   }
   const message = helloSignatureMessage(
     peerHello.deviceId,

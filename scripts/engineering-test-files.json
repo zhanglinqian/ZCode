@@ -190,5 +190,6 @@
   "packages/shared/test/sourceServerProductIsolation.test.ts",
   "packages/services/test/zcodeStorageStartupGate.test.ts",
   "packages/desktop/test/pairedDevicesMultiPeer.test.ts",
+  "packages/desktop/test/pairedDeviceProductGate.test.ts",
   "packages/desktop/test/fenjueUpdateSignature.test.ts"
 ]

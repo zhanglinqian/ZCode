@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import {
   decodeLanPairingCode,
   decodeUnifiedPairingCode,
+  isPairedDeviceProductCompatible,
   lanPairServerFrameSchema,
   lanRevokeClientFrameSchema,
   normalizePairingCodeInput,
@@ -14,6 +15,7 @@ import {
   type PairedDeviceId,
   type UnifiedPairingCodePayload,
 } from "@zcode/shared/paired-devices";
+import { ZCODE_PRODUCT_ID } from "@zcode/shared";
 import {
   createFrameDecoder,
   createPairedDeviceStore,
@@ -126,6 +128,7 @@ async function requestPairedDeviceOverLan(params: {
     platform: identity.platform,
     appVersion: identity.appVersion,
     publicKey: identity.publicKey,
+    productId: identity.productId ?? ZCODE_PRODUCT_ID,
   };
   const request = {
     pairRequestId: randomUUID(),
@@ -225,6 +228,16 @@ async function pairOverLan(params: {
     }
     if (!parsed.data.accepted || !parsed.data.device) {
       throw new Error("paired-device.pair.rejected");
+    }
+    const localIdentity = await getOrCreateDeviceIdentity();
+    if (
+      !isPairedDeviceProductCompatible(
+        localIdentity.productId ?? ZCODE_PRODUCT_ID,
+        parsed.data.device.productId,
+      )
+    ) {
+      // 方案 §4.7：对端设备记录的产品不同，拒绝把跨产品设备落库。
+      throw new Error("paired-device.pair.productMismatch");
     }
     return parsed.data.device;
   } finally {

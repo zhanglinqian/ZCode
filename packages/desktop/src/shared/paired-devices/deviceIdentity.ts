@@ -9,7 +9,7 @@ import {
 } from "node:crypto";
 import { hostname } from "node:os";
 import { createCredentialService } from "@zcode/services/node";
-import { ZCODE_VERSION } from "@zcode/shared";
+import { ZCODE_PRODUCT_ID, ZCODE_VERSION } from "@zcode/shared";
 import { pairedDeviceIdSchema, type PairedDevicePublicKey } from "@zcode/shared/paired-devices";
 import type { PairedDeviceIdentity } from "./contract.js";
 
@@ -47,6 +47,7 @@ function toIdentity(stored: StoredIdentity): PairedDeviceIdentity {
     platform: platform === "win32" || platform === "linux" ? platform : "darwin",
     // 不从 electron 引入 app：本文件同时被 Main 与 Host 打包，Host 进程里 electron 不导出 app。
     appVersion: ZCODE_VERSION,
+    productId: ZCODE_PRODUCT_ID,
   };
 }
 

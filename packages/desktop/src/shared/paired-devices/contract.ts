@@ -2,6 +2,7 @@
 import type {
   PairedDeviceId,
   PairedDevicePlatform,
+  PairedDeviceProductId,
   PairedDevicePublicKey,
 } from "@zcode/shared/paired-devices";
 
@@ -13,6 +14,8 @@ export interface PairedDeviceIdentity {
   displayName: string;
   platform: PairedDevicePlatform;
   appVersion: string;
+  /** 产品归属；未提供时按编译期产品身份处理。 */
+  productId?: PairedDeviceProductId;
 }
 
 export interface PairedDevicePeerSession {

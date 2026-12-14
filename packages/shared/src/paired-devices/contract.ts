@@ -29,6 +29,23 @@ export const pairedDevicePlatformSchema = z.enum([
 ]);
 export type PairedDevicePlatform = z.infer<typeof pairedDevicePlatformSchema>;
 
+/**
+ * 产品归属（焚诀独立并存方案 §4.4/§4.7）。缺省按官方处理；焚诀端对缺失字段 fail-closed，
+ * 避免同局域网/同一中继上的两个产品互相配对。
+ */
+export const pairedDeviceProductIdSchema = z.enum(["zcode", "fenjue"]);
+export type PairedDeviceProductId = z.infer<typeof pairedDeviceProductIdSchema>;
+
+export function isPairedDeviceProductCompatible(
+  localProductId: PairedDeviceProductId,
+  peerProductId: PairedDeviceProductId | undefined,
+): boolean {
+  const resolvedPeer = peerProductId ?? "zcode";
+  if (localProductId !== resolvedPeer) return false;
+  if (peerProductId === undefined) return localProductId === "zcode";
+  return true;
+}
+
 /** 配对能力由签名身份明确声明；缺省只代表旧桌面 v1 身份。 */
 export const pairedDeviceClientRoleSchema = z.literal("controller");
 export type PairedDeviceClientRole = z.infer<
@@ -42,6 +59,8 @@ export const pairedDeviceRecordSchema = z.object({
   platform: pairedDevicePlatformSchema,
   appVersion: z.string().max(40),
   publicKey: pairedDevicePublicKeySchema,
+  /** 产品归属；旧记录无该字段，按官方处理。 */
+  productId: pairedDeviceProductIdSchema.optional(),
   /** 缺省为旧桌面身份；手机控制端必须持久化为 controller。 */
   clientRole: pairedDeviceClientRoleSchema.optional(),
   /** Unix 毫秒。 */
@@ -100,6 +119,8 @@ export const pairingRequestSchema = z
         platform: pairedDevicePlatformSchema,
         appVersion: z.string().max(40),
         publicKey: pairedDevicePublicKeySchema,
+        /** 产品归属；旧端缺省按官方处理。不进入签名载荷，避免破坏与既有中继/旧端的兼容。 */
+        productId: pairedDeviceProductIdSchema.optional(),
         /** 角色属于签名身份；旧桌面 v1 请求缺省。 */
         clientRole: pairedDeviceClientRoleSchema.optional(),
       })

@@ -1,6 +1,15 @@
 {
   "Root": "/var/www/fenjue-staging",
   "Web": "/var/www/fenjue-releases",
+  "Store": {
+    "Endpoint": "http://192.168.60.174:9000",
+    "Bucket": "fenjue-releases",
+    "Prefix": "",
+    "Region": "us-east-1",
+    "AccessKey": "<S3 access key>",
+    "SecretKey": "<S3 secret key>",
+    "Insecure": true
+  },
   "Key": "<base64 of the Ed25519 release manifest public key>",
   "Identities": {
     "<Mac uploader certificate serial>": ["macos-arm64", "android-arm64"],

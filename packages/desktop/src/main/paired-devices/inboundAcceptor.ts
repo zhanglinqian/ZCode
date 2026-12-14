@@ -6,8 +6,9 @@ import {
 import { createServer } from "node:net";
 import { randomUUID } from "node:crypto";
 import { networkInterfaces } from "node:os";
-import { HostMessageTypes, type PairedDeviceId } from "@zcode/shared";
+import { HostMessageTypes, ZCODE_PRODUCT_ID, type PairedDeviceId } from "@zcode/shared";
 import {
+  isPairedDeviceProductCompatible,
   lanPairClientFrameSchema,
   lanPairServerFrameSchema,
   pairingRequestSigningPayload,
@@ -515,6 +516,22 @@ export function startInboundPairedDeviceAcceptor(
     );
     if (!valid) throw new Error("paired-device.pair.badSignature");
     if (
+      !isPairedDeviceProductCompatible(ZCODE_PRODUCT_ID, request.requester.productId)
+    ) {
+      // 方案 §4.7：产品归属不同（或焚诀端遇到无 productId 的旧端）不进入用户裁决，直接拒绝。
+      socket.write(
+        encodeFrame(
+          lanPairServerFrameSchema.parse({
+            type: "pair-result",
+            pairRequestId: request.pairRequestId,
+            accepted: false,
+          }),
+        ),
+      );
+      socket.end();
+      return;
+    }
+    if (
       request.requester.platform === "android" &&
       !request.requester.clientRole
     ) {
@@ -656,6 +673,7 @@ export function startInboundPairedDeviceAcceptor(
                     platform: identity.platform,
                     appVersion: identity.appVersion,
                     publicKey: identity.publicKey,
+                    productId: identity.productId ?? ZCODE_PRODUCT_ID,
                     pairedAt: Date.now(),
                   },
                 }
