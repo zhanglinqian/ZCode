@@ -12,8 +12,23 @@ const PROTOCOL_VERSION = 1;
 const BRIDGE_PATH = "/zcode-browser-bridge/v1";
 // Keep the same order as CHROME_EXTENSION_BRIDGE_PORTS in Desktop chromeExtensionProtocol.ts. Each ZCode
 // instance (release, dev) takes one port, and the extension connects to every reachable instance.
-const BRIDGE_PORTS = [47821, 47822, 47823, 47824];
+// Fen Jue (independent product) listens on 47831-47834 with app id "fenjue", so one extension can talk
+// to both products without mixing their sessions.
+const BRIDGE_TARGETS = [
+  { port: 47821, app: "zcode" },
+  { port: 47822, app: "zcode" },
+  { port: 47823, app: "zcode" },
+  { port: 47824, app: "zcode" },
+  { port: 47831, app: "fenjue" },
+  { port: 47832, app: "fenjue" },
+  { port: 47833, app: "fenjue" },
+  { port: 47834, app: "fenjue" },
+];
+const BRIDGE_PORTS = BRIDGE_TARGETS.map((target) => target.port);
 const BRIDGE_APP_ID = "zcode";
+function bridgeAppIdForPort(port) {
+  return BRIDGE_TARGETS.find((target) => target.port === port)?.app ?? BRIDGE_APP_ID;
+}
 const PROBE_TIMEOUT_MS = 1_000;
 const PING_INTERVAL_MS = 20_000;
 const RECONNECT_MIN_MS = 1_000;
@@ -120,7 +135,8 @@ async function probe(port) {
     });
     if (!response.ok) return undefined;
     const body = await response.json();
-    if (body?.app !== BRIDGE_APP_ID || body?.protocolVersion !== PROTOCOL_VERSION) return undefined;
+    if (body?.app !== bridgeAppIdForPort(port) || body?.protocolVersion !== PROTOCOL_VERSION)
+      return undefined;
     return body;
   } catch {
     return undefined;
@@ -196,7 +212,10 @@ async function handleMessage(link, socket, raw) {
   }
   if (link.socket !== socket || !message || typeof message !== "object") return;
   if (message.type === "welcome") {
-    if (message.app !== BRIDGE_APP_ID || message.protocolVersion !== PROTOCOL_VERSION) {
+    if (
+      message.app !== bridgeAppIdForPort(link.port) ||
+      message.protocolVersion !== PROTOCOL_VERSION
+    ) {
       socket.close();
       return;
     }

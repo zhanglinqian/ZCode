@@ -4,6 +4,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { ChromeExtensionConnection, isCompatibleHello } from "./chromeExtensionConnection.js";
 import type { ChromeExtensionBridgeLogger } from "./contract.js";
 import {
+  CHROME_EXTENSION_BRIDGE_APP_ID,
   CHROME_EXTENSION_BRIDGE_PATH,
   CHROME_EXTENSION_BRIDGE_PORTS,
   CHROME_EXTENSION_PROTOCOL_VERSION,
@@ -13,7 +14,7 @@ import {
 
 const LOOPBACK_HOST = "127.0.0.1";
 const HELLO_TIMEOUT_MS = 5_000;
-const BRIDGE_APP_ID = "zcode";
+const BRIDGE_APP_ID = CHROME_EXTENSION_BRIDGE_APP_ID;
 /** 握手只交换很小的 JSON；限制单帧大小，防止异常客户端占满内存。截图结果走 response，单独放宽。 */
 const MAX_PAYLOAD_BYTES = 64 * 1024 * 1024;
 

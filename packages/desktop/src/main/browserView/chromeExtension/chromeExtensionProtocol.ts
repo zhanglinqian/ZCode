@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ZCODE_PRODUCT_FLAVOR } from "@zcode/shared";
 
 /**
  * ZCode Desktop ↔ ZCode Browser Bridge（Chrome 扩展）之间的线协议。
@@ -17,10 +18,21 @@ export const CHROME_EXTENSION_PROTOCOL_VERSION = 1;
 export const CHROME_EXTENSION_BRIDGE_PATH = `/zcode-browser-bridge/v${CHROME_EXTENSION_PROTOCOL_VERSION}`;
 
 /**
+ * 产品命名空间：焚诀用独立 app 标识与端口区间（47831–47834），避免同机官方实例与焚诀
+ * 同时被同一 Chrome 扩展连接（方案 §4.7）。扩展侧 service-worker.js 同时探测两组端口，
+ * 按端口匹配对应的 app 标识。
+ */
+export const CHROME_EXTENSION_BRIDGE_APP_ID =
+  ZCODE_PRODUCT_FLAVOR === "fenjue" ? "fenjue" : "zcode";
+
+/**
  * 扩展按顺序探测的端口。多个 ZCode 实例（如正式版与开发版）各占一个端口，扩展同时连接全部
  * 可达实例；数组顺序与扩展 service-worker.js 中的常量必须一致。
  */
-export const CHROME_EXTENSION_BRIDGE_PORTS = [47821, 47822, 47823, 47824] as const;
+export const CHROME_EXTENSION_BRIDGE_PORTS =
+  ZCODE_PRODUCT_FLAVOR === "fenjue"
+    ? ([47831, 47832, 47833, 47834] as const)
+    : ([47821, 47822, 47823, 47824] as const);
 
 /** 稳定扩展 ID：由 manifest.json 的 `key` 公钥派生，未打包加载与开发构建共用。 */
 export const ZCODE_CHROME_EXTENSION_DEV_ID = "ofnaepbiekfnncjlhlplgnoiogkcjhpg";
