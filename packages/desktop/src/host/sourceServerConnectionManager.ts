@@ -17,6 +17,7 @@ import type {
 import {
   SOURCE_SERVER_INSTALL_REQUIRED_ERROR_CODE,
   SOURCE_SERVER_IDENTITY_CHANGE_PENDING_ERROR_CODE,
+  SOURCE_SERVER_PRODUCT_MISMATCH_ERROR_CODE,
   SOURCE_SERVER_UPGRADE_REQUIRED_ERROR_CODE,
   SOURCE_SERVER_UPDATE_IN_PROGRESS_ERROR_CODE,
   REMOTE_RECOVERY_BUDGET_EXHAUSTED_ERROR_CODE,
@@ -110,6 +111,23 @@ export class SourceServerUpgradeRequiredError extends Error {
   }
 }
 
+export class SourceServerProductMismatchError extends Error {
+  public readonly code = SOURCE_SERVER_PRODUCT_MISMATCH_ERROR_CODE;
+  public readonly retryable = false;
+  public constructor(
+    public readonly profileId: string,
+    public readonly controllerProductId: "zcode" | "fenjue",
+    public readonly serverProductId: "zcode" | "fenjue",
+    public readonly serverProductMissing: boolean,
+  ) {
+    super(
+      `Source Server belongs to ${serverProductId}${serverProductMissing ? " (legacy, no productId)" : ""}; ` +
+        `${controllerProductId} must use its own remote service`,
+    );
+    this.name = "SourceServerProductMismatchError";
+  }
+}
+
 export class SourceServerIdentityChangePendingError extends Error {
   public readonly code = SOURCE_SERVER_IDENTITY_CHANGE_PENDING_ERROR_CODE;
   public readonly retryable = false;
@@ -188,6 +206,10 @@ export interface SourceServerConnectionManagerOptions {
   directory: {
     recordLastOnline?(sourceServerId: string, timestamp: number): Promise<void>;
     markSourceUninstalled?(profileId: string): Promise<void>;
+    /** 读取已记录的 Source；用于区分「产品切换」与「真卸载」（旧记录无 productId 时按官方处理）。 */
+    getSourceServerRecord?(
+      sourceServerId: string,
+    ): Promise<{ productId?: "zcode" | "fenjue" } | undefined>;
     recordHandshake(
       profileId: string,
       handshake: Parameters<SourceServerDirectory["recordHandshake"]>[1],
@@ -407,6 +429,11 @@ export class SourceServerConnectionManager {
   private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly offlineProbeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly lifecycleOperationFlights = new Set<LifecycleOperationFlight>();
+
+  /** 按 sourceServerId 读取已记录的 Source（用于区分「产品切换」与「真卸载」）。 */
+  private async findSourceServerRecord(sourceServerId: string) {
+    return await this.options.directory.getSourceServerRecord?.(sourceServerId);
+  }
   public readonly onDidChangeState: Event<SourceServerConnectionStateSnapshot> =
     this.stateEmitter.event;
   public readonly onDidReconnect: Event<ManagedSourceServerConnection> =
@@ -1366,8 +1393,19 @@ export class SourceServerConnectionManager {
       }
       if (!probe.installed) {
         if (profile.sourceServerId) {
-          await this.options.directory.markSourceUninstalled?.(profile.profileId);
-          throwIfAborted();
+          // Bug 原因：焚诀改用独立远端后，它自己的 root 必然「未安装」；过去无条件调用
+          // markSourceUninstalled 会把 Profile 原先绑定的**官方** Source 记录标成未安装
+          // （官方服务其实仍在运行），UI 把「产品切换」误报成「重装」。
+          // 只有原 Source 与当前产品相同（或旧记录没有产品字段）时才标记卸载。
+          const previousServer = await this.findSourceServerRecord(profile.sourceServerId);
+          const previousProductId = previousServer?.productId;
+          const sameProduct =
+            previousProductId === undefined ||
+            previousProductId === this.compatibilityManifest.productId;
+          if (sameProduct) {
+            await this.options.directory.markSourceUninstalled?.(profile.profileId);
+            throwIfAborted();
+          }
         }
         const releaseResolver = options.resolveRelease ?? this.options.resolveRelease;
         // 首次安装同样在本机下载 archive：「取消连接」与显式断开要立即中止下载，并写下载进度（R3 §6.3）。
@@ -1500,6 +1538,22 @@ export class SourceServerConnectionManager {
         this.compatibilityManifest,
         compatibility,
       );
+      if (compatibilityResult.productMismatch) {
+        // 产品不同不是版本旧：升级对端解决不了归属问题，不能进入 needs-upgrade 的升级引导。
+        const mismatch = compatibilityResult.productMismatch;
+        this.setState(profile.profileId, {
+          state: "failed",
+          error: `${mismatch.server === "zcode" ? "Official ZCode" : "Fen Jue"} Source Server cannot be reused by this product`,
+          errorCode: SOURCE_SERVER_PRODUCT_MISMATCH_ERROR_CODE,
+          retryable: false,
+        });
+        throw new SourceServerProductMismatchError(
+          profile.profileId,
+          mismatch.controller,
+          mismatch.server,
+          mismatch.serverProductMissing,
+        );
+      }
       const compatibilityState = buildCompatibilityState(this.compatibilityManifest, compatibility);
       if (!compatibilityResult.compatible && compatibilityResult.upgradeTarget) {
         this.setState(profile.profileId, {
@@ -1526,6 +1580,8 @@ export class SourceServerConnectionManager {
           hostname: connection.serverInfo.identity?.hostname,
           version:
             connection.serverInfo.compatibility?.productVersion ?? connection.serverInfo.version,
+          // 对端缺 productId 时按官方记录，供后续「产品切换 vs 真卸载」区分。
+          productId: connection.serverInfo.compatibility?.productId ?? "zcode",
           connectedAt,
           workspaces: connection.serverInfo.workspaces,
         },

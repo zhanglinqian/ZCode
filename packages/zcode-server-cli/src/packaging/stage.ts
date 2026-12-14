@@ -1,6 +1,7 @@
 import { access, chmod, cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { createRuntimeManifest, type ServerTarget } from "../runtime/manifest.js";
+import { launcherFileName } from "../runtime/product.js";
 import { SERVER_CREDENTIAL_FORMAT } from "../contracts.js";
 import {
   collectBareModuleSpecifiers,
@@ -325,7 +326,7 @@ export async function stageRelease(options: StageOptions): Promise<StagedRelease
   const launcherPath = join(
     releaseDir,
     "bin",
-    options.target.startsWith("win32-") ? "zcode.cmd" : "zcode",
+    launcherFileName(options.target.startsWith("win32-") ? "win32" : "linux"),
   );
   await writeFile(launcherPath, POSIX_LAUNCHER, "utf8");
   if (options.target.startsWith("win32-")) {

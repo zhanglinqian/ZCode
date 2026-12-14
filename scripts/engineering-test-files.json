@@ -175,6 +175,7 @@
   "packages/server/test/tsupConfig.test.ts",
   "packages/web/test/viteConfigLoad.test.ts",
   "packages/zcode-server-cli/test/packaging.test.ts",
+  "packages/zcode-server-cli/test/serverLayoutDataRoot.test.ts",
   "packages/zcode-server-cli/test/stageRemoteAssetsCli.test.ts",
   "packages/zcode-server-cli/test/tsupConfig.test.ts",
   "packages/zcode-server-cli/test/verifyRemoteSshTarget.test.ts",
@@ -186,6 +187,7 @@
   "scripts/test/audit-conversation-session-json-out.test.mjs",
   "packages/shared/test/dataRootPaths.test.ts",
   "packages/shared/test/modelRelay.test.ts",
+  "packages/shared/test/sourceServerProductIsolation.test.ts",
   "packages/services/test/zcodeStorageStartupGate.test.ts",
   "packages/desktop/test/pairedDevicesMultiPeer.test.ts",
   "packages/desktop/test/fenjueUpdateSignature.test.ts"

@@ -3,12 +3,17 @@ import { link, lstat, mkdir, readFile, realpath, rm, writeFile } from "node:fs/p
 import { join } from "node:path";
 import { z } from "zod";
 import type { ServerLayout } from "./paths.js";
+import { SERVER_OWNERSHIP_PRODUCT } from "./product.js";
 
-const SERVER_INSTALL_OWNERSHIP_PRODUCT = "zcode-server";
 const SERVER_INSTALL_OWNERSHIP_SCHEMA_VERSION = 1;
 
+/**
+ * 已知的 ownership 产品标识。schema 接受全部已知值（读取时需要能识别别的产品的 marker），
+ * 校验时再与本端产品比较：焚诀 CLI 对官方 root 执行 update/uninstall 会在这一步失败，
+ * 而不是只靠调用方传对 `--server-root`。
+ */
 const serverInstallOwnershipSchema = z.object({
-  product: z.literal(SERVER_INSTALL_OWNERSHIP_PRODUCT),
+  product: z.enum(["zcode-server", "fenjue-server"]),
   schemaVersion: z.literal(SERVER_INSTALL_OWNERSHIP_SCHEMA_VERSION),
   canonicalServerRoot: z.string().min(1),
   installationId: z.string().uuid(),
@@ -33,7 +38,7 @@ export async function ensureServerInstallOwnership(layout: ServerLayout): Promis
   await mkdir(layout.serverRoot, { recursive: true, mode: 0o700 });
   const canonicalServerRoot = await realpath(layout.serverRoot);
   const ownership: ServerInstallOwnership = {
-    product: SERVER_INSTALL_OWNERSHIP_PRODUCT,
+    product: SERVER_OWNERSHIP_PRODUCT,
     schemaVersion: SERVER_INSTALL_OWNERSHIP_SCHEMA_VERSION,
     canonicalServerRoot,
     installationId: randomUUID(),
@@ -71,6 +76,11 @@ export async function validateServerInstallOwnership(layout: ServerLayout): Prom
   if (ownership.canonicalServerRoot !== canonicalServerRoot) {
     throw new Error(
       `ZCode Server ownership root mismatch: expected ${ownership.canonicalServerRoot}, received ${canonicalServerRoot}`,
+    );
+  }
+  if (ownership.product !== SERVER_OWNERSHIP_PRODUCT) {
+    throw new Error(
+      `ZCode Server ownership product mismatch: expected ${SERVER_OWNERSHIP_PRODUCT}, received ${ownership.product}`,
     );
   }
   return ownership;

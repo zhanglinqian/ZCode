@@ -116,22 +116,29 @@ function assertSafeRuntimePath(filePath: string): void {
   }
 }
 
+declare const __ZCODE_PRODUCT_FLAVOR__: string | undefined;
+
 function cacheBaseDirectory(): string {
+  // 与 tui-runtime-loader 同一规则：焚诀用独立缓存目录。
+  const productDir =
+    typeof __ZCODE_PRODUCT_FLAVOR__ !== "undefined" && __ZCODE_PRODUCT_FLAVOR__ === "fenjue"
+      ? "fenjue"
+      : "zcode";
   const home = homedir();
   if (platform() === "darwin" && home) {
-    return join(home, "Library", "Caches", "zcode", "sea-assets");
+    return join(home, "Library", "Caches", productDir, "sea-assets");
   }
   if (platform() === "win32") {
     return join(
       process.env.LOCALAPPDATA ?? join(home || tmpdir(), "AppData", "Local"),
-      "zcode",
+      productDir,
       "Cache",
       "sea-assets",
     );
   }
   return join(
     process.env.XDG_CACHE_HOME ?? join(home || tmpdir(), ".cache"),
-    "zcode",
+    productDir,
     "sea-assets",
   );
 }

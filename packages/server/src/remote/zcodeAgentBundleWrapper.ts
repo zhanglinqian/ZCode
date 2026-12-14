@@ -6,14 +6,19 @@
 // 这样 provider runtime resolver 不需要区分原生/JS，照旧找 zcode-agent 这个可执行文件即可。
 // 开发态与生产态共用同一份 wrapper 语义。
 
+import { resolveDefaultRemoteServerLayout } from "@zcode/shared";
+
 export const REMOTE_AGENT_BUNDLE_NAME = "zcode.cjs";
 
 export function buildRemoteAgentBundleWrapper(runtimeResourceDir: string): string {
+  const layout = resolveDefaultRemoteServerLayout();
+  // layout.serverRoot 形如 `"$HOME/.zcode/server"`（带引号）；放进 ${VAR:-...} 需要去掉引号。
+  const serverRootVar = layout.serverRoot.replace(/^"|"$/gu, "");
   return [
     "#!/bin/sh",
     "set -eu",
-    'runtime_root="${ZCODE_SERVER_RUNTIME_ROOT:-$HOME/.zcode/server}"',
-    `exec "$runtime_root/node" "$HOME/.zcode/server/agents/${runtimeResourceDir}/${REMOTE_AGENT_BUNDLE_NAME}" "$@"`,
+    `runtime_root="\${ZCODE_SERVER_RUNTIME_ROOT:-${serverRootVar}}"`,
+    `exec "$runtime_root/node" ${layout.serverRoot}/agents/${runtimeResourceDir}/${REMOTE_AGENT_BUNDLE_NAME} "$@"`,
     "",
   ].join("\n");
 }

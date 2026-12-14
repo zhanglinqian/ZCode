@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { resolveDesktopBootstrapSettingsFile } from "@zcode/shared/node";
 
 interface ChromiumHardwareAccelerationApp {
   disableHardwareAcceleration(): void;
@@ -9,6 +10,9 @@ interface ChromiumHardwareAccelerationApp {
 export function resolveChromiumHardwareAccelerationSettingsFile(
   homePath: string = homedir(),
 ): string {
+  // 未显式传 homePath 时走桌面启动设置解析器：焚诀必须读自己的数据根，
+  // 过去默认 homedir()/.zcode/v2/setting.json 会读官方开关。
+  if (homePath === homedir()) return resolveDesktopBootstrapSettingsFile();
   return join(homePath, ".zcode", "v2", "setting.json");
 }
 

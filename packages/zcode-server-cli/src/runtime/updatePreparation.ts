@@ -6,6 +6,7 @@ import { ComponentCache } from "./componentCache.js";
 import { currentServerTarget, serverRuntimeManifestSchema } from "./manifest.js";
 import type { ServerLayout } from "./paths.js";
 import { fetchReleaseCatalog, fetchReleaseJson, ReleaseDownloader } from "./releaseDownload.js";
+import { SERVER_PRODUCT_ID } from "./product.js";
 import { ReleaseInstaller } from "./releaseInstaller.js";
 import { ReleaseManager } from "./releaseManager.js";
 
@@ -217,6 +218,7 @@ async function prepareComponentUpdate(input: {
       releaseId,
       appVersion: input.release.appVersion ?? input.release.version,
       target: input.target,
+      productId: remoteManifest.productId ?? SERVER_PRODUCT_ID,
       nodeVersion: remoteManifest.nodeVersion,
       archiveSha256: input.release.archiveSha256,
       components: remoteManifest.components,

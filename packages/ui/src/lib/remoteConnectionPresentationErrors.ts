@@ -10,6 +10,7 @@ import {
   SOURCE_SERVER_UPDATE_RUNNING_TASKS_ERROR_CODE,
   SOURCE_SERVER_DOWNGRADE_UNCONFIRMED_ERROR_CODE,
   SOURCE_SERVER_UPDATE_IN_PROGRESS_ERROR_CODE,
+  SOURCE_SERVER_PRODUCT_MISMATCH_ERROR_CODE,
   SOURCE_SERVER_UPGRADE_REQUIRED_ERROR_CODE,
   SOURCE_SERVER_REMOVE_CALLBACK_MISSING_ERROR_CODE,
   SOURCE_SERVER_REMOVE_CALLBACK_FAILED_ERROR_CODE,
@@ -62,6 +63,7 @@ const messageIdByCode: Record<PublicZCodeErrorCode, string> = {
   [SOURCE_SERVER_UPDATE_RUNNING_TASKS_ERROR_CODE]: "remote.error.sourceServerRunningTasks",
   [SOURCE_SERVER_DOWNGRADE_UNCONFIRMED_ERROR_CODE]: "remote.error.sourceServerDowngradeUnconfirmed",
   [SOURCE_SERVER_UPDATE_IN_PROGRESS_ERROR_CODE]: "remote.error.sourceServerUpdateInProgress",
+  [SOURCE_SERVER_PRODUCT_MISMATCH_ERROR_CODE]: "remote.error.sourceServerProductMismatch",
   [WORKSPACE_TASK_IDENTITY_CONFLICT_ERROR_CODE]: "remote.error.workspaceTaskIdentityConflict",
   [WORKSPACE_CONFIG_FILE_CONFLICT_ERROR_CODE]: "remote.error.workspaceConfigConflict",
   [WORKSPACE_MIGRATION_PLAN_DIVERGED_ERROR_CODE]: "remote.error.workspaceMigrationPlanDiverged",
@@ -113,6 +115,11 @@ export function classifyRemoteConnectionError(input: {
       break;
     case "source-server-identity-change-pending":
       primaryAction = "confirm-identity";
+      break;
+    case "source-server-product-mismatch":
+      // 产品归属不同：重试/升级都不能解决，只能查看详情后由用户安装本产品自己的远端服务。
+      category = "product-mismatch";
+      primaryAction = "details";
       break;
     case "remote-host-not-found":
       primaryAction = "edit-host";

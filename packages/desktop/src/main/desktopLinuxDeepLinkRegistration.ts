@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { ZCODE_PRODUCT_FLAVOR } from "@zcode/shared";
 import { installLinuxAppImageDesktopIconBestEffort } from "./desktopLinuxAppImageIcon.js";
 import {
   runXdgCommand,
@@ -8,9 +9,12 @@ import {
   type LinuxDeepLinkRegistrationLogger,
 } from "./desktopLinuxXdg.js";
 
-const LINUX_DEEP_LINK_DESKTOP_FILE = "zcode.desktop";
+// 产品命名空间：焚诀用独立 desktop 文件名与图标名，避免与官方条目互相遮蔽/覆盖。
+// MIME 仍指向当前注册的 scheme（zcode）——独立 `fenjue://` 方案依赖后端支持（方案 D6 第二步）。
+const IS_FENJUE = ZCODE_PRODUCT_FLAVOR === "fenjue";
+const LINUX_DEEP_LINK_DESKTOP_FILE = IS_FENJUE ? "fenjue.desktop" : "zcode.desktop";
 const LINUX_DEEP_LINK_MIME_TYPE = "x-scheme-handler/zcode";
-// 归属标记：用于识别用户级 zcode.desktop 是否由本应用写入（历史所有版本都带这行 Comment）。
+// 归属标记：用于识别用户级 desktop 条目是否由本应用写入（历史所有版本都带这行 Comment）。
 const LINUX_DESKTOP_ENTRY_OWNERSHIP_MARKER = "Comment=ZCode Desktop App";
 
 type LinuxDesktopEnv = {
@@ -110,7 +114,7 @@ export function createLinuxDeepLinkDesktopEntry(params: {
   iconName?: string;
 }): string {
   const productName = params.productName ?? "ZCode";
-  const iconName = params.iconName ?? "zcode";
+  const iconName = params.iconName ?? (IS_FENJUE ? "fenjue" : "zcode");
   const command = {
     executablePath: params.executablePath,
     args: params.args ?? [],

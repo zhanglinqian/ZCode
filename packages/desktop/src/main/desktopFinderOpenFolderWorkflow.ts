@@ -2,16 +2,25 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
-import { toZhOrEnLocale, type Locale } from "@zcode/shared";
+import { toZhOrEnLocale, ZCODE_PRODUCT_FLAVOR, type Locale } from "@zcode/shared";
 
-const WORKFLOW_NAME = "Open in ZCode.workflow";
-const WORKFLOW_BUNDLE_ID = "dev.zcode.app.finder-open-workflow";
+// 产品命名空间：焚诀用独立 workflow 名/bundle id 与文案，避免同机两个产品互相覆盖。
+const IS_FENJUE = ZCODE_PRODUCT_FLAVOR === "fenjue";
+const WORKFLOW_NAME = IS_FENJUE ? "Open in Fen Jue.workflow" : "Open in ZCode.workflow";
+const WORKFLOW_BUNDLE_ID = IS_FENJUE
+  ? "dev.fenjue.app.finder-open-workflow"
+  : "dev.zcode.app.finder-open-workflow";
 const WORKFLOW_VERSION = "5";
 // Finder 服务菜单只内置中英；其它界面语言用英文。
-const SERVICES_MENU_LABELS: Record<"zh-CN" | "en-US", string> = {
-  "zh-CN": "在ZCode中打开",
-  "en-US": "Open in ZCode",
-};
+const SERVICES_MENU_LABELS: Record<"zh-CN" | "en-US", string> = IS_FENJUE
+  ? {
+      "zh-CN": "在 Fen Jue 中打开",
+      "en-US": "Open in Fen Jue",
+    }
+  : {
+      "zh-CN": "在ZCode中打开",
+      "en-US": "Open in ZCode",
+    };
 
 const workflowScript = `first=""
 for item in "$@"; do

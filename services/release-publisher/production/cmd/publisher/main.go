@@ -23,6 +23,9 @@ func main() {
 	if e = json.Unmarshal(b, &s); e != nil {
 		log.Fatal(e)
 	}
+	if e = s.ConfigureStore(); e != nil {
+		log.Fatal(e)
+	}
 	if e = s.Recover(); e != nil {
 		log.Fatal(e)
 	}

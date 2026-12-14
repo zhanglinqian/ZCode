@@ -36,7 +36,13 @@ interface ResolvedUserCommand {
 }
 
 function commandsRoot(source: CommandRootSource): string {
-  return join(resolveUserHomeDir(), source === "zcode" ? ".zcode" : ".agents", "commands");
+  // Bug 原因：过去两路都拼 resolveUserHomeDir()；`.zcode` 那路绕过了数据根解析器，
+  // 远端「数据同步」把命令写进 ~/.zcode/commands，而远端 CLI 从数据根扫描（焚诀是
+  // ~/.fen-jue-home/.zcode/commands），既写了官方命名空间自己又读不到。`.agents` 是
+  // 与第三方工具共享的真实 HOME 语义目录，保持不变。
+  return source === "zcode"
+    ? resolveZCodeDataRootPath("commands")
+    : join(resolveUserHomeDir(), ".agents", "commands");
 }
 
 function hashContent(content: Uint8Array): string {

@@ -152,7 +152,9 @@ const connectionProfileBaseShape = {
   lastConnectError: z.string().optional(),
   createdAt: timestampSchema,
   lifecycleState: z.enum(["active", "retired"]).default("active"),
-  retiredReason: z.literal("source-reinstalled").optional(),
+  retiredReason: z
+    .enum(["source-reinstalled", "product-isolated"])
+    .optional(),
   retiredAt: timestampSchema.optional(),
 };
 
@@ -192,6 +194,8 @@ export const sourceServerRecordSchema = z
     lastOnlineAt: timestampSchema.optional(),
     preferredProfileId: z.string().uuid().optional(),
     installState: z.enum(["installed", "uninstalled"]).default("installed"),
+    /** 该 Source 的产品归属；旧记录无此字段，按官方处理。 */
+    productId: z.enum(["zcode", "fenjue"]).optional(),
     declaredWorkspaces: z
       .array(
         z

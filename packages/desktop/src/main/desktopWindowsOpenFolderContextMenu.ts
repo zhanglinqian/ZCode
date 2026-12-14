@@ -1,15 +1,22 @@
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
-import { toZhOrEnLocale, type Locale } from "@zcode/shared";
+import { toZhOrEnLocale, ZCODE_PRODUCT_FLAVOR, type Locale } from "@zcode/shared";
 
-const MENU_KEY_NAME = "ZCode.OpenInZCode";
+// 产品命名空间：焚诀用独立键与文案，避免与官方同机时后安装者覆盖右键菜单。
+const IS_FENJUE = ZCODE_PRODUCT_FLAVOR === "fenjue";
+const MENU_KEY_NAME = IS_FENJUE ? "FenJue.OpenInFenJue" : "ZCode.OpenInZCode";
 const DIRECTORY_MENU_KEY = `HKCU\\Software\\Classes\\Directory\\shell\\${MENU_KEY_NAME}`;
 const DRIVE_MENU_KEY = `HKCU\\Software\\Classes\\Drive\\shell\\${MENU_KEY_NAME}`;
 // 系统右键菜单只内置中英；其它界面语言用英文。
-const MENU_LABELS: Record<"zh-CN" | "en-US", string> = {
-  "zh-CN": "在ZCode中打开",
-  "en-US": "Open in ZCode",
-};
+const MENU_LABELS: Record<"zh-CN" | "en-US", string> = IS_FENJUE
+  ? {
+      "zh-CN": "在 Fen Jue 中打开",
+      "en-US": "Open in Fen Jue",
+    }
+  : {
+      "zh-CN": "在ZCode中打开",
+      "en-US": "Open in ZCode",
+    };
 
 type Logger = {
   info: (...args: unknown[]) => void;

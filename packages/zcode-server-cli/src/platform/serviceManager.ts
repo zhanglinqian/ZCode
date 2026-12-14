@@ -1,6 +1,7 @@
 import { access } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { stablePathId, type ServerLayout } from "../runtime/paths.js";
+import { launcherFileName, SERVER_SERVICE_UNIT_PREFIX } from "../runtime/product.js";
 
 export type ServicePlatform = "darwin" | "linux" | "win32";
 
@@ -31,12 +32,9 @@ export function createDaemonServiceDescriptor(options: {
 }): ServiceDescriptor {
   return createServiceDescriptor({
     platform: options.platform,
-    command: join(
-      options.layout.stableBinDir,
-      options.platform === "win32" ? "zcode.cmd" : "zcode",
-    ),
+    command: join(options.layout.stableBinDir, launcherFileName(options.platform)),
     args: ["serve", "--supervisor", "--service-entry", "--server-root", options.layout.serverRoot],
-    name: `com.zhipu.zcode.server.${stablePathId(options.layout.serverRoot)}`,
+    name: `${SERVER_SERVICE_UNIT_PREFIX}.${stablePathId(options.layout.serverRoot)}`,
   });
 }
 

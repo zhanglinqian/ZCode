@@ -27,6 +27,7 @@ import {
   validateUninstallTarget,
 } from "./runtime/paths.js";
 import { validateServerInstallOwnership } from "./runtime/installationOwnership.js";
+import { SERVER_OWNERSHIP_PRODUCT } from "./runtime/product.js";
 import { createReleaseAgentWiring, type BundledAgentWiring } from "./runtime/agentWiring.js";
 import { writeStableLauncher } from "./runtime/stableLauncher.js";
 import {
@@ -127,7 +128,12 @@ export async function runServerCli(
     if (command === "version" || command === "--version") {
       // Bug 原因：Server --version 过去落入 legacy delegate，实际输出取决于旁边的 Agent
       // zcode.cjs，Desktop probe 无法稳定判断 Server compatibility。
-      stdout(io, json ? { product: "zcode-server", version: ZCODE_VERSION } : ZCODE_VERSION);
+      stdout(
+        io,
+        json
+          ? { product: SERVER_OWNERSHIP_PRODUCT, version: ZCODE_VERSION }
+          : ZCODE_VERSION,
+      );
       return 0;
     }
     const proxyStdioRequested =

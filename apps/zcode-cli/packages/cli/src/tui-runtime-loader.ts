@@ -117,22 +117,29 @@ const isCacheCurrent = async (
   }
 };
 
+declare const __ZCODE_PRODUCT_FLAVOR__: string | undefined;
+
 const cacheBaseDirectory = (): string => {
+  // 焚诀 CLI 用独立缓存目录，避免两份 CLI 版本不同时互相替换解包资产。
+  const productDir =
+    typeof __ZCODE_PRODUCT_FLAVOR__ !== "undefined" && __ZCODE_PRODUCT_FLAVOR__ === "fenjue"
+      ? "fenjue"
+      : "zcode";
   const home = homedir();
   if (platform() === "darwin" && home) {
-    return join(home, "Library", "Caches", "zcode", "sea-assets");
+    return join(home, "Library", "Caches", productDir, "sea-assets");
   }
   if (platform() === "win32") {
     return join(
       process.env.LOCALAPPDATA ?? join(home || tmpdir(), "AppData", "Local"),
-      "zcode",
+      productDir,
       "Cache",
       "sea-assets",
     );
   }
   return join(
     process.env.XDG_CACHE_HOME ?? join(home || tmpdir(), ".cache"),
-    "zcode",
+    productDir,
     "sea-assets",
   );
 };

@@ -1,10 +1,24 @@
 import type { IRemoteBackend, RemoteUploadOptions } from "@zcode/server/remote";
 import { quotePosixPathArg } from "@zcode/server/remote/posixShell.js";
-import type { TraceId, ZCodePromptAttachment } from "@zcode/shared";
+import { resolveDefaultRemoteServerLayout, type TraceId, type ZCodePromptAttachment } from "@zcode/shared";
 import { randomUUID } from "node:crypto";
 
-export const REMOTE_PROMPT_ATTACHMENT_ROOT = "~/.zcode/tmp/prompt-attachments";
-const REMOTE_PROMPT_ATTACHMENT_RELATIVE_ROOT = ".zcode/tmp/prompt-attachments";
+/**
+ * 远端附件暂存根，从产品远端布局的数据根派生：
+ * 官方 `~/.zcode/tmp/prompt-attachments`，焚诀 `~/.fen-jue-home/.zcode/tmp/prompt-attachments`。
+ * Bug 原因：过去写死 `~/.zcode/tmp/prompt-attachments`；焚诀连接时会按 mtime 清理该根下
+ * 超过 24h 的文件，把官方仍在引用的旧附件一起删掉（跨产品删除）。
+ */
+const REMOTE_SERVER_LAYOUT = resolveDefaultRemoteServerLayout();
+const REMOTE_DATA_ROOT_HOME_RELATIVE = REMOTE_SERVER_LAYOUT.serverRootHomeRelative.replace(
+  /\/\.zcode\/server$/u,
+  "",
+);
+const REMOTE_DATA_ROOT_RELATIVE = REMOTE_DATA_ROOT_HOME_RELATIVE.replace(/^~\/?/u, "");
+export const REMOTE_PROMPT_ATTACHMENT_ROOT = `${REMOTE_DATA_ROOT_HOME_RELATIVE}/.zcode/tmp/prompt-attachments`;
+const REMOTE_PROMPT_ATTACHMENT_RELATIVE_ROOT = REMOTE_DATA_ROOT_RELATIVE
+  ? `${REMOTE_DATA_ROOT_RELATIVE}/.zcode/tmp/prompt-attachments`
+  : ".zcode/tmp/prompt-attachments";
 
 export interface RemotePromptAttachmentMaterializeInput {
   taskId?: string;

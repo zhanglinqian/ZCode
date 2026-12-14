@@ -3,6 +3,7 @@ import { mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ServicePlatform } from "../platform/serviceManager.js";
 import type { ServerLayout } from "./paths.js";
+import { launcherFileName } from "./product.js";
 
 export interface StableLauncherBootstrap {
   command: string;
@@ -65,7 +66,7 @@ export async function writeStableLauncher(
   bootstrap?: StableLauncherBootstrap,
 ): Promise<string> {
   await mkdir(layout.stableBinDir, { recursive: true, mode: 0o700 });
-  const launcherPath = join(layout.stableBinDir, platform === "win32" ? "zcode.cmd" : "zcode");
+  const launcherPath = join(layout.stableBinDir, launcherFileName(platform));
   const temporaryPath = `${launcherPath}.${process.pid}.${randomUUID()}.tmp`;
   await writeFile(
     temporaryPath,

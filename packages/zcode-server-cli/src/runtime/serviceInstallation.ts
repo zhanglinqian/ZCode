@@ -8,6 +8,7 @@ import {
   type ServicePlatform,
 } from "../platform/serviceManager.js";
 import { resolveCanonicalServerRoot, type ServerLayout } from "./paths.js";
+import { launcherFileName } from "./product.js";
 
 export async function unregisterInstalledService(layout: ServerLayout): Promise<void> {
   const platform = currentServicePlatform();
@@ -43,7 +44,7 @@ async function resolveLegacyServiceRegistration(layout: ServerLayout): Promise<{
   return {
     descriptor: createServiceDescriptor({
       platform,
-      command: join(layout.stableBinDir, platform === "win32" ? "zcode.cmd" : "zcode"),
+      command: join(layout.stableBinDir, launcherFileName(platform)),
       args: ["serve", "--supervisor", "--server-root", layout.serverRoot],
     }),
     descriptorPath,

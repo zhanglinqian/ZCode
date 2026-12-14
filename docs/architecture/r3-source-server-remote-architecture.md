@@ -626,6 +626,7 @@ Host 已固定 A → 后续 Profile 编辑 B → 在途操作仍只使用 A
   按下方「Desktop 较旧时显式切换远端」由用户确认切换。
 - R2 存量 server（无 compatibility 字段）判为过旧，走同一升级链；R3 Desktop 的 `minCompatibleVersion` 设为首个携带 R3 握手合同的 Server 版本。
 - 当前发布默认不在根 `package.json` 中声明 `zcodeCompatibility` 覆盖；Desktop 与 Server CLI 构建都将缺失的 `minCompatibleVersion` 回退为当前 `productVersion`，因此默认只承诺同版本兼容。只有在完成跨版本合同与发布验证后，才可重新显式声明更低的 `zcodeCompatibility.minCompatibleVersion`。
+  - 例外（2026-12-14，焚诀独立并存方案）：焚诀 4.2.1 在根 `package.json` 显式声明 `minCompatibleVersion: "4.2.0"`，因其代码即官方 4.2.0 快照，属真实兼容；同时兼容清单新增可选 `productId`（`zcode` / `fenjue`），产品不同时直接拒绝（`source-server-product-mismatch`），不进入版本升级引导。详见 `documents/方案设计/焚诀独立并存方案.md` §4.4。
 - Server 较旧且必须升级时，启动重连提示、连接向导失败面板和连接管理页都必须提供就地「立即更新」，并统一提交到 `SourceServerManagementService.updateSource`；不得要求用户记住或寻找 Settings 中的唯一入口。Desktop 较旧时主动作仍导向 Desktop 升级，不显示 Server 更新动作；只在连接向导失败面板与设备卡提供次级的「将远端切换到 <版本>」。
 - 启动/任务列表重连的 Source Server 更新 Toast 使用独立展示变体：顶部居中、完整换行展示设备与版本文案、完整「立即更新」和关闭入口。该变体只服务 Source Server，不改变 Desktop 应用更新等既有 compact update Toast 的位置与截断规则。
 - 连接向导接管某个目标后，该目标的 Server 必须升级提示由向导呈现，全局 Toast 不重复提示；收起向导仍保留接管，退出/改选目标才释放，其他设备和 Desktop 升级提示不受影响。向导在发起连接前同步发布目标，不能等 `needs-upgrade` 后才抑制提示。Host 进入 `updating`、升级需求解除或 Profile 被移除时立即撤销旧升级 Toast；点击动作须重新核对当前快照，同一提示只提交一次更新。失败回到需升级状态后保留重试入口，不因旧提示去重永久丢失通知。
@@ -1463,6 +1464,6 @@ R3 保留源码但已从生产入口不可达、R4 再物理删除：
 - 以下五项来自 Provider 重构合并（2026-09-13 自 [r3-provider-refactor-merge.md（已归档）](../archive/remote-r3/r3-provider-refactor-merge.md) §7 并入）：
   - 若产品仍需要「查看 / 手动同步某台远端的模型配置」，在 `IProviderSettingsService` 之上重建只读设备视图 + 显式「立即下发」按钮（复用 `coordinator.requestAll("personal-config")`），不复活 `provider-sync` / journal 体系。
   - Provisioning lane 的 Environment key 由 `buildRemoteEnvironmentKey(target)` 按 transport 派生，未接入 `sourceServerId`；同一 Source 经不同线路连接会形成两条 lane（结果幂等，但重复首连同步）。可评估在 descriptor 携带 `sourceServerId` 时以其为 key。
-  - `REMOTE_WORKSPACE_RPC_CONTRACT_VERSION` 仍为 v1，但 channel 集合已变；当前靠「兼容门默认同版本」兜底，若未来放宽 `zcodeCompatibility.minCompatibleVersion`，需先决定是否升 v2 并在握手中协商。
+  - `REMOTE_WORKSPACE_RPC_CONTRACT_VERSION` 仍为 v1，但 channel 集合已变；当前靠「兼容门默认同版本」兜底，若未来放宽 `zcodeCompatibility.minCompatibleVersion`，需先决定是否升 v2 并在握手中协商。焚诀 4.2.1 已放宽 min 到 4.2.0 并新增可选 `productId` 字段（同 protocolVersion 下 optional，见 §6.3 更新说明）。
   - `zcode uninstall` allowlist 不含 `config/`，`config/provider/zcode-builtin-*.json` 卸载后会留在 `preservedPaths`；是否纳入 allowlist 待定。
   - R3-ISSUE-012（API Key 明文持久化规格冲突）已按明文 Personal Config 新基线关闭为不修复，见问题台账。

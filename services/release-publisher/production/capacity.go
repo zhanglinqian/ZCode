@@ -5,19 +5,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"syscall"
 )
 
 const diskReserve uint64 = 5 << 30
 
-func admit(root, id string, files []artifact) error {
-	var fs syscall.Statfs_t
-	if err := syscall.Statfs(root, &fs); err != nil {
-		return err
-	}
-	return reserve(root, id, files, uint64(fs.Bavail)*uint64(fs.Bsize))
-}
-
+// admit 按暂存盘可用空间做准入；平台相关的 statfs 在 capacity_unix.go / capacity_windows.go。
 func reserve(root, id string, files []artifact, available uint64) error {
 	if available < diskReserve {
 		return errors.New("disk reserve exhausted")

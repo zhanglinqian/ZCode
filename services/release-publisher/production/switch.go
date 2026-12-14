@@ -62,6 +62,9 @@ func (s *Service) apply(t transition, replay bool) error {
 	if !ok {
 		return errors.New("invalid channel")
 	}
+	if s.objects != nil {
+		return s.applyThroughStore(t, replay, channelDir, entry, s.objects)
+	}
 	source := filepath.Join(s.Web, t.Version, t.Platform)
 	data, e := os.ReadFile(filepath.Join(source, entry))
 	if e != nil {

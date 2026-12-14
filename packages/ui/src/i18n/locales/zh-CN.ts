@@ -3112,6 +3112,8 @@ const zhCN: Record<string, string> = {
   "remote.error.sourceServerDowngradeUnconfirmed":
     "远程设备已更新到更高版本，本次操作没有降级远端。",
   "remote.error.sourceServerUpdateInProgress": "远程设备正在更新远端服务",
+  "remote.error.sourceServerProductMismatch":
+    "该远端服务属于另一个 ZCode 产品，请安装本产品自己的远端服务。",
   "remote.error.workspaceTaskIdentityConflict":
     "该远端目录存在无法自动合并的任务身份冲突。",
   "remote.error.workspaceConfigConflict":
@@ -3560,6 +3562,8 @@ const zhCN: Record<string, string> = {
   "settings.source.archivedAt": "归档于 {time}",
   "settings.source.retiredReason.reinstalled":
     "因连接目标身份变化而归档，仅作记录",
+  "settings.source.retiredReason.productIsolated":
+    "本产品已改用独立远端服务，原设备记录仅作历史保留",
   "settings.source.retiredEntryNote": "连接目标身份变化，新身份已确认",
   "settings.source.retiredNameSuffix": "（旧）",
   "settings.source.reinstallRequired":

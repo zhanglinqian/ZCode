@@ -22,7 +22,23 @@ type Service struct {
 	Root, Web  string
 	Key        ed25519.PublicKey
 	Identities map[string][]string
-	writer     sync.Mutex
+	// Store 配置后，seal/promote/rollback 改为写对象存储（§4.6b）；为空时保持本地目录行为。
+	Store   *StoreConfig
+	objects objectStore
+	writer  sync.Mutex
+}
+
+// ConfigureStore 在加载配置后调用：有 Store 配置时建立对象存储客户端。
+func (s *Service) ConfigureStore() error {
+	if s.Store == nil || strings.TrimSpace(s.Store.Endpoint) == "" {
+		return nil
+	}
+	store, err := newS3Store(*s.Store)
+	if err != nil {
+		return err
+	}
+	s.objects = store
+	return nil
 }
 
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -144,11 +160,23 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/freeze" && r.Method == "POST" && m.Handoff:
 		err = FreezeHandoff(s.Root, s.Key, raw, sig)
 	case r.URL.Path == "/stage" && r.Method == "POST":
+		frozen := false
 		for _, p := range []string{dir + ".frozen", filepath.Join(s.Web, m.Version, m.Platform)} {
 			if _, e := os.Stat(p); !os.IsNotExist(e) {
-				http.Error(w, "frozen", 409)
+				frozen = true
+			}
+		}
+		if !frozen && s.objects != nil {
+			sealed, existsErr := s.objects.Exists(r.Context(), joinStoreKey(s.Store.normalizedPrefix(), m.Version, m.Platform, sealMarkerName))
+			if existsErr != nil {
+				http.Error(w, "operation rejected", 409)
 				return
 			}
+			frozen = sealed
+		}
+		if frozen {
+			http.Error(w, "frozen", 409)
+			return
 		}
 		_, statErr := os.Stat(dir)
 		fresh := os.IsNotExist(statErr)
@@ -166,7 +194,11 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case r.URL.Path == "/seal" && r.Method == "POST":
-		err = SealCandidate(s.Root, s.Web, s.Key, raw, sig)
+		if s.objects != nil {
+			err = SealCandidateToStore(r.Context(), s.Root, s.objects, s.Store.normalizedPrefix(), s.Key, raw, sig)
+		} else {
+			err = SealCandidate(s.Root, s.Web, s.Key, raw, sig)
+		}
 		if err == nil {
 			// 封存已经生效，完成标记写不进去只影响待签列表，不能把成功报成失败。
 			_ = completeHandoffs(s.Root, id)

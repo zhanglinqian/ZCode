@@ -16,10 +16,25 @@ const { loadBuiltinProviderConfig } = await import(
 
 const { content: zcodeBuiltinProviderConfigJson } = await loadBuiltinProviderConfig();
 
+/**
+ * 产品身份必须在服务端构建期注入：未注入时 `@zcode/shared` 回落 preview（仍属官方产品），
+ * 焚诀构建若漏注入，独立启动的 Server CLI 会落到官方数据根与官方启动器名。
+ * 与桌面 `ZCODE_FENJUE_IDENTITY` 同一开关；非法值直接失败，不静默降级。
+ */
+function resolveServerProductFlavor(value: string | undefined): "production" | "preview" | "fenjue" {
+  const normalized = value?.trim().toLowerCase() ?? "";
+  if (normalized === "" || normalized === "0" || normalized === "false") return "production";
+  if (normalized === "1" || normalized === "true") return "fenjue";
+  throw new Error(`invalid ZCODE_FENJUE_IDENTITY=${value}; expected 1 or 0`);
+}
+
+const serverProductFlavor = resolveServerProductFlavor(process.env.ZCODE_FENJUE_IDENTITY);
+
 export const SERVER_CLI_DEFINES = {
   __ZCODE_VERSION__: JSON.stringify(rootPackageJson.version),
   __ZCODE_MIN_COMPATIBLE_VERSION__: JSON.stringify(minCompatibleVersion),
   __ZCODE_BUILTIN_PROVIDER_CONFIG_JSON__: JSON.stringify(zcodeBuiltinProviderConfigJson),
+  __ZCODE_PRODUCT_FLAVOR__: JSON.stringify(serverProductFlavor),
 };
 
 export default defineConfig({

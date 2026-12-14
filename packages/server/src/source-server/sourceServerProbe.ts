@@ -11,20 +11,28 @@ import {
   readUniqueVersion,
   throwIfAborted,
 } from "@zcode/server/source-server/sourceServerTransportRuntime.js";
+import type { RemoteServerLayout } from "@zcode/shared";
 import type {
   SourceServerProbeOptions,
   SourceServerProbeResult,
   TransportContext,
 } from "@zcode/server/source-server/transportAdapter.js";
 
-const SERVER_ROOT_SHELL = '"$HOME/.zcode/server"';
-const SERVER_BIN_SHELL = '"$HOME/.zcode/server/bin/zcode"';
-const SERVER_CURRENT_SHELL = `${SERVER_ROOT_SHELL}/current.json`;
-const SERVER_STATUS_SHELL = `${SERVER_ROOT_SHELL}/run/status.json`;
-const SERVER_DOWNGRADE_SHELL = `${SERVER_ROOT_SHELL}/downgrade.json`;
 const SOURCE_SERVER_PROBE_MARKER_PREFIX = "__ZCODE_PROBE_";
 
-function buildSourceServerProbeCommand(includeReleaseIdentity: boolean): string {
+/**
+ * 远端根路径全部取自布局解析器（`resolveRemoteServerLayout`），不再写死 `$HOME/.zcode/server`。
+ * Bug 原因：写死导致两套产品探到同一个根，probe 对「已装官方 4.2.x」的远端直接判 installed。
+ */
+function buildSourceServerProbeCommand(
+  layout: RemoteServerLayout,
+  includeReleaseIdentity: boolean,
+): string {
+  const SERVER_ROOT_SHELL = layout.serverRoot;
+  const SERVER_BIN_SHELL = layout.bin;
+  const SERVER_CURRENT_SHELL = `${SERVER_ROOT_SHELL}/current.json`;
+  const SERVER_STATUS_SHELL = `${SERVER_ROOT_SHELL}/run/status.json`;
+  const SERVER_DOWNGRADE_SHELL = `${SERVER_ROOT_SHELL}/downgrade.json`;
   return [
     "set +e",
     `printf '${SOURCE_SERVER_PROBE_MARKER_PREFIX}PLATFORM__\\n'`,
@@ -55,6 +63,9 @@ function buildSourceServerProbeCommand(includeReleaseIdentity: boolean): string 
     `if [ -r ${SERVER_DOWNGRADE_SHELL} ]; then tr -d '\\r\\n' < ${SERVER_DOWNGRADE_SHELL}; printf '\\n'; fi`,
     `printf '${SOURCE_SERVER_PROBE_MARKER_PREFIX}VERSION__\\n'`,
     `if [ -r ${SERVER_CURRENT_SHELL} ]; then sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' ${SERVER_CURRENT_SHELL} | head -n 1; fi`,
+    `printf '${SOURCE_SERVER_PROBE_MARKER_PREFIX}PRODUCT__\\n'`,
+    // 产品归属：旧 release 无 productId 时输出空行，由上层按官方处理。
+    `if [ -r ${SERVER_CURRENT_SHELL} ]; then sed -n 's/^[[:space:]]*"productId"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' ${SERVER_CURRENT_SHELL} | head -n 1; fi`,
     `printf '${SOURCE_SERVER_PROBE_MARKER_PREFIX}STATUS__\\n'`,
     // Bug 原因：每次 probe 启动两次完整 Server CLI，冷缓存时仅版本/状态读取就会耗尽
     // 10 秒启动预算。current/status 是 CLI 自身的权威持久化文件；status 仅在 PID 仍存活时复用。
@@ -127,13 +138,14 @@ export async function probeSourceServer(
   backend: IRemoteBackend,
   context: TransportContext,
   options: SourceServerProbeOptions,
+  layout: RemoteServerLayout,
 ): Promise<SourceServerProbeResult> {
   throwIfAborted(context.signal);
   // Bug 原因：冷启动曾串行/并发创建多个 SSH channel 读取环境、安装、release、version、status；
   // 串行会超出 10 秒预算，并发又会在首次握手期触发 Bad packet length。一个只读 POSIX channel
   // 同时给三种 Backend 使用，既保留 Adapter 合同，也把 probe 收敛为单次远端 round-trip。
   const result = await collectCommand(
-    await backend.exec(buildSourceServerProbeCommand(options.includeReleaseIdentity === true)),
+    await backend.exec(buildSourceServerProbeCommand(layout, options.includeReleaseIdentity === true)),
   );
   if (result.exitCode !== 0) {
     // Bug 原因：Docker 的 `docker exec` 在 daemon 不可用时也只是退出码 1，与远端脚本失败无法区分，
@@ -196,6 +208,9 @@ export async function probeSourceServer(
   }
 
   const versionText = sections.get("VERSION") ?? "";
+  const productText = (sections.get("PRODUCT") ?? "").trim();
+  const installedProductId =
+    productText === "zcode" || productText === "fenjue" ? productText : undefined;
   const statusText = sections.get("STATUS") ?? "";
   let installedVersion: string | undefined;
   let daemonStatus: SourceServerProbeResult["daemonStatus"];
@@ -218,6 +233,7 @@ export async function probeSourceServer(
     installed: true,
     ...(installedArchiveSha256 ? { installedArchiveSha256 } : {}),
     ...(installedVersion ? { installedVersion } : {}),
+    ...(installedProductId ? { productId: installedProductId } : {}),
     ...(downgradedFrom ? { downgradedFrom } : {}),
     ...(daemonStatus ? { daemonStatus } : {}),
   };

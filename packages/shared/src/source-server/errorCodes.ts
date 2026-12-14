@@ -9,6 +9,11 @@ export const SOURCE_SERVER_DOWNGRADE_UNCONFIRMED_ERROR_CODE =
 /** 同一设备的更新进行中，本次连接在写状态和日志之前被拒绝；更新完成后可重试（R3 §6.3）。 */
 export const SOURCE_SERVER_UPDATE_IN_PROGRESS_ERROR_CODE =
   "source-server-update-in-progress" as const;
+/**
+ * 对端远端服务属于另一产品（或焚诀端遇到不带 productId 的旧端）。升级对端版本无法解决，
+ * 需安装本产品的独立远端服务；不能复用 `source-server-upgrade-required` 的升级引导。
+ */
+export const SOURCE_SERVER_PRODUCT_MISMATCH_ERROR_CODE = "source-server-product-mismatch" as const;
 export const WORKSPACE_TASK_IDENTITY_CONFLICT_ERROR_CODE =
   "workspace-task-identity-conflict" as const;
 export const WORKSPACE_CONFIG_FILE_CONFLICT_ERROR_CODE = "workspace-config-file-conflict" as const;
@@ -69,6 +74,7 @@ export const PUBLIC_ZCODE_ERROR_CODES = [
   SOURCE_SERVER_UPDATE_RUNNING_TASKS_ERROR_CODE,
   SOURCE_SERVER_DOWNGRADE_UNCONFIRMED_ERROR_CODE,
   SOURCE_SERVER_UPDATE_IN_PROGRESS_ERROR_CODE,
+  SOURCE_SERVER_PRODUCT_MISMATCH_ERROR_CODE,
   WORKSPACE_TASK_IDENTITY_CONFLICT_ERROR_CODE,
   WORKSPACE_CONFIG_FILE_CONFLICT_ERROR_CODE,
   WORKSPACE_MIGRATION_PLAN_DIVERGED_ERROR_CODE,

@@ -15,6 +15,7 @@ import {
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { readProjectMemoryFileFromStableHandle } from "#src/memory/projectMemoryStableRead.js";
+import { getZCodeDataRootDir } from "#src/paths.js";
 
 const PROJECT_MEMORY_INDEX_FILE_NAME = "MEMORY.md";
 const PROJECT_MEMORY_DIRECTORY_NAME = "memory";
@@ -30,8 +31,9 @@ function isNotFoundError(error: unknown): boolean {
 }
 
 function getProjectMemoriesRoot(): string {
-  // 桌面数据位置不迁移 CLI 记忆；与 CLI 展开默认存储路径中的 ~ 一致。
-  return join(homedir(), ".zcode", "cli", "memories", "projects");
+  // Bug 原因：这里过去直拼 homedir()/.zcode，绕过数据根解析器；焚诀桌面读的是官方目录，
+  // 而焚诀 Agent 写 ~/.fen-jue-home/.zcode/cli/memories，读写分叉。统一走数据根。
+  return join(getZCodeDataRootDir(), "cli", "memories", "projects");
 }
 
 function isValidPathSegment(value: string): boolean {

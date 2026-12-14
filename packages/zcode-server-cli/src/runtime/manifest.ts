@@ -1,5 +1,6 @@
 import { platform, arch } from "node:process";
 import { SERVER_RUNTIME_NODE_VERSION } from "../contracts.js";
+import { SERVER_PRODUCT_ID } from "./product.js";
 import { z } from "zod";
 
 export const supportedServerTargets = [
@@ -15,6 +16,8 @@ export type ServerTarget = (typeof supportedServerTargets)[number];
 
 export interface ServerRuntimeManifest {
   product: "zcode-server";
+  /** 产品归属；旧制品无此字段，读取端按官方处理。 */
+  productId?: "zcode" | "fenjue";
   target: ServerTarget;
   appVersion: string;
   nodeVersion: string;
@@ -34,6 +37,7 @@ export interface ServerRuntimeManifest {
 export const serverRuntimeManifestSchema = z
   .object({
     product: z.literal("zcode-server"),
+    productId: z.enum(["zcode", "fenjue"]).optional(),
     target: z.enum(supportedServerTargets),
     appVersion: z.string().min(1),
     nodeVersion: z.string().min(1),
@@ -72,6 +76,7 @@ export function createRuntimeManifest(
 ): ServerRuntimeManifest {
   return {
     product: "zcode-server",
+    productId: SERVER_PRODUCT_ID,
     target,
     appVersion,
     nodeVersion: SERVER_RUNTIME_NODE_VERSION,

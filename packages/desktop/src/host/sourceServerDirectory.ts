@@ -49,6 +49,8 @@ export interface SourceServerHandshakeRecord {
   osUser?: string;
   hostname?: string;
   version: string;
+  /** 远端声明的产品归属；旧端无该字段。 */
+  productId?: "zcode" | "fenjue";
   connectedAt?: number;
   workspaces?: readonly SourceServerDeclaredWorkspaceWire[];
 }
@@ -209,6 +211,17 @@ export class SourceServerDirectory {
       servers: [...(settings.sourceServers ?? [])],
       workspaceHistory: [...(settings.sourceServerWorkspaceHistory ?? [])],
     };
+  }
+
+  /** 按 sourceServerId 读取 Source 记录；连接管理器用它区分「产品切换」与「真卸载」。 */
+  public async getSourceServerRecord(
+    sourceServerId: string,
+  ): Promise<SourceServerRecord | undefined> {
+    await this.initialize();
+    const settings = await this.options.settingService.get();
+    return (settings.sourceServers ?? []).find(
+      (server) => server.sourceServerId === sourceServerId,
+    );
   }
 
   public async resolveLegacyWorkspaceIdentity(input: {
@@ -453,6 +466,7 @@ export class SourceServerDirectory {
         lastOnlineAt: connectedAt,
         preferredProfileId: previousServer?.preferredProfileId ?? profileId,
         installState: "installed",
+        ...(handshake.productId ? { productId: handshake.productId } : {}),
         declaredWorkspaces: projectDeclaredWorkspaces(
           handshake.sourceServerId,
           handshake.workspaces ?? [],
@@ -987,10 +1001,19 @@ export class SourceServerDirectory {
         };
       }
 
+      // Bug 原因 / 方案 D12：焚诀改用独立远端后，原 Profile 绑定过官方 Source；若沿用
+      // "source-reinstalled"，UI 会把「产品切换」误报成「重装」。按原 Source 的产品归属选择原因。
+      const previousServerRecord = (input.settings.sourceServers ?? []).find(
+        (server) => server.sourceServerId === previousSourceServerId,
+      );
+      const previousProductId = previousServerRecord?.productId ?? "zcode";
+      const handshakeProductId = input.handshake.productId ?? "zcode";
+      const retiredReason =
+        previousProductId !== handshakeProductId ? "product-isolated" : "source-reinstalled";
       const retiredProfile: ConnectionProfile = {
         ...input.currentProfile,
         lifecycleState: "retired",
-        retiredReason: "source-reinstalled",
+        retiredReason,
         retiredAt: input.connectedAt,
       };
       const newProfile: ConnectionProfile = {
@@ -1038,6 +1061,7 @@ export class SourceServerDirectory {
         lastOnlineAt: input.connectedAt,
         preferredProfileId: newProfileId,
         installState: "installed",
+        ...(input.handshake.productId ? { productId: input.handshake.productId } : {}),
         declaredWorkspaces: projectDeclaredWorkspaces(
           input.handshake.sourceServerId,
           input.handshake.workspaces ?? [],

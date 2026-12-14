@@ -3369,6 +3369,8 @@ const enUS: Record<string, string> = {
     "The remote device was updated to a newer version. This operation did not downgrade it.",
   "remote.error.sourceServerUpdateInProgress":
     "The remote device is updating its remote service",
+  "remote.error.sourceServerProductMismatch":
+    "This remote service belongs to another ZCode product. Install this product's own remote service.",
   "remote.error.workspaceTaskIdentityConflict":
     "This remote directory contains task identity conflicts that cannot be merged automatically.",
   "remote.error.workspaceConfigConflict":
@@ -3843,6 +3845,8 @@ const enUS: Record<string, string> = {
   "settings.source.archivedAt": "archived {time}",
   "settings.source.retiredReason.reinstalled":
     "Archived after the connection target identity changed; kept for records",
+  "settings.source.retiredReason.productIsolated":
+    "This product now uses its own independent remote service; the previous device record is kept for history",
   "settings.source.retiredEntryNote":
     "Connection target changed; new identity confirmed",
   "settings.source.retiredNameSuffix": " (old)",

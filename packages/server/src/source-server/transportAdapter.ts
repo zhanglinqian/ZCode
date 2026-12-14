@@ -4,7 +4,9 @@ import {
   isPublicZCodeErrorCode,
   normalizeRemoteConnectionError,
   normalizeRemoteAssetInstallMode,
+  resolveDefaultRemoteServerLayout,
   sourceServerInstallProgressSchema,
+  type RemoteServerLayout,
   type SourceServerInstallProgress,
   type PublicZCodeErrorCode,
   type RemoteTarget,
@@ -37,6 +39,8 @@ export interface SourceServerProbeResult {
   installPath?: string;
   installedVersion?: string;
   installedArchiveSha256?: string;
+  /** `current.json` 记录的产品归属；旧 release 无该字段。 */
+  productId?: "zcode" | "fenjue";
   /** 当前 release 由显式降级安装时，被替换的版本。 */
   downgradedFrom?: string;
   daemonStatus?: Record<string, unknown> & { state: string; port?: number };
@@ -163,11 +167,10 @@ export interface SourceServerTransportAdapter {
 
 export interface CreateSourceServerTransportAdapterOptions {
   createBackend?: (target: RemoteTarget) => Promise<IRemoteBackend>;
+  /** 远端布局；缺省按编译期产品身份解析（焚诀 → `.fen-jue-home`）。 */
+  layout?: RemoteServerLayout;
 }
 
-const SERVER_ROOT_READ_PATH = "~/.zcode/server";
-const SERVER_ROOT_SHELL = '"$HOME/.zcode/server"';
-const SERVER_BIN_SHELL = '"$HOME/.zcode/server/bin/zcode"';
 const STALE_BOOTSTRAP_AGE_MS = 30 * 60 * 1_000;
 const INSTALL_PROGRESS_MESSAGES: Record<SourceServerInstallProgress["phase"], string> = {
   "verify-archive": "Verifying Source Server archive",
@@ -187,6 +190,7 @@ class BackendSourceServerTransportAdapter implements SourceServerTransportAdapte
   public constructor(
     public readonly kind: "ssh" | "wsl" | "docker",
     private readonly createBackend: (target: RemoteTarget) => Promise<IRemoteBackend>,
+    private readonly layout: RemoteServerLayout = resolveDefaultRemoteServerLayout(),
   ) {}
 
   public createFileTransfer(target: RemoteTarget): SourceServerFileTransfer {
@@ -207,7 +211,7 @@ class BackendSourceServerTransportAdapter implements SourceServerTransportAdapte
     throwIfAborted(context.signal);
     const backend = await this.getBackend(target);
     try {
-      return await probeSourceServer(backend, context, options);
+      return await probeSourceServer(backend, context, options, this.layout);
     } catch (error) {
       // Bug 原因：catch 对所有失败都套 preflight 阶段兜底，握手超时、握手前断开等未识别的
       // 传输失败被报成“设备环境不满足安装要求”；断线恢复耗尽预算时横幅也沿用该误报。
@@ -255,14 +259,15 @@ class BackendSourceServerTransportAdapter implements SourceServerTransportAdapte
     throwIfAborted(context.signal);
     const backend = await this.getBackend(target);
     const operationId = `${process.pid}-${Date.now()}`;
-    const bootstrapRootShell = `${SERVER_ROOT_SHELL}/.bootstrap-${operationId}`;
+    const bootstrapRootShell = `${this.layout.serverRoot}/.bootstrap-${operationId}`;
     const bootstrapDirShell = `${bootstrapRootShell}/extract`;
-    const remoteArchive = `~/.zcode/server/.bootstrap-${operationId}/zcode-server.tar.gz`;
+    // Bug 原因：上传目标过去裸写 `~/.zcode/server/...`，与布局解析器脱节；焚诀会往官方根上传。
+    const remoteArchive = `${this.layout.serverRootHomeRelative}/.bootstrap-${operationId}/zcode-server.tar.gz`;
     const remoteArchiveShell = `${bootstrapRootShell}/zcode-server.tar.gz`;
     const cleanupCommand = `rm -rf ${bootstrapRootShell}`;
     const cleanupStaleBootstrapRootsCommand =
       "now_ms=$(($(date +%s) * 1000)); " +
-      `for candidate in ${SERVER_ROOT_SHELL}/.bootstrap-*; do ` +
+      `for candidate in ${this.layout.serverRoot}/.bootstrap-*; do ` +
       '[ -d "$candidate" ] || continue; ' +
       "name=${candidate##*/}; " +
       "created_ms=${name##*-}; " +
@@ -361,7 +366,7 @@ class BackendSourceServerTransportAdapter implements SourceServerTransportAdapte
       `tar -xzf ${remoteArchiveShell} -C ${bootstrapDirShell} --strip-components=1`,
       // Bug 原因：update 现在会重启完整 daemon；若不把既有 transport 能力边界传给目标
       // bootstrap CLI，WSL/Docker 会在 handoff 时误尝试注册不可用的 systemd user service。
-      `${this.kind === "ssh" ? "" : "ZCODE_SERVER_SKIP_SERVICE_REGISTRATION=1 "}${bootstrapDirShell}/bin/zcode update --from-archive ${remoteArchiveShell}${options.force ? " --force" : ""}${options.allowDowngrade ? " --allow-downgrade" : ""} --server-root ${SERVER_ROOT_SHELL} --json --progress --prepare-credentials`,
+      `${this.kind === "ssh" ? "" : "ZCODE_SERVER_SKIP_SERVICE_REGISTRATION=1 "}${bootstrapDirShell}/bin/${launcherName(this.layout)} update --from-archive ${remoteArchiveShell}${options.force ? " --force" : ""}${options.allowDowngrade ? " --allow-downgrade" : ""} --server-root ${this.layout.serverRoot} --json --progress --prepare-credentials`,
     ].join(" && ");
     // 上传完成后命令仍需解压、整树校验和 daemon 换代；必须实时消费阶段，不能等退出才显示。
     const result = await collectCommand(await backend.exec(command), (line) => {
@@ -449,7 +454,7 @@ class BackendSourceServerTransportAdapter implements SourceServerTransportAdapte
     }
     const backend = await this.getBackend(target);
     const ingressToken = (
-      await backend.readFile(`${SERVER_ROOT_READ_PATH}/run/ingress-token`)
+      await backend.readFile(`${this.layout.serverRootHomeRelative}/run/ingress-token`)
     ).trim();
     if (!ingressToken) throw new Error("Source Server ingress token is missing");
     return {
@@ -478,7 +483,7 @@ class BackendSourceServerTransportAdapter implements SourceServerTransportAdapte
     }
     return duplexFromStdio(
       await backend.exec(
-        `${SERVER_BIN_SHELL} server proxy-stdio --server-root ${SERVER_ROOT_SHELL}`,
+        `${this.layout.bin} server proxy-stdio --server-root ${this.layout.serverRoot}`,
       ),
     );
   }
@@ -499,9 +504,9 @@ class BackendSourceServerTransportAdapter implements SourceServerTransportAdapte
     const command = [
       // Bug 原因：WSL/Docker 没有稳定的用户级服务管理器；若沿用 SSH 命令会尝试
       // 注册 systemd user service 并在常见环境中失败。两者必须显式进入 detached fallback。
-      `${daemonEnvironment}${SERVER_BIN_SHELL}`,
+      `${daemonEnvironment}${this.layout.bin}`,
       ...argv.map(quoteShellArg),
-      ...(hasServerRoot ? [] : ["--server-root", SERVER_ROOT_SHELL]),
+      ...(hasServerRoot ? [] : ["--server-root", this.layout.serverRoot]),
     ].join(" ");
     return await collectCommand(await backend.exec(command));
   }
@@ -553,5 +558,12 @@ export function createSourceServerTransportAdapter(
   return new BackendSourceServerTransportAdapter(
     kind,
     options.createBackend ?? createRemoteBackend,
+    options.layout ?? resolveDefaultRemoteServerLayout(),
   );
+}
+
+/** 启动器文件名（`bin/zcode` 或 `bin/fenjue`）；bootstrap 解压目录沿用同一名字。 */
+function launcherName(layout: RemoteServerLayout): string {
+  const segments = layout.bin.split("/");
+  return segments[segments.length - 1] ?? "zcode";
 }

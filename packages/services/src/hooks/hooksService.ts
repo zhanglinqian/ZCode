@@ -26,7 +26,7 @@ import {
 import { parseWorkspaceHookTrustStoreContent } from "@zcode/shared/workspace-hook-trust-store-file";
 import { resolveZCodeCliDir } from "@zcode/shared/node";
 import { createServiceLogger, type ServiceLogger } from "#src/logger/serviceLogger.js";
-import { getDataBaseDir } from "#src/paths.js";
+import { getDataBaseDir, getZCodeDataRootDir } from "#src/paths.js";
 import type { IHooksService } from "./hooks.js";
 import { updateJsonObjectFile } from "#src/fs/atomicFileUtils.js";
 import {
@@ -184,7 +184,7 @@ async function readPersistentWorkspaceHookTrustDigests(
       : isAbsolute(configured)
         ? resolve(configured)
         : resolve(home, configured)
-    : join(home, ".zcode");
+    : getZCodeDataRootDir();
   const trustFilePath = join(storageRoot, "security", "workspace-hook-trust-v1.json");
 
   // 异步读取 + ENOENT 区分：不用 existsSync 预检——同步调用会阻塞服务

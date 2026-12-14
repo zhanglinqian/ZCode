@@ -49,7 +49,9 @@ export const targetParts = (target) => {
 export const outputBinaryName = (target) => {
   const { arch, outputPlatform, releasePlatform } = targetParts(target);
   const extension = releasePlatform === "win" ? ".exe" : "";
-  return `zcode-${outputPlatform}-${arch}${extension}`;
+  // 焚诀 SEA 产物使用 fenjue-*，避免与官方 zcode-* 同名覆盖。
+  const prefix = process.env.ZCODE_FENJUE_IDENTITY === "1" ? "fenjue" : "zcode";
+  return `${prefix}-${outputPlatform}-${arch}${extension}`;
 };
 
 export const nodeReleaseArtifact = (target, nodeVersion) => {

@@ -13,9 +13,12 @@ import {
 import { installScriptSource } from "./zcode-distribution/installer.mjs";
 
 const root = resolve(import.meta.dirname, "..");
-const defaultOutDir = resolve(root, "dist", "zcode");
+// 焚诀分发：包目录、默认输出目录、runner 名随产品变化，避免覆盖官方分发产物。
+const isFenjueDistribution = process.env.ZCODE_FENJUE_IDENTITY === "1";
+const productDirName = isFenjueDistribution ? "fenjue" : "zcode";
+const defaultOutDir = resolve(root, "dist", productDirName);
 const defaultBaseUrl = (await loadEndpointEnv()).ZCODE_DIST_BASE_URL?.trim() || "";
-const packageDirName = "zcode";
+const packageDirName = productDirName;
 const usage = `Usage:
   pnpm build:zcode
   node scripts/build-zcode.mjs --skip-build
@@ -55,6 +58,8 @@ function parseArgs(argv) {
     outDir: defaultOutDir,
     skipBuild: false,
     version: undefined,
+    // 焚诀分发：命令名与默认安装根随产品变化，避免覆盖官方 ~/.local/bin/zcode 与 ~/.zcode/runtime。
+    fenjue: isFenjueDistribution,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -68,6 +73,10 @@ function parseArgs(argv) {
     }
     if (arg === "--skip-build") {
       options.skipBuild = true;
+      continue;
+    }
+    if (arg === "--fenjue") {
+      options.fenjue = true;
       continue;
     }
     if (arg === "--version" || arg.startsWith("--version=")) {
@@ -199,7 +208,7 @@ async function stageZCodePackage({ packageRoot, version }) {
   await mkdir(resolve(packageRoot, "bin"), {
     recursive: true,
   });
-  const runner = resolve(packageRoot, "bin", "zcode.mjs");
+  const runner = resolve(packageRoot, "bin", `${productDirName}.mjs`);
   await cp(resolve(root, "scripts/zcode-distribution/runner.mjs"), runner);
   await chmod(runner, 0o755);
 
@@ -286,7 +295,16 @@ async function main() {
     ),
   );
   const installScript = resolve(outDir, "install.sh");
-  await writeFile(installScript, installScriptSource(options.baseUrl));
+  await writeFile(
+    installScript,
+    options.fenjue
+      ? installScriptSource(options.baseUrl, {
+          commandName: "fenjue",
+          packageDirName: "fenjue",
+          defaultInstallDir: "$HOME/.fen-jue-home/runtime",
+        })
+      : installScriptSource(options.baseUrl),
+  );
   await chmod(installScript, 0o755);
   await rm(workDir, {
     force: true,

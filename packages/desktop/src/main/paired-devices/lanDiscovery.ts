@@ -2,6 +2,7 @@ import { Bonjour, type Service, type ServiceConfig } from "bonjour-service";
 import { isIPv4 } from "node:net";
 import { networkInterfaces } from "node:os";
 import { createHash } from "node:crypto";
+import { ZCODE_PRODUCT_FLAVOR } from "@zcode/shared";
 import type { PairedDeviceId } from "@zcode/shared/paired-devices";
 
 /** 发现是候选地址，不代表对端已通过配对鉴权或连接仍在线。 */
@@ -12,7 +13,11 @@ export interface DiscoveredPairedDevice {
   port: number;
 }
 
-const SERVICE_TYPE = "zcode-paired";
+// 产品命名空间：焚诀用独立 mDNS 服务类型与 host 前缀，同局域网的两个产品互不可见（方案 §4.7）。
+const IS_FENJUE = ZCODE_PRODUCT_FLAVOR === "fenjue";
+const SERVICE_TYPE = IS_FENJUE ? "fenjue-paired" : "zcode-paired";
+const HOST_PREFIX = IS_FENJUE ? "fenjue" : "zcode";
+const PRODUCT_ID = IS_FENJUE ? "fenjue" : "zcode";
 const INTERFACE_REFRESH_MS = 5_000;
 type LanInterface = { address: string; netmask: string; priority: number };
 type Candidate = { device: DiscoveredPairedDevice; priority: number };
@@ -138,10 +143,15 @@ export function createLanDiscovery(deps: {
       name: `${deps.identity.displayName} (${deps.identity.deviceId.slice(0, 8)}-${suffix})`,
       type: SERVICE_TYPE,
       // 系统 mDNS responder 也拥有 os.hostname；应用另用独立域名，避免地址记录冲突导致系统改名。
-      host: `zcode-${deps.identity.deviceId}-${suffix}.local`,
+      host: `${HOST_PREFIX}-${deps.identity.deviceId}-${suffix}.local`,
       disableIPv6: true,
       port,
-      txt: { id: deps.identity.deviceId, name: deps.identity.displayName, v: "1" },
+      txt: {
+        id: deps.identity.deviceId,
+        name: deps.identity.displayName,
+        v: "1",
+        product: PRODUCT_ID,
+      },
     });
   };
   const reconcileInterfaces = () => {

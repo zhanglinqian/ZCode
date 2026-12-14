@@ -1,6 +1,7 @@
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
+import { defaultServerDataRoot } from "./product.js";
 
 export interface ServerLayout {
   readonly dataBaseDir: string;
@@ -31,7 +32,11 @@ export interface ServerLayout {
 
 export function getDefaultServerDataRoot(): string {
   const configured = process.env.ZCODE_DATA_BASE_DIR?.trim();
-  return join(configured || homedir(), ".zcode", "server");
+  // 未显式配置时按编译期产品身份选择数据根：焚诀 → ~/.fen-jue-home/.zcode/server。
+  // Bug 原因：过去固定 join(homedir(), ".zcode", "server")，焚诀独立启动的 Server CLI 会落到官方根。
+  return configured
+    ? join(configured, ".zcode", "server")
+    : defaultServerDataRoot(homedir());
 }
 
 export function resolveServerLayout(serverRoot = getDefaultServerDataRoot()): ServerLayout {
@@ -93,7 +98,7 @@ export async function resolveCanonicalServerLayout(
   return resolveServerLayout(await resolveCanonicalServerRoot(serverRoot));
 }
 
-function inferDataBaseDir(serverRoot: string): string {
+export function inferDataBaseDir(serverRoot: string): string {
   const parent = dirname(serverRoot);
   if (basename(serverRoot) === "server" && basename(parent) === ".zcode") {
     return dirname(parent);

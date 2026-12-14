@@ -183,6 +183,11 @@ export const buildCli = async ({
     bundle: true,
     define: {
       __CLI_VERSION__: JSON.stringify(cliVersion),
+      // 产品身份：焚诀构建（ZCODE_FENJUE_IDENTITY=1）注入 fenjue，独立运行 CLI 的默认数据根
+      // 才会是 ~/.fen-jue-home；未注入时保持官方语义。
+      __ZCODE_PRODUCT_FLAVOR__: JSON.stringify(
+        process.env.ZCODE_FENJUE_IDENTITY === "1" ? "fenjue" : "production",
+      ),
     },
     entryPoints: [resolve(cliDirectory, "src/main.ts")],
     // Ink 7 and yoga-layout use top-level await, so the CJS CLI bundle loads the TUI

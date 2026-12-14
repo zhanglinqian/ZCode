@@ -193,6 +193,8 @@ export const releaseManifestSchema = z
     releaseId: z.string().trim().min(1).optional(),
     appVersion: z.string().trim().min(1).optional(),
     target: z.string().trim().min(1).optional(),
+    /** 安装该 release 的产品；供 probe 在握手前识别归属（旧 release 无此字段）。 */
+    productId: z.enum(["zcode", "fenjue"]).optional(),
     archiveSha256: z
       .string()
       .regex(/^[a-f0-9]{64}$/i)

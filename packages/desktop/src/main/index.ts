@@ -1400,7 +1400,8 @@ const webRemoteControlSharedHostAttachments =
   });
 // 配对设备入站入口（多设备统一管理）。桌面端默认开启：没有它本机就不能被其他设备配对。
 // 固定端口让已配对的对端在重启后仍能直连；端口被占用时退回系统分配端口（配对码里会带实际端口）。
-const DEFAULT_PAIRED_DEVICE_PORT = 47310;
+// 焚诀用独立默认端口，避免与同机官方实例抢占同一端口后互相挤占（方案 §4.7）。
+const DEFAULT_PAIRED_DEVICE_PORT = ZCODE_PRODUCT_FLAVOR === "fenjue" ? 47311 : 47310;
 const pairedDeviceStore = createPairedDeviceStore();
 const pairedDeviceInviteCredentials = createCredentialService();
 const PAIRED_DEVICE_INVITE_KEY = "paired-devices:invite:v3";
@@ -3550,7 +3551,10 @@ function createWindowInstance(startupBootstrap: StartupWindowBootstrap = {}) {
   return win;
 }
 
-registerDeepLinkProtocol(logger, { iconPath: linuxDesktopIntegrationIconPath });
+// 协议注册已移到单实例锁之后（见下方 gotTheLock）。
+// Bug 原因：两个产品安装在同一台机器时都注册 `zcode://`。注册过去在模块加载期执行、早于
+// requestSingleInstanceLock；第二个实例即使拿不到锁随即退出，也已经改写了系统默认 handler，
+// 形成 last-launch-wins。只有持有锁的实例才写 OS handler。
 
 // 系统「用 ZCode 打开」文件（docs/desktop/open-file-with-zcode.md）：文件放进当前会话输入框作为附件。
 // 从微信等外部应用打开时 ZCode 不在前台，getFocusedWindow() 为空；记下最近一次聚焦的主窗口，
@@ -3624,6 +3628,9 @@ const gotTheLock = app.requestSingleInstanceLock(
 );
 if (!gotTheLock) {
   app.quit();
+} else {
+  // 只有持有单实例锁的进程才写 OS 协议 handler（含 Linux desktop 条目），避免第二实例抢 handler。
+  registerDeepLinkProtocol(logger, { iconPath: linuxDesktopIntegrationIconPath });
 }
 app.on("second-instance", (_event, argv, _workingDirectory, additionalData) => {
   const openAttachmentPaths =
@@ -4346,7 +4353,9 @@ app.whenReady().then(async () => {
   registerDesktopResourceTelemetry(logger);
   // 主窗口 renderer 的 60 秒 heap 样本入口；随 App 生命周期常驻，只注册一次。
   registerRendererHeapSampleIpc();
-  const defaultDataBaseDir = process.env.HOME?.trim() || homedir();
+  // Bug 原因：过去用 HOME 与数据根比较，焚诀默认根（~/.fen-jue-home）会被误标为 custom；
+  // 按编译期产品身份解析默认根，标签才与「是否显式自定义」一致。
+  const defaultDataBaseDir = resolveDefaultDataBaseDir(process.env.HOME?.trim() || homedir());
   registerDesktopZCodeDataSizeTelemetry({
     context: {
       appVersion: ZCODE_VERSION,
