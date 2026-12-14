@@ -79,6 +79,22 @@
       "source": "synthetic",
       "timingPolicy": "fast-text",
       "syntheticReason": "导出的断言在落盘文件与附件读取；响应只需稳定收尾。"
+    },
+    {
+      "id": "export-markdown-foreground-quoted-seed",
+      "description": "「普通命令的输出里引用了启动回执」轮：一次前台 Bash，输出很短但含「Output is being written to:」这句话。",
+      "kind": "main",
+      "source": "synthetic",
+      "timingPolicy": "fast-text",
+      "syntheticReason": "回归需要一条「不是后台命令、也没有输出文件、但行上文本含启动回执字样」的普通调用：输出远低于 30 KB，所以不落输出文件、行上也没有 bash_output display。导出靠行上文本识别后台命令；判据若是「包含」这句话，这类普通命令会被误判，查询取不到后写出不实的「输出过长、文件已不在」标注。"
+    },
+    {
+      "id": "export-markdown-foreground-quoted-final",
+      "description": "「普通命令的输出里引用了启动回执」轮的最终回复。",
+      "kind": "main",
+      "source": "synthetic",
+      "timingPolicy": "fast-text",
+      "syntheticReason": "固定收尾文案，让会话进入可导出的终态。"
     }
   ]
 }

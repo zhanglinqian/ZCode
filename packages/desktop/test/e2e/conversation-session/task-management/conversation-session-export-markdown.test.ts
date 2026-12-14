@@ -44,6 +44,12 @@ const BACKGROUND_REPLY = "EXPORT_MD_BACKGROUND_DONE";
 const BACKGROUND_HEAD = "EXPORT_MD_BG_HEAD";
 const BACKGROUND_TAIL = "EXPORT_MD_BG_TAIL";
 const BACKGROUND_LINE_COUNT = 40;
+// 普通命令的输出里引用了启动回执：输出只有三行、远低于落输出文件的门槛，但中间那行含「Output is being written to:」。
+// 期望值不在用例里另写一份：断言用的三行必须与夹具里那条命令的真实输出一致。
+const FOREGROUND_QUOTED_MARKER = "E2E_EXPORT_MD_FOREGROUND_QUOTED";
+const FOREGROUND_QUOTED_REPLY = "EXPORT_MD_FG_QUOTED_DONE";
+const FOREGROUND_QUOTED_HEAD = "EXPORT_MD_FG_HEAD";
+const FOREGROUND_QUOTED_TAIL = "EXPORT_MD_FG_TAIL";
 // 图片被清理场景：独立标记与回复，理由同上（等待不能被别的轮次抢先满足）。
 const IMAGE_GONE_MARKER = "E2E_EXPORT_MD_LOST_PICTURE";
 const IMAGE_GONE_REPLY = "EXPORT_MD_IMAGE_GONE_DONE";
@@ -287,6 +293,12 @@ describe("会话导出为 Markdown E2E", () => {
     // 既然只是开头，就必须在输出之前如实说明——既说明只是开头，也说明完整文件已不在本机。
     expect(beforeOutput).toContain("命令输出过长，以下只是开头部分");
     expect(beforeOutput).toContain(BASH_OUTPUT_FILE_GONE);
+    // 回退后重渲染的这一行仍是独立的一行：标题必须独占一行，且与上一段之间空一行。
+    // 回归原因：取不到全文时整行重渲染，重渲染的片段被一律标成「上一片的延续」，拼接时前面不换行，
+    // 标题就粘在了上一段助手正文的末尾（真实会话里是「…选一个稳定的锚点。### 工具调用: Bash」），
+    // Markdown 渲染时它不成其为标题；上一段若以代码围栏结尾，关闭围栏还会和标题同行、让代码块不闭合。
+    expect(markdown).toContain("\n\n### 工具调用: Bash\n");
+    expect(markdown).not.toMatch(/[^\n]### 工具调用: Bash/u);
   });
 
   it("长正文后的超大图片：分块不超单片上限，图片内嵌且与原件逐字一致", async function () {
@@ -422,6 +434,73 @@ describe("会话导出为 Markdown E2E", () => {
     // 命令已经跑完，所以不该出现「仍在运行」的标注，也不该说文件不在。
     expect(markdown.slice(toolStart, assistantStart)).not.toContain("仍在运行");
     expect(markdown.slice(toolStart, assistantStart)).not.toContain(BASH_OUTPUT_FILE_GONE);
+  });
+
+  it("普通命令的输出里引用了启动回执：不当成后台命令，不写不实的「输出过长、文件已不在」", async function () {
+    this.timeout(CASE_TIMEOUT_MS);
+
+    await prepareV4ConversationE2E();
+    await setRendererLocale("zh-CN");
+    await ensureToolCrossProductFullAccessMode();
+    // 一次普通的前台 Bash：输出只有三行，中间那行原样带着后台命令启动回执里的那句话
+    // （真实会话里常见：命令打印的是日志、导出文件或测试输出，里面就有这句话）。
+    await sendV4Prompt(
+      `${FOREGROUND_QUOTED_MARKER}: run the short foreground command once, then reply with "${FOREGROUND_QUOTED_REPLY}".`,
+    );
+    await waitForV4AssistantMessageContaining(FOREGROUND_QUOTED_REPLY, 60_000);
+    await waitForV4ConversationState(
+      (snapshot) =>
+        snapshot.state === "idle" &&
+        snapshot.queueCount === 0 &&
+        Boolean(snapshot.sessionId && snapshot.sessionId !== "draft"),
+      "普通命令轮没有回到 idle 并绑定正式 session",
+      45_000,
+    );
+    const taskId = (await getV4PaneSnapshot()).sessionId;
+    if (!taskId || taskId === "draft") {
+      throw new Error(`普通命令 case 缺少 taskId: ${String(taskId)}`);
+    }
+
+    const downloadsDir = await readMainDownloadsDir();
+    const isolatedHome = process.env.ZCODE_E2E_HOME_DIR;
+    if (!isolatedHome) {
+      throw new Error("普通命令 case 缺少 ZCODE_E2E_HOME_DIR，无法确认下载目录已隔离");
+    }
+    expect(isPathInside(downloadsDir, isolatedHome)).toBe(true);
+    expect(await listOwnExportFiles(downloadsDir, taskId)).toEqual([]);
+
+    await exportThroughTaskContextMenu(taskId);
+    const exportedPath = await waitForOwnedExportFile(downloadsDir, taskId);
+    const markdown = await readFile(exportedPath, "utf8");
+    await waitForToastContainingPrefix("已导出「");
+
+    const toolStart = markdown.indexOf("### 工具调用: Bash\n");
+    const outputLabelIndex = markdown.indexOf("**输出**", toolStart);
+    const assistantStart = markdown.indexOf("### 助手", toolStart);
+    expect(toolStart).toBeGreaterThanOrEqual(0);
+    expect(outputLabelIndex).toBeGreaterThan(toolStart);
+    expect(assistantStart).toBeGreaterThan(outputLabelIndex);
+    const beforeOutput = markdown.slice(toolStart, outputLabelIndex);
+    const outputBody = markdown.slice(outputLabelIndex, assistantStart);
+
+    // 输出逐字完整：三行都在，包括那句被引用的启动回执。这条调用不是后台命令、也没取全文，
+    // 所以走普通路径——输出在「**输出**」后一个普通的 ```text 围栏里（不是 128 根反引线的流式围栏，
+    // extractFencedBody 认不了它），这里直接按围栏切出来比。
+    expect(normalizeLineEndings(outputBody)).toContain(
+      "```text\n" +
+        `${FOREGROUND_QUOTED_HEAD}\n` +
+        "Output is being written to: /tmp/not-a-real-output-file.log.\n" +
+        `${FOREGROUND_QUOTED_TAIL}\n` +
+        "```",
+    );
+    // 回归原因：识别后台命令的判据原先是「行上文本**包含**『Output is being written to:』」。
+    // 这条命令不是后台命令、从来没有输出文件，却因此被当成后台命令去取全文；取不到之后写出了
+    // 「命令输出过长，以下只是开头部分。完整输出文件已不在本机，无法取回。」——两句话都不实：
+    // 输出只有一百来字节，下面写出的就是全文。
+    expect(beforeOutput).not.toContain("命令输出过长");
+    expect(beforeOutput).not.toContain(BASH_OUTPUT_FILE_GONE);
+    expect(beforeOutput).not.toContain("仍在运行");
+    expect(outputBody).not.toContain(BASH_OUTPUT_FILE_GONE);
   });
 
   it("图片文件被清理后再导出：不再静默少一张图，清单行下写明未能内嵌", async function () {

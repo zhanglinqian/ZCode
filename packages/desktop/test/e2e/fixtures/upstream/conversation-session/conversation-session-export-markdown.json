@@ -263,6 +263,64 @@
           "text": "EXPORT_MD_IMAGE_DONE"
         }
       }
+    },
+    {
+      "id": "export-markdown-foreground-quoted-seed",
+      "description": "「普通命令的输出里引用了启动回执」轮：一次前台 Bash，输出很短但含「Output is being written to:」这句话。",
+      "metadata": {
+        "kind": "main",
+        "timingPolicy": "fast-text",
+        "source": "synthetic",
+        "syntheticReason": "回归需要一条「不是后台命令、也没有输出文件、但行上文本含启动回执字样」的普通调用：输出远低于 30 KB，所以不落输出文件、行上也没有 bash_output display。导出靠行上文本识别后台命令；判据若是「包含」这句话，这类普通命令会被误判，查询取不到后写出不实的「输出过长、文件已不在」标注。"
+      },
+      "maxMatches": 1,
+      "match": {
+        "method": "POST",
+        "pathIncludes": "/messages",
+        "lastUserMessageIncludes": [
+          "E2E_EXPORT_MD_FOREGROUND_QUOTED"
+        ],
+        "bodyExcludes": [
+          "Generate a concise title",
+          "CRITICAL: Respond with TEXT ONLY"
+        ]
+      },
+      "response": {
+        "statusCode": 200,
+        "toolUse": {
+          "id": "toolu_e2e_export_markdown_fg_quoted",
+          "name": "Bash",
+          "input": {
+            "command": "printf 'EXPORT_MD_FG_HEAD\\n'; printf 'Output is being written to: /tmp/not-a-real-output-file.log.\\n'; printf 'EXPORT_MD_FG_TAIL\\n'"
+          }
+        }
+      }
+    },
+    {
+      "id": "export-markdown-foreground-quoted-final",
+      "description": "「普通命令的输出里引用了启动回执」轮的最终回复。",
+      "metadata": {
+        "kind": "main",
+        "timingPolicy": "fast-text",
+        "source": "synthetic",
+        "syntheticReason": "固定收尾文案，让会话进入可导出的终态。"
+      },
+      "match": {
+        "method": "POST",
+        "pathIncludes": "/messages",
+        "bodyIncludes": [
+          "E2E_EXPORT_MD_FOREGROUND_QUOTED",
+          "toolu_e2e_export_markdown_fg_quoted"
+        ],
+        "bodyExcludes": [
+          "Generate a concise title",
+          "CRITICAL: Respond with TEXT ONLY"
+        ]
+      },
+      "response": {
+        "statusCode": 200,
+        "text": "EXPORT_MD_FG_QUOTED_DONE"
+      }
     }
   ]
 }

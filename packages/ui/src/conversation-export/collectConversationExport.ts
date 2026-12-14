@@ -260,21 +260,46 @@ async function* streamToolArtifact(
 }
 
 /**
- * 后台命令在协议行上的两种形态的共同特征。只决定**是否发起一次查询**，读不读得到完全由 CLI 侧的
+ * 后台命令在协议行上的 text 的**行首**特征。只决定**是否发起一次查询**，读不读得到完全由 CLI 侧的
  * 授权与路径校验决定，所以判据不准的最坏结果是多一次返回 unavailable 的往返，不会读错东西。
  *
- * 为什么是两个而不是一个——同一个后台命令，协议行上的 text 会随时间变：
- *   - 命令还在跑：启动回执，含「Output is being written to: <路径>」
- *     （core/src/tool/handlers/bash-model-content.ts 的 formatBackgroundOutputPaths，唯一来源、无变体）
+ * 为什么按行首、而不是「包含」——同一个后台命令，协议行上的 text 会随时间变：
+ *   - 命令还在跑：启动回执。四种入口都以「Command …」开头，后面某处才出现
+ *     「Output is being written to: <路径>」（core/src/tool/handlers/bash-model-content.ts 的
+ *     formatBackgroundStartForModel / formatBackgroundOutputPaths：run_in_background、用户手动转后台、
+ *     超时自动转后台、助手模式阻塞预算超限，共四种句式）。
  *   - 命令结束后：**被换成完成摘要**，以「Background command "」开头
  *     （product-projection.ts 的 applyBackgroundTaskNotificationBlock：通知那一轮按 tool-use-id 找到
  *     工具行并整个覆盖它的 output；摘要有 completed / failed / was stopped / state was lost 四种）。
  *
  * ⚠ 第二种是常态：用户导出时会话里的后台命令基本都已结束。早先只认第一种，是因为统计的是
  * **会话库**里的 part.output（append-only，保留启动回执），而导出读的是**协议行**——两者不是同一份数据。
+ *
+ * 修复原因（预览版 4.0.42-a.7 实测）：启动回执原先是按「text **包含**『Output is being written to:』」判的。
+ * 普通前台命令的输出里这句话很常见（命令打印的是日志、导出文件、测试输出，里面原样带着它），
+ * 于是被当成后台命令去取全文；取不到之后写出「命令输出过长，以下只是开头部分。完整输出文件已不在本机」——
+ * 两句都不实：那种输出只有几百到几千字节，导出里写的就是全文。一个真实会话里 1617 次 Bash 有 13 次这样。
+ * 这句话在启动回执里从不在行首，所以改成只认行首：四种启动句式与完成摘要各给一个前缀。
+ * 前缀必须与上面两个源文件里的句式逐字对应，改动那两处句式时要同步这里。
  */
-const BACKGROUND_RECEIPT_MARKER = "Output is being written to: ";
-const BACKGROUND_SUMMARY_PREFIX = 'Background command "';
+const BACKGROUND_RECEIPT_PREFIXES: readonly string[] = [
+  // run_in_background
+  "Command running in background with ID: ",
+  // 用户手动转后台
+  "Command was manually backgrounded by user with ID: ",
+  // 超时自动转后台：「Command did not complete within its 120s timeout and was moved to the background」
+  "Command did not complete within its ",
+  // 助手模式阻塞预算超限：「Command exceeded the assistant-mode blocking budget (…s) and was moved to the background」
+  "Command exceeded the assistant-mode blocking budget (",
+  // 命令结束后的完成摘要
+  'Background command "',
+];
+
+/** 这一行工具调用的 text 是否以后台命令的启动回执或完成摘要开头。 */
+function hasBackgroundReceiptAtStart(text: string): boolean {
+  const firstLine = text.split("\n", 1)[0] ?? "";
+  return BACKGROUND_RECEIPT_PREFIXES.some((prefix) => firstLine.startsWith(prefix));
+}
 
 /** 读完整一个 Bash 调用的输出文件，每取回一块就解码让出；语义与 streamToolArtifact 相同。 */
 async function* streamBashOutput(
@@ -359,8 +384,7 @@ async function* streamBashOutput(
  *   1. 行上带原件定位键的，走既有的 toolOutputRead——那是更早落地、覆盖 artifact store 原件的路径，
  *      Bash 行若有 artifactUri 也属于它（库里确有 90 条这样的记录），优先级最高，行为保持不变。
  *   2. 前台大输出：display.kind === "bash_output" 且 truncated（输出超过了落盘阈值，才有文件）。
- *   3. 后台命令（没有 bash_output display）：行上 text 是启动回执（含「Output is being written to:」）
- *      或完成摘要（以「Background command "」开头）——见上面两个常量的说明。
+ *   3. 后台命令（没有 bash_output display）：行上 text 以启动回执或完成摘要**开头**——见上面前缀列表的说明。
  * 30 KB 以内的前台命令从不落盘（persistOutput = on_truncate），库里没有路径也没有文件；它们的全文
  * 本来就在行上，所以不在上面的判据里——对它们发查询只会得到 unavailable（真实数据里占 96%）。
  */
@@ -369,11 +393,8 @@ function bashOutputSourceForTerminalRow(row: ToolCallRow): "display" | "receipt"
   const display = row.output?.display;
   if (display?.kind === "bash_output" && display.truncated) return "display";
   // 后台命令没有 display；有 display 的行不走这条（它的 text 是 <persisted-output> 模型包装）。
-  if (display === undefined) {
-    const text = row.output?.text ?? "";
-    if (text.includes(BACKGROUND_RECEIPT_MARKER) || text.startsWith(BACKGROUND_SUMMARY_PREFIX)) {
-      return "receipt";
-    }
+  if (display === undefined && hasBackgroundReceiptAtStart(row.output?.text ?? "")) {
+    return "receipt";
   }
   return undefined;
 }
@@ -678,7 +699,12 @@ export async function* collectConversationExport(
     imageFailures: ReadonlyMap<string, ImageEmbedFailure>,
     orphanSubagentNotes: ReadonlyMap<number, string>,
   ): Generator<Draft, void, void> {
-    // 复用逐行渲染器，只取这一行的那一片。它是 head 的延续（同一行内不空行）。
+    // 复用逐行渲染器，只取这一行的那一片。
+    // 修复原因：这片曾被标成「上一片的延续」，拼接时前面不空行也不换行。但重渲染只发生在
+    // 「一个正文片都还没写出」的时候（首块就读不到），它前面是上一行的末尾，不是本行的 head——
+    // 标成延续会把这一行的标题粘到上一段后面（「…选一个稳定的锚点。### 工具调用: Bash」），
+    // 标题不再成其为标题；上一段若以代码围栏结尾，关闭围栏还会和标题同行，让代码块不闭合。
+    // 这里产出的永远是独立的一片。
     const iter = renderConversationRows({
       rows,
       labels,
@@ -690,7 +716,7 @@ export async function* collectConversationExport(
     });
     for (const piece of iter) {
       if (piece.row === row) {
-        yield { text: piece.markdown, continuation: true };
+        yield { text: piece.markdown, continuation: false };
         return;
       }
     }
