@@ -35,9 +35,9 @@
 构建机 → 中枢殿发布服务（10.9.0.1:8443，mTLS）
             │ 封存/切换：S3 SigV4 PUT/GET/HEAD → WireGuard → 行渊 → NAS RustFS
             ▼
-        RustFS 192.168.60.174:9000（桶 fenjue-dist）
+        RustFS 192.168.60.174:9000（桶 fenjue-dist；匿名只读策略，仅 s3:GetObject）
             ▲
-            │ nginx proxy_pass（公网入口 47.93.185.158；清单 URL 不变）
+            │ nginx proxy_pass（公网入口 47.93.185.158；清单 URL 不变；不做 S3 签名）
 ```
 
 中枢殿需要持久化的网络配置（方案 §4.6b「网络路径」，当前仅在验证时临时生效过）：
@@ -46,13 +46,102 @@
    `ip route add 192.168.60.0/24 via 10.9.0.6 dev wg0`，随后 `wg syncconf wg0 <(wg-quick strip wg0)` 热加载。
 2. 行渊：nftables `postrouting` 对 `10.9.0.0/24 → 192.168.60.0/24` 做 masquerade（`ip_forward=1` 已满足），并持久化。
 
+## nginx 入口：桶匿名只读 + 直接 proxy_pass（D17，2026-12-15 实测）
+
+**决策**：不做 S3 签名（不引入签名 sidecar，也不引入 nginx 第三方模块）。桶设匿名只读策略，nginx 直接
+`proxy_pass` 到 RustFS。理由：桶内内容本来就经 nginx 公开发布，RustFS 端点只在 WG/行渊内网可达，
+签名不带来额外机密性；写入仍需凭据，清单与安装包的完整性由 Ed25519 验签端到端保证。
+
+### 桶策略
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "PublicReadObjects",
+      "Effect": "Allow",
+      "Principal": "*",
+      "Action": ["s3:GetObject"],
+      "Resource": ["arn:aws:s3:::fenjue-dist/*"]
+    }
+  ]
+}
+```
+
+```sh
+# 凭据只在本机使用；--aws-sigv4 的参数是 aws:amz:<region>:<service>，凭据用 -u 传
+curl -sS --aws-sigv4 "aws:amz:us-east-1:s3" -u "$AK:$SK" \
+  -X PUT --data-binary @policy.json "http://192.168.60.174:9000/fenjue-dist?policy"
+```
+
+### nginx 配置
+
+`/etc/nginx/snippets/fenjue-store-proxy.conf`（各 location 共用）：
+
+```nginx
+proxy_http_version 1.1;
+proxy_set_header Connection "";
+proxy_set_header Host 192.168.60.174:9000;
+proxy_buffering off;          # 不能整块缓冲，否则 blockmap 差分与 Android 分块退化
+proxy_read_timeout 300s;
+proxy_intercept_errors off;   # 304/404/206 原样透传
+gzip off;                     # 清单与安装包不做压缩，保持 Content-Length/Range 语义
+```
+
+站点配置（注意 `proxy_pass` 末尾的 `/`，否则路径会粘成 `/fenjue-dist<uri>`）：
+
+```nginx
+location ^~ /current/ {
+    proxy_pass http://192.168.60.174:9000/fenjue-dist/;
+    include /etc/nginx/snippets/fenjue-store-proxy.conf;
+    add_header Cache-Control "no-cache" always;
+}
+location ^~ /current-preview/ {
+    proxy_pass http://192.168.60.174:9000/fenjue-dist/;
+    include /etc/nginx/snippets/fenjue-store-proxy.conf;
+    add_header Cache-Control "no-cache" always;
+}
+location / {
+    proxy_pass http://192.168.60.174:9000/fenjue-dist/;
+    include /etc/nginx/snippets/fenjue-store-proxy.conf;
+    add_header Cache-Control "public, max-age=31536000, immutable" always;
+}
+```
+
+`Range` / `If-Range` / `If-None-Match` / `If-Modified-Since` 由 nginx 默认透传，无需 `proxy_set_header`；
+响应侧 `Accept-Ranges` / `Content-Range` / `ETag` / `Last-Modified` / `Content-Length` 同样默认透传。
+发布服务上传时只设 `Content-Type`、不带 `Cache-Control`，缓存头由 nginx 单独加，不会重复。
+
+### 切换前验证（匿名，从 60.x 或中枢殿发起）
+
+```sh
+B=http://192.168.60.174:9000/fenjue-dist
+O=$B/<ver>/windows-x64/<安装包>
+curl -sS -o /dev/null -w "get=%{http_code}\n" "$O"                          # 200
+curl -sS -I "$O" | grep -i -E "accept-ranges|etag|last-modified"           # 三个头都在
+curl -sS -H "Range: bytes=0-99" -o /dev/null -w "range=%{http_code}\n" "$O" # 206
+curl -sS -o /dev/null -w "list=%{http_code}\n" "$B?list-type=2"             # 403
+curl -sS -X PUT --data-binary x -o /dev/null -w "put=%{http_code}\n" "$B/evil.txt" # 403
+```
+
+2026-12-15 在 RustFS 1.0.7 的临时桶上实测：GET 200、HEAD 200、Range 206、`If-None-Match` 304、
+缺对象 404；列举 403、写入 403、删除 403（测完已删除临时桶）。`PutBucketPolicy` 返回 204，
+`Principal` 写 `"*"` 或 `{"AWS":["*"]}` 都被接受。
+
+### 安全边界
+
+- 匿名策略只授予 `s3:GetObject`，不含 `ListBucket` 与任何写操作；写入凭据仍只在发布服务 `config.json`。
+- 桶内对象与经 nginx 公开发布的内容相同，不构成额外泄露面。
+- **若日后把 9000 端口直接暴露到公网**，必须撤销该策略并改回签名方案（sidecar）——当前方案的前提是端点仅内网可达。
+
 ## 部署步骤（首次启用 Store）
 
 1. 在 RustFS 创建桶 `fenjue-dist`（或按 `Store.Bucket` 配置），准备独立凭据（不要复用容器 root key 作为长期方案；当前 RustFS 只有 root key 时先按需配置）。
 2. 在中枢殿 `/etc/fenjue-publisher/config.json` 写入 `Store` 段（字段见上），权限 `0640 root:fenjue-publisher`。
 3. 重启发布服务：`systemctl restart fenjue-publisher.socket`（socket 激活）或按现网单元重载；`main` 启动时会调用 `ConfigureStore()` 并先执行 `Recover()`。
 4. 先验证一次 dry-run 流程：`stage` → `upload` → `seal`（桶内应出现 `<ver>/<platform>/` 与 `.sealed.json`）→ `promote`（`current/<platform>/<entry>` 更新）。
-5. 切 nginx 到 `proxy_pass`（按签名 sidecar 或原生模块，见方案 §4.6b）前，先在独立端口验证 Range/ETag/入口清单；历史版本迁移用 rclone 在中枢殿执行（18G 约 11 分钟）。
+5. 切 nginx 到 `proxy_pass`（桶匿名只读策略，见上节「nginx 入口」）前，先在独立端口验证 Range/ETag/入口清单；历史版本迁移用 rclone 在中枢殿执行（18G 约 11 分钟）。
 6. 回退：删除 `Store` 段并恢复 nginx `root /var/www/fenjue-releases`，`nginx -t && reload`。
 
 ## 行为与约束
