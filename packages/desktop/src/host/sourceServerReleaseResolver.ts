@@ -41,6 +41,41 @@ export interface SourceServerReleaseResolveOptions extends Pick<
 interface ResolvedDescriptor {
   descriptor: SourceServerReleaseDescriptor;
   releaseBases: string[];
+  /** 实际命中的描述符所在目录；archive 的相对 urls 相对它解析。缓存回退时为 null。 */
+  descriptorBase: string | null;
+}
+
+/**
+ * 发布服务按「平台 = 子目录」封存 Source Server 制品（`<version>/source-server/`），
+ * 而官方 CDN 把描述符与 archive 放在版本目录根。两种布局都要能命中：
+ * 根目录候选保持在前，官方行为与请求顺序不变；子目录候选只在其后追加。
+ */
+const SOURCE_SERVER_RELEASE_SUBDIRECTORY = "source-server";
+
+function buildDescriptorUrlCandidates(releaseBases: string[]): string[] {
+  return buildReleaseAssetUrlCandidates(releaseBases, [
+    SOURCE_SERVER_RELEASE_DESCRIPTOR_FILE_NAME,
+    `${SOURCE_SERVER_RELEASE_SUBDIRECTORY}/${SOURCE_SERVER_RELEASE_DESCRIPTOR_FILE_NAME}`,
+  ]);
+}
+
+/** 描述符 URL 由 `joinCdnUrl(base, fileName)` 拼成，去掉末尾文件名即其所在目录。 */
+function deriveDescriptorBase(descriptorUrl: string): string {
+  const suffix = `/${SOURCE_SERVER_RELEASE_DESCRIPTOR_FILE_NAME}`;
+  return descriptorUrl.endsWith(suffix)
+    ? descriptorUrl.slice(0, -suffix.length)
+    : descriptorUrl;
+}
+
+function buildArchiveBaseCandidates(releaseBases: string[], descriptorBase: string | null): string[] {
+  const bases = descriptorBase ? [descriptorBase, ...releaseBases] : releaseBases;
+  return Array.from(
+    new Set([
+      ...bases,
+      // 描述符来自缓存时不知道它命中的是哪种布局，补上子目录候选。
+      ...bases.map((base) => `${base.replace(/\/+$/, "")}/${SOURCE_SERVER_RELEASE_SUBDIRECTORY}`),
+    ]),
+  );
 }
 
 async function pathExists(path: string): Promise<boolean> {
@@ -81,11 +116,21 @@ function findArchive(
   return archive;
 }
 
-function resolveArchiveUrls(releaseBases: string[], archive: SourceServerReleaseArchive): string[] {
+function resolveArchiveUrls(
+  releaseBases: string[],
+  archive: SourceServerReleaseArchive,
+  descriptorBase: string | null,
+): string[] {
   const absolute = archive.urls.filter((url) => /^https?:\/\//u.test(url));
   const relative = archive.urls.filter((url) => !/^https?:\/\//u.test(url));
   return Array.from(
-    new Set([...absolute, ...buildReleaseAssetUrlCandidates(releaseBases, relative)]),
+    new Set([
+      ...absolute,
+      ...buildReleaseAssetUrlCandidates(
+        buildArchiveBaseCandidates(releaseBases, descriptorBase),
+        relative,
+      ),
+    ]),
   );
 }
 
@@ -126,9 +171,7 @@ async function resolveRemoteDescriptor(
       (remoteAssets.remoteCdnBaseUrl ? [remoteAssets.remoteCdnBaseUrl] : []),
     ZCODE_VERSION,
   );
-  const descriptorUrls = buildReleaseAssetUrlCandidates(releaseBases, [
-    SOURCE_SERVER_RELEASE_DESCRIPTOR_FILE_NAME,
-  ]);
+  const descriptorUrls = buildDescriptorUrlCandidates(releaseBases);
   const cachedDescriptorPath = cacheRoot
     ? join(cacheRoot, SOURCE_SERVER_RELEASE_DESCRIPTOR_FILE_NAME)
     : null;
@@ -141,7 +184,7 @@ async function resolveRemoteDescriptor(
       const text = await response.text();
       const descriptor = readDescriptor(text);
       if (cachedDescriptorPath) await writeTextAtomic(cachedDescriptorPath, text);
-      return { descriptor, releaseBases };
+      return { descriptor, releaseBases, descriptorBase: deriveDescriptorBase(url) };
     } catch (error) {
       // 取消不是候选地址失败：不再尝试下一个地址，也不回退到缓存的 descriptor。
       signal?.throwIfAborted();
@@ -152,6 +195,7 @@ async function resolveRemoteDescriptor(
     return {
       descriptor: readDescriptor(await readFile(cachedDescriptorPath, "utf8")),
       releaseBases,
+      descriptorBase: null,
     };
   }
   const error = new Error("Unable to resolve Source Server release descriptor", {
@@ -338,7 +382,11 @@ async function resolveReleaseAsset(
     options.signal,
   );
   const archive = findArchive(resolvedDescriptor.descriptor, target);
-  const urls = resolveArchiveUrls(resolvedDescriptor.releaseBases, archive);
+  const urls = resolveArchiveUrls(
+    resolvedDescriptor.releaseBases,
+    archive,
+    resolvedDescriptor.descriptorBase,
+  );
   if (installMode === "remote-download" || options.metadataOnly) {
     return {
       target,
