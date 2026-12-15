@@ -128,3 +128,40 @@ Mac 与 Android 已签产物由 Mac 直传。Windows 安装包始终由 ROG-9 �
 上传前从单个平台的留档目录生成候选描述，逐项登记相对路径、字节长度与 SHA256。保留嵌套签名目录，按路径稳定排序。遇到符号链接或特殊文件即拒绝，避免将留档目录之外的内容列入候选。服务端封存时独立核验。
 
 差分传输按目标分片独立执行。构建机配置 deltaBase（已封存候选 id、旧文件 path、本地旧文件 local、目标文件 target），声明旧、新整包 SHA256、目标长度和分片序号。每片借用旧文件相同偏移的最多 4 MiB 作 zstd 字典。服务端用封存记录定位只读文件，核验字典分片及重建分片，再进入已有续传存储。基线未封存或补丁不节省流量时发送原分片。
+
+## 对象存储（RustFS）—— 源站迁移（待切换）
+
+> 来源：[焚诀独立并存方案](./焚诀独立并存方案.md) §4.6b。当前线上仍是本地静态目录
+> `/var/www/fenjue-releases/`；本节描述已实现的发布服务存储层与待执行的切换步骤。
+
+目标：四端 OTA、远端 Source Server 制品与独立 CLI 统一发布到一个对象存储桶；对象存储做源站，
+中枢殿 nginx 继续做公网入口，**四端清单里的 URL 保持不变**（Android 更新器要求下载地址与清单同源）。
+
+```text
+构建机 → 中枢殿发布服务（10.9.0.1:8443，mTLS stage/upload/seal/promote）
+            │ seal/promote：SigV4 S3 客户端经 WireGuard
+            ▼
+行渊 10.9.0.6（SNAT）→ NAS 192.168.60.174:9000 / RustFS 1.0.7 / 桶 fenjue-releases
+            ▲
+公网入口 47.93.185.158（nginx proxy_pass；客户端不变）
+```
+
+**发布服务已实现（2026-12-15）**：`Service.Store` 配置后，`seal` 逐文件 S3 PUT 后最后写
+`<ver>/<platform>/.sealed.json`（失败清理已上传对象、候选留 `.frozen` 可重试）；`promote`/`rollback`
+从桶读取源清单并用单键 PUT 原子覆盖 `current/` / `current-preview/` 入口（Android 先写
+`signatures/<digest>.sig`）；`/stage` 检查桶内封存标记；意图与审计仍留本地 `Root`。未配置 `Store`
+时保持原本地目录行为。配置字段、首次启用步骤与回退见
+[production/deploy/object-store.md](../../services/release-publisher/production/deploy/object-store.md)。
+
+**切换前需完成（涉及线上基础设施，待授权）**：
+
+1. 中枢殿 `wg0.conf`：行渊 peer `AllowedIPs` 增加 `192.168.60.0/24`，`PostUp` 加
+   `ip route add 192.168.60.0/24 via 10.9.0.6 dev wg0`，热加载。
+2. 行渊 nftables：`10.9.0.0/24 → 192.168.60.0/24` masquerade 持久化。
+3. 创建桶 `fenjue-releases` 与发布服务独立凭据（写入中枢殿 `/etc/fenjue-publisher/config.json`）。
+4. 在中枢殿用 rclone 迁移 `/var/www/fenjue-releases/`（约 18G，隧道 ~27 MB/s ≈ 11 分钟）并逐版本校验。
+5. nginx 从 `root` 切到 `proxy_pass`（带 S3 签名的 sidecar 或模块，透传 Range/ETag），先在独立端口验证
+   入口清单与 Range 206 再切 80；本地目录保留一个发布周期以便回退。
+6. 发布新版本走 `stage → upload → seal`（桶内出现 `.sealed.json`）→ `promote` 全链路实测。
+
+验证项见焚诀独立并存方案 §4.6b「新增验收项」REL-01..09。

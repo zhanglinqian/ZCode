@@ -95,15 +95,23 @@ manifest 走 HTTP 无 TLS，sha512 只保证传输完整；mac 自更新会执�
 
 ### 信任边界（明确的取舍）
 
-1. **manifest 源 = 更新信任根**：fenjue 打包态允许自定义 manifest URL（官方包硬编码官方 HTTPS），
-   并跳过 Windows Authenticode 双重校验（构建未签名，校验必然自拒；`shouldVerifyWindowsUpdateSignature`）。
-   安装完整性由 manifest 的 sha512 兜底——它只保证"文件与 manifest 一致"，不保证"manifest 可信"。
-   **能写托管服务器 `latest.yml` 的人即可向所有 Fen Jue 客户端推送任意可执行内容**，因此该服务器
-   的 SSH 凭据按"发布密钥"等级对待（密钥登录、禁密码、不存凭据、发布从本机推送）。
+1. **清单源可以阻断或改路由，但不能在无私钥时伪造新包**：fenjue 打包态允许自定义 manifest URL
+   （官方包硬编码官方 HTTPS），并跳过 Windows Authenticode 双重校验（构建未签名，校验必然自拒；
+   `shouldVerifyWindowsUpdateSignature`）。安装包字节另有 Ed25519 更新签名（`<pkg>.sig`，
+   `fenjueSigUrl`）由客户端固定公钥 fail-closed 验签——清单被篡改或缺失签名时客户端不会进入「已下载」，
+   因此**只有清单托管服务器写权限、没有签名私钥的人无法推送任意可执行内容**（2026-12-06 起 darwin /
+   win32 一致；见下方「Windows 更新安装的两个前置条件」）。但清单本身（version / url / sha512）未签名：
+   能写 `latest.yml` 的人仍可以阻断更新、把下载地址改到别处、或重放旧的**合法签名**版本，故该服务器的
+   SSH 凭据仍按"发布密钥"等级对待（密钥登录、禁密码、不存凭据、发布从本机推送）。
 2. 托管为静态 nginx（阿里云轻量 `47.93.185.158`，别名 `ssh aliyun-hz`，端口 80 免备案）：目录
    `/var/www/fenjue-releases/`，结构 `<version>/<platform-arch>/{安装包,*.blockmap,latest.yml}`
    + `current/<platform-arch>/latest.yml`（客户端固定轮询的稳定路径，永指向最新发布）。
+   对象存储（RustFS）作为源站、nginx 继续做公网入口的迁移方案见
+   [FenJue内网HTTPS发布方案](../../documents/方案设计/FenJue内网HTTPS发布方案.md)「对象存储（RustFS）」一节（待切换）。
 3. provider 追加的 `platform`/`channel`/`device_mid` 查询参数被静态服务忽略，无灰度语义。
+4. **远端运行时代理制品根的构建硬约束**：焚诀构建（`ZCODE_FENJUE_IDENTITY=1` 且生产后端）必须注入
+   `CDN_DOMAIN`（及 `OSS_PATH_PREFIX`），否则桌面构建在 `resolveBuildRemoteCdnReleaseRoots` 直接失败，
+   不会静默回落官方 CDN（`cdn.codegeex.cn` / `cdn-zcode.z.ai`）；官方 production/preview 构建保持旧行为。
 
 ### Windows 更新安装的两个前置条件（2026-11-28 实测补充）
 

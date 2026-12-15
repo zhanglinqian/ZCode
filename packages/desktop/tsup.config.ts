@@ -79,10 +79,20 @@ function parseCsvEnv(value: string | undefined): string[] {
     .filter(Boolean);
 }
 
-export function resolveBuildRemoteCdnReleaseRoots(runtimeEnv: Record<string, string | undefined>) {
+export function resolveBuildRemoteCdnReleaseRoots(
+  runtimeEnv: Record<string, string | undefined>,
+  options: { productFlavor?: "production" | "preview" | "fenjue" } = {},
+) {
   const domains = parseCsvEnv(runtimeEnv.CDN_DOMAIN);
   const pathPrefixes = parseCsvEnv(runtimeEnv.OSS_PATH_PREFIX || "zcode/electron/releases");
   if (domains.length === 0) {
+    // 方案 §4.6：焚诀构建必须注入自有 CDN 根，不得静默回落官方 CDN（remoteCdn.ts 默认域名）。
+    // 官方 production/preview 构建保持旧行为（未配置时为 [] 回落默认）。
+    if ((options.productFlavor ?? resolveDesktopProductFlavor(runtimeEnv)) === "fenjue") {
+      throw new Error(
+        "ZCODE_FENJUE_IDENTITY build requires CDN_DOMAIN (and OSS_PATH_PREFIX) for remote runtime assets; refusing to fall back to the official CDN",
+      );
+    }
     return [];
   }
   if (pathPrefixes.length !== 1 && pathPrefixes.length !== domains.length) {
@@ -213,7 +223,10 @@ function createSharedDefines() {
     ),
     // Bugfix: remote runtime CDN 根之前硬编码在 main bundle 里，OSS/CDN 切换必须改代码。
     // 这里改成构建期从 CI 的 CDN_DOMAIN/OSS_PATH_PREFIX 注入；没有配置时保留旧默认。
-    __ZCODE_REMOTE_CDN_RELEASE_ROOTS__: JSON.stringify(resolveBuildRemoteCdnReleaseRoots(env)),
+    // 焚诀构建（flavor=fenjue）缺少配置会在 resolveBuildRemoteCdnReleaseRoots 抛错，不静默回落官方 CDN。
+    __ZCODE_REMOTE_CDN_RELEASE_ROOTS__: JSON.stringify(
+      resolveBuildRemoteCdnReleaseRoots(env, { productFlavor: zcodeProductFlavor }),
+    ),
   };
 }
 

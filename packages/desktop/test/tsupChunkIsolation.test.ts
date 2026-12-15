@@ -145,6 +145,30 @@ describe("desktop tsup chunk isolation", () => {
     ).toThrow("OSS_PATH_PREFIX must contain one value or match CDN_DOMAIN count");
   });
 
+  it("焚诀构建缺少 CDN_DOMAIN 必须报错，不得静默回落官方 CDN", () => {
+    expect(() =>
+      resolveBuildRemoteCdnReleaseRoots({
+        ZCODE_ENV: "production",
+        ZCODE_FENJUE_IDENTITY: "1",
+      }),
+    ).toThrow("refusing to fall back to the official CDN");
+  });
+
+  it("焚诀构建注入自有 CDN 根后正常解析，官方构建无配置仍回落默认", () => {
+    expect(
+      resolveBuildRemoteCdnReleaseRoots(
+        {
+          ZCODE_ENV: "production",
+          ZCODE_FENJUE_IDENTITY: "1",
+          CDN_DOMAIN: "47.93.185.158",
+          OSS_PATH_PREFIX: "fenjue-releases",
+        },
+        { productFlavor: "fenjue" },
+      ),
+    ).toEqual(["https://47.93.185.158/fenjue-releases"]);
+    expect(resolveBuildRemoteCdnReleaseRoots({ ZCODE_ENV: "production" })).toEqual([]);
+  });
+
   it("正式安装包 Agent OTLP 配置应映射为 Main 使用的标准环境字段", () => {
     expect(
       resolveBuildPackagedAgentTelemetryEnv({
