@@ -8,7 +8,7 @@
 ```json
 "Store": {
   "Endpoint": "http://192.168.60.174:9000",
-  "Bucket": "fenjue-releases",
+  "Bucket": "fenjue-dist",
   "Prefix": "",
   "Region": "us-east-1",
   "AccessKey": "<S3 access key>",
@@ -20,7 +20,7 @@
 | 字段 | 说明 |
 | --- | --- |
 | `Endpoint` | RustFS S3 API 地址（NAS 内网 `http://192.168.60.174:9000`）；`Empty` 时不启用对象存储 |
-| `Bucket` | 发版桶（建议 `fenjue-releases`，桶根与公网 URL 根一一对应） |
+| `Bucket` | 发版桶（`fenjue-dist`，同时承载稳定版与预览版；桶根与公网 URL 根一一对应） |
 | `Prefix` | 可选对象前缀，默认空 |
 | `Region` | SigV4 区域，RustFS 可留空/用 `us-east-1` |
 | `AccessKey` / `SecretKey` | 访问凭据；**不要提交到仓库**，只放在中枢殿 `/etc/fenjue-publisher/config.json` |
@@ -35,7 +35,7 @@
 构建机 → 中枢殿发布服务（10.9.0.1:8443，mTLS）
             │ 封存/切换：S3 SigV4 PUT/GET/HEAD → WireGuard → 行渊 → NAS RustFS
             ▼
-        RustFS 192.168.60.174:9000（桶 fenjue-releases）
+        RustFS 192.168.60.174:9000（桶 fenjue-dist）
             ▲
             │ nginx proxy_pass（公网入口 47.93.185.158；清单 URL 不变）
 ```
@@ -48,7 +48,7 @@
 
 ## 部署步骤（首次启用 Store）
 
-1. 在 RustFS 创建桶 `fenjue-releases`（或按 `Store.Bucket` 配置），准备独立凭据（不要复用容器 root key 作为长期方案；当前 RustFS 只有 root key 时先按需配置）。
+1. 在 RustFS 创建桶 `fenjue-dist`（或按 `Store.Bucket` 配置），准备独立凭据（不要复用容器 root key 作为长期方案；当前 RustFS 只有 root key 时先按需配置）。
 2. 在中枢殿 `/etc/fenjue-publisher/config.json` 写入 `Store` 段（字段见上），权限 `0640 root:fenjue-publisher`。
 3. 重启发布服务：`systemctl restart fenjue-publisher.socket`（socket 激活）或按现网单元重载；`main` 启动时会调用 `ConfigureStore()` 并先执行 `Recover()`。
 4. 先验证一次 dry-run 流程：`stage` → `upload` → `seal`（桶内应出现 `<ver>/<platform>/` 与 `.sealed.json`）→ `promote`（`current/<platform>/<entry>` 更新）。

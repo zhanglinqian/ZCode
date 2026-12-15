@@ -71,7 +71,7 @@ func (f *fakeStore) Delete(_ context.Context, key string) error {
 }
 
 func TestJoinStoreKey(t *testing.T) {
-	if got := joinStoreKey("fenjue-releases/", "/4.0.42", "windows-x64/", "latest.yml"); got != "fenjue-releases/4.0.42/windows-x64/latest.yml" {
+	if got := joinStoreKey("fenjue-dist/", "/4.0.42", "windows-x64/", "latest.yml"); got != "fenjue-dist/4.0.42/windows-x64/latest.yml" {
 		t.Fatalf("unexpected key: %q", got)
 	}
 	if got := joinStoreKey("", "a"); got != "a" {
@@ -133,7 +133,7 @@ func TestS3StoreRoundTrip(t *testing.T) {
 
 	store, err := newS3Store(StoreConfig{
 		Endpoint:  server.URL,
-		Bucket:    "fenjue-releases",
+		Bucket:    "fenjue-dist",
 		Prefix:    "prefix",
 		Region:    "us-east-1",
 		AccessKey: "ak",
@@ -245,4 +245,45 @@ func TestSealCandidateToStoreWritesMarkerLastAndCleansUp(t *testing.T) {
 		t.Fatalf("retry should succeed after frozen candidate is preserved: %v", err)
 	}
 	_ = priv
+}
+
+// TestSourceServerPlatformSealsWithoutEntry 验证 source-server 平台只封存不切换：
+// 桶内落到 <prefix>/<version>/source-server/，而 promote/apply 因没有入口清单被拒绝。
+func TestSourceServerPlatformSealsWithoutEntry(t *testing.T) {
+	root := t.TempDir()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "candidate")
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	descriptor := `{"version":"4.2.1","archives":[]}`
+	if err = os.WriteFile(filepath.Join(dir, "source-server-release.json"), []byte(descriptor), 0600); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(fmt.Sprintf(`{"platform":"source-server","version":"4.2.1","files":[{"path":"source-server-release.json","size":%d,"sha256":"%x"}]}`,
+		len(descriptor), sha256.Sum256([]byte(descriptor))))
+	if err = os.Rename(dir, filepath.Join(root, fmt.Sprintf("%x", sha256.Sum256(raw)))); err != nil {
+		t.Fatal(err)
+	}
+	store := &fakeStore{objects: map[string]fakeObject{}}
+	if err = SealCandidateToStore(context.Background(), root, store, "", pub, raw, ed25519.Sign(priv, raw)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := store.objects["4.2.1/source-server/source-server-release.json"]; !ok {
+		t.Fatalf("source-server descriptor missing in store, got %v", store.objects)
+	}
+	if _, ok := store.objects["4.2.1/source-server/.sealed.json"]; !ok {
+		t.Fatalf("seal marker missing")
+	}
+	if _, ok := entries["source-server"]; ok {
+		t.Fatalf("source-server must not have a current entry")
+	}
+	s := &Service{Root: root, Web: filepath.Join(root, "web")}
+	err = s.apply(transition{Platform: "source-server", Version: "4.2.1", Channel: "stable"}, false)
+	if err == nil || err.Error() != "invalid switch target" {
+		t.Fatalf("expected invalid switch target, got %v", err)
+	}
 }

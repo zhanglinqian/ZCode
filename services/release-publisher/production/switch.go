@@ -11,6 +11,10 @@ import (
 
 var entries = map[string]string{"macos-arm64": "latest-mac.yml", "android-arm64": "latest.json", "windows-x64": "latest.yml", "linux-x64": "latest-linux.yml"}
 
+// releasePlatforms 是发布服务接受封存的全部平台；entries 的键是其子集（有 current 入口的平台）。
+// source-server 对应焚诀独立并存方案 §4.6 的远端 Source Server 制品目录 `<version>/source-server/`。
+var releasePlatforms = map[string]bool{"macos-arm64": true, "android-arm64": true, "windows-x64": true, "linux-x64": true, "source-server": true}
+
 // channelDirs 把通道映射到入口目录；stable 缺省落 current/（兼容旧客户端），preview 落 current-preview/。
 var channelDirs = map[string]string{"stable": "current", "preview": "current-preview"}
 

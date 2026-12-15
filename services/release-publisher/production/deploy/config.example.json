@@ -3,7 +3,7 @@
   "Web": "/var/www/fenjue-releases",
   "Store": {
     "Endpoint": "http://192.168.60.174:9000",
-    "Bucket": "fenjue-releases",
+    "Bucket": "fenjue-dist",
     "Prefix": "",
     "Region": "us-east-1",
     "AccessKey": "<S3 access key>",
@@ -12,7 +12,7 @@
   },
   "Key": "<base64 of the Ed25519 release manifest public key>",
   "Identities": {
-    "<Mac uploader certificate serial>": ["macos-arm64", "android-arm64"],
+    "<Mac uploader certificate serial>": ["macos-arm64", "android-arm64", "source-server"],
     "<ROG-9 uploader certificate serial>": ["windows-x64"]
   },
   "Signers": {

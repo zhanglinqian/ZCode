@@ -141,7 +141,7 @@ Mac 与 Android 已签产物由 Mac 直传。Windows 安装包始终由 ROG-9 �
 构建机 → 中枢殿发布服务（10.9.0.1:8443，mTLS stage/upload/seal/promote）
             │ seal/promote：SigV4 S3 客户端经 WireGuard
             ▼
-行渊 10.9.0.6（SNAT）→ NAS 192.168.60.174:9000 / RustFS 1.0.7 / 桶 fenjue-releases
+行渊 10.9.0.6（SNAT）→ NAS 192.168.60.174:9000 / RustFS 1.0.7 / 桶 fenjue-dist
             ▲
 公网入口 47.93.185.158（nginx proxy_pass；客户端不变）
 ```
@@ -158,7 +158,7 @@ Mac 与 Android 已签产物由 Mac 直传。Windows 安装包始终由 ROG-9 �
 1. 中枢殿 `wg0.conf`：行渊 peer `AllowedIPs` 增加 `192.168.60.0/24`，`PostUp` 加
    `ip route add 192.168.60.0/24 via 10.9.0.6 dev wg0`，热加载。
 2. 行渊 nftables：`10.9.0.0/24 → 192.168.60.0/24` masquerade 持久化。
-3. 创建桶 `fenjue-releases` 与发布服务独立凭据（写入中枢殿 `/etc/fenjue-publisher/config.json`）。
+3. 创建桶 `fenjue-dist` 与发布服务独立凭据（写入中枢殿 `/etc/fenjue-publisher/config.json`）。
 4. 在中枢殿用 rclone 迁移 `/var/www/fenjue-releases/`（约 18G，隧道 ~27 MB/s ≈ 11 分钟）并逐版本校验。
 5. nginx 从 `root` 切到 `proxy_pass`（带 S3 签名的 sidecar 或模块，透传 Range/ETag），先在独立端口验证
    入口清单与 Range 206 再切 80；本地目录保留一个发布周期以便回退。

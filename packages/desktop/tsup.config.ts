@@ -83,14 +83,18 @@ export function resolveBuildRemoteCdnReleaseRoots(
   runtimeEnv: Record<string, string | undefined>,
   options: { productFlavor?: "production" | "preview" | "fenjue" } = {},
 ) {
+  const flavor = options.productFlavor ?? resolveDesktopProductFlavor(runtimeEnv);
   const domains = parseCsvEnv(runtimeEnv.CDN_DOMAIN);
-  const pathPrefixes = parseCsvEnv(runtimeEnv.OSS_PATH_PREFIX || "zcode/electron/releases");
+  // 焚诀的桶根即公网 URL 根（无前缀）；官方沿用旧默认前缀。
+  const defaultPathPrefix = flavor === "fenjue" ? "" : "zcode/electron/releases";
+  const configuredPrefixes = parseCsvEnv(runtimeEnv.OSS_PATH_PREFIX);
+  const pathPrefixes = configuredPrefixes.length > 0 ? configuredPrefixes : [defaultPathPrefix];
   if (domains.length === 0) {
     // 方案 §4.6：焚诀构建必须注入自有 CDN 根，不得静默回落官方 CDN（remoteCdn.ts 默认域名）。
     // 官方 production/preview 构建保持旧行为（未配置时为 [] 回落默认）。
-    if ((options.productFlavor ?? resolveDesktopProductFlavor(runtimeEnv)) === "fenjue") {
+    if (flavor === "fenjue") {
       throw new Error(
-        "ZCODE_FENJUE_IDENTITY build requires CDN_DOMAIN (and OSS_PATH_PREFIX) for remote runtime assets; refusing to fall back to the official CDN",
+        "ZCODE_FENJUE_IDENTITY build requires CDN_DOMAIN for remote runtime assets; refusing to fall back to the official CDN",
       );
     }
     return [];
@@ -103,7 +107,10 @@ export function resolveBuildRemoteCdnReleaseRoots(
 
   return domains.map((domain, index) => {
     const pathPrefix = pathPrefixes.length === 1 ? pathPrefixes[0] : pathPrefixes[index];
-    return `https://${domain}/${pathPrefix}`.replace(/\/+$/, "");
+    // 允许 CDN_DOMAIN 自带 scheme（如中枢殿当前以 http 提供）；未带时保持 https。
+    const withScheme = /^https?:\/\//u.test(domain) ? domain : `https://${domain}`;
+    const base = withScheme.replace(/\/+$/u, "");
+    return (pathPrefix ? `${base}/${pathPrefix}` : base).replace(/\/+$/u, "");
   });
 }
 

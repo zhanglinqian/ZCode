@@ -102,9 +102,9 @@ func freezeCandidate(root string, key ed25519.PublicKey, raw, sig []byte) (relea
 	if !versionName.MatchString(m.Version) || len(m.Files) == 0 {
 		return m, "", errors.New("invalid manifest")
 	}
-	switch m.Platform {
-	case "macos-arm64", "android-arm64", "windows-x64", "linux-x64":
-	default:
+	// source-server 平台只封存远端 Source Server 制品，没有 current 入口：
+	// /promote 找不到入口清单文件（entries 无此键）而拒绝，apply 也会以 invalid switch target 兜底。
+	if !releasePlatforms[m.Platform] {
 		return m, "", errors.New("invalid platform")
 	}
 	normalizedChannel, channelErr := NormalizeChannel(m.Channel)

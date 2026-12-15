@@ -154,18 +154,29 @@ describe("desktop tsup chunk isolation", () => {
     ).toThrow("refusing to fall back to the official CDN");
   });
 
-  it("焚诀构建注入自有 CDN 根后正常解析，官方构建无配置仍回落默认", () => {
+  it("焚诀构建注入自有 CDN 根后正常解析（支持桶根无前缀与 http scheme），官方构建无配置仍回落默认", () => {
     expect(
       resolveBuildRemoteCdnReleaseRoots(
         {
           ZCODE_ENV: "production",
           ZCODE_FENJUE_IDENTITY: "1",
           CDN_DOMAIN: "47.93.185.158",
-          OSS_PATH_PREFIX: "fenjue-releases",
+          OSS_PATH_PREFIX: "fenjue-dist",
         },
         { productFlavor: "fenjue" },
       ),
-    ).toEqual(["https://47.93.185.158/fenjue-releases"]);
+    ).toEqual(["https://47.93.185.158/fenjue-dist"]);
+    // 焚诀默认无路径前缀：桶根即公网 URL 根；显式 http scheme 原样保留。
+    expect(
+      resolveBuildRemoteCdnReleaseRoots(
+        {
+          ZCODE_ENV: "production",
+          ZCODE_FENJUE_IDENTITY: "1",
+          CDN_DOMAIN: "http://47.93.185.158",
+        },
+        { productFlavor: "fenjue" },
+      ),
+    ).toEqual(["http://47.93.185.158"]);
     expect(resolveBuildRemoteCdnReleaseRoots({ ZCODE_ENV: "production" })).toEqual([]);
   });
 
