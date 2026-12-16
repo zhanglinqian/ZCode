@@ -90,8 +90,9 @@ App 业务单测已退役，不新增或恢复 App 业务单测 test/spec 或 `c
 - 不得为构建复制整份源码、另行 clone、创建 worktree 或使用独立源码副本。构建缓存与临时文件允许输出到独立目录（Mac 优先使用外置盘），但构建输入始终来自主源码目录。
 - **打包文件统一放在项目根目录的 `build/` 下**（不入库）：本机留档按服务器同样的结构归拢到 `build/fenjue-releases/<ver>/<platform-arch>/`（Android 为 `build/fenjue-releases/<ver>/android-arm64/`，含 APK、`latest.json` 与 `signatures/`），安装包、blockmap、`.sig`、清单与校验和一并放入。不放到桌面或其它目录；Mac 构建机上的产物在发布完成后同步一份到该目录。
 - 发布流程以 `docs/desktop/fen-jue-product-identity.md` 的「发布流程」为准：先传版本目录 `fenjue-releases/<ver>/<platform-arch>/`，**最后**才切 `current/<platform-arch>/` 的清单；历史版本目录与 blockmap 不得删除。
-- **Windows 包由 ROG-9 直接上传中枢殿**（`scp` 到 `aliyun-hz`），不要先取回 mac 再从 mac 上传。mac 只负责签 Windows 包：需要签名时把 `.exe` 取回、签完把 `.sig` 传到 ROG-9，随包一起从 ROG-9 上传。
-- mac 包由 mac 构建机直接上传中枢殿。
+- **源站是 NAS RustFS 对象存储（2026-12-16 切换）**：四端产物经发布器写桶 `fenjue-dist`（`services/release-publisher/production/`，配置见 `deploy/object-store.md`）；公网下载由中枢殿 nginx `proxy_pass` 到桶（客户端清单 URL 不变）。中枢殿 `/var/www/fenjue-releases` 保留只读作为回退，不再作为源站更新。运维/网络路径（WG + 行渊 SNAT）与切换记录见并存方案 §9.7。
+- **Windows 包由 ROG-9 直接上传发布器**（`fenjue-release` 走 `https://10.9.0.1:8443`），不要先取回 mac 再从 mac 上传。mac 只负责签 Windows 包：需要签名时把 `.exe` 取回、签完把 `.sig` 传到 ROG-9，随包一起从 ROG-9 上传。
+- mac 包由 mac 构建机直接上传发布器。
 - 上传前核对两端产物的 sha512 与清单一致；清单内的相对 url 必须改写为绝对 URL。
 - **预览通道（验证版 OTA，2026-12-08）**：发布器支持 `stable`（落 `current/<platform>/`，兼容旧客户端）与 `preview`（落 `current-preview/<platform>/`）两个通道；通道写在**已签名的发布清单**里（`stage -channel preview`），`promote -expected <旧摘要> <platform> <version>` 自动按清单通道落目录，stable 流程不变。客户端设置「接受提前收到预览版更新」（`receivePreviewUpdates`）打开后更新检查指向 `current-preview/`，关闭指向 `current/`。
 - **验证版版本号策略**：preview 包版本号 = **stable 基线 + 1 的 `-a` 预发布号**（stable 在 4.0.32 时验证版用 `4.0.33-a`）——electron-updater 的 semver 比较要求预发布基线高于正式版才会被识别为更新；验证版转正 = 同一改动升正式号（`4.0.33`）重发 stable 通道，stable 用户不会收到预发布包。

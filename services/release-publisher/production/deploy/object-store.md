@@ -2,6 +2,11 @@
 
 > 对应焚诀独立并存方案 §4.6b。`Store` 段配置后，发布服务的 `seal` 与 `promote`/`rollback`
 > 改为写对象存储；不配置（缺少 `Store` 或 `Endpoint` 为空）时保持原有本地目录行为。
+>
+> **状态（2026-12-16）：已上线。** 桶 `fenjue-dist` 已建（匿名只读策略）、nginx 80 已切
+> `proxy_pass`、18G 历史（286 对象）已迁移且哈希全等校验通过、写侧 `stage→upload→seal`
+> dry-run 端到端通过。切换记录见并存方案 §9.7。当前发布服务凭据暂用 RustFS 容器 root key，
+> 独立凭据待建；中枢殿 `/var/www/fenjue-releases` 保留只读作为回退。
 
 ## config.json 的 `Store` 段
 
