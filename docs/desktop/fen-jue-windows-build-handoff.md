@@ -77,6 +77,9 @@ cd E:\GitHub\ZCode
 $env:ZCODE_ENV = "production"
 $env:ZCODE_FENJUE_IDENTITY = "1"
 $env:ZCODE_DESKTOP_DIST_DIR = "dist-fenjue"
+# 注意：该路径相对 packages/desktop 解析，且不能指到 packages/desktop/build 之下——
+# 那是入库的 electron-builder 资源目录（图标、entitlements、installer.nsh），产物与资源混在一起
+# 后清理产物会误删入库文件（2026-12-17 踩过）。要落到仓库根 build/ 时用绝对路径，或构建后整体 mv。
 # PowerShell 7 启动 Node 后会继承其模块路径；Windows PowerShell 5.1
 # 解包子进程必须使用系统模块，避免误加载 PS7 Archive 模块。
 $env:PSModulePath = [Environment]::GetEnvironmentVariable("PSModulePath", "Machine")
