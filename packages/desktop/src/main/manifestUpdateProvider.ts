@@ -92,9 +92,13 @@ export function buildElectronManifestUrl(options: {
   deviceMid?: string;
   channel: ElectronReleaseChannel;
 }): URL {
-  const url = options.manifestUrl?.trim()
-    ? new URL(options.manifestUrl.trim())
-    : new URL(ELECTRON_MANIFEST_API_PATH, normalizeZCodeEndpointOrigin(options.endpointOrigin));
+  // Bug 原因：焚诀固定清单 URL 是静态文件（current/<platform>/latest*），此前也被追加
+  // platform/channel/device_mid 查询串。源站切成 S3 网关后查询串虽被容忍，但语义上静态
+  // 文件不应带灰度参数；官方 API 通道仍需要这些参数，所以只在固定清单 URL 时原样返回。
+  if (options.manifestUrl?.trim()) {
+    return new URL(options.manifestUrl.trim());
+  }
+  const url = new URL(ELECTRON_MANIFEST_API_PATH, normalizeZCodeEndpointOrigin(options.endpointOrigin));
   url.searchParams.set("platform", options.platform);
   if (options.deviceMid?.trim()) {
     url.searchParams.set("device_mid", options.deviceMid.trim());
@@ -231,6 +235,13 @@ export class ManifestUpdateProvider extends Provider<UpdateInfo> {
     });
     this.resolveBaseUrl = new URL("/", manifestUrl);
     const releaseChannelApiValue = mapReleaseChannelToApiValue(releaseChannel);
+    // Bug 原因：焚诀固定清单 URL 由静态内容提供（2026-12-16 起源站是 S3 网关），此前仍带
+    // 登录 Bearer 与 X-* 业务头。nginx 走本地 root 时这些头被忽略；切到对象存储后 S3 把非
+    // SigV4 的 Authorization 当作非法请求返回 400，更新检查整体失败。静态清单只发纯 GET。
+    if (this.isStaticManifest) {
+      const raw = await this.httpRequest(manifestUrl, { accept: MANIFEST_ACCEPT_HEADER });
+      return this.parseManifestResponse(raw, manifestUrl, releaseChannel);
+    }
     // 更新器独立于业务 API 客户端，原先漏传登录凭据；每次读取当前 Token，避免换号或退出后复用旧值。
     // 只加到本次 manifest 请求，不设 updater 全局请求头，以免把登录凭据带到 CDN 下载。
     let authorization: string | null = null;
@@ -250,6 +261,22 @@ export class ManifestUpdateProvider extends Provider<UpdateInfo> {
       ...(authorization ? { Authorization: authorization } : {}),
       ...(this.options.deviceMid?.trim() ? { "X-Device-Mid": this.options.deviceMid.trim() } : {}),
     });
+    return this.parseManifestResponse(raw, manifestUrl, releaseChannel);
+  }
+
+  /**
+   * 固定清单 URL（焚诀打包态由 ZCODE_FENJUE_UPDATE_MANIFEST_URL 注入）即静态文件：
+   * 不带灰度参数、登录凭据与业务头。官方 API 通道不传 manifestUrl。
+   */
+  private get isStaticManifest(): boolean {
+    return Boolean(this.options.manifestUrl?.trim());
+  }
+
+  private parseManifestResponse(
+    raw: string | null,
+    manifestUrl: URL,
+    releaseChannel: ElectronReleaseChannel,
+  ): UpdateInfo {
     if (!raw) {
       throw new Error(`Empty electron update manifest: ${manifestUrl.toString()}`);
     }

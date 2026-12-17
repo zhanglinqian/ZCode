@@ -103,12 +103,16 @@ manifest 走 HTTP 无 TLS，sha512 只保证传输完整；mac 自更新会执�
    win32 一致；见下方「Windows 更新安装的两个前置条件」）。但清单本身（version / url / sha512）未签名：
    能写 `latest.yml` 的人仍可以阻断更新、把下载地址改到别处、或重放旧的**合法签名**版本，故该服务器的
    SSH 凭据仍按"发布密钥"等级对待（密钥登录、禁密码、不存凭据、发布从本机推送）。
-2. 托管为静态 nginx（阿里云轻量 `47.93.185.158`，别名 `ssh aliyun-hz`，端口 80 免备案）：目录
-   `/var/www/fenjue-releases/`，结构 `<version>/<platform-arch>/{安装包,*.blockmap,latest.yml}`
+2. 托管为静态内容：公网入口是中枢殿 nginx（`47.93.185.158:80`），源站自 2026-12-16 起是
+   NAS RustFS 桶 `fenjue-dist`（nginx `proxy_pass`，桶匿名只读；中枢殿 `/var/www/fenjue-releases`
+   保留只读作回退）。桶内结构 `<version>/<platform-arch>/{安装包,*.blockmap,latest.yml}`
    + `current/<platform-arch>/latest.yml`（客户端固定轮询的稳定路径，永指向最新发布）。
-   对象存储（RustFS）作为源站、nginx 继续做公网入口的迁移方案见
-   [FenJue内网HTTPS发布方案](../../documents/方案设计/FenJue内网HTTPS发布方案.md)「对象存储（RustFS）」一节（待切换）。
-3. provider 追加的 `platform`/`channel`/`device_mid` 查询参数被静态服务忽略，无灰度语义。
+   运维与网络路径见 [object-store.md](../../services/release-publisher/production/deploy/object-store.md)。
+3. **清单请求必须是纯静态 GET**：provider 对焚诀固定清单 URL **不追加** `platform`/`channel`/`device_mid`
+   查询串，**不带** `Authorization`（登录 JWT）与 `X-Platform`/`X-Release-Channel`/`X-Device-Mid` 头——
+   这些只属于官方 `/api/v1/releases/electron/manifest` 接口。静态源忽略查询串无灰度语义；更要紧的是
+   源站是 S3 网关时，非 SigV4 的 `Authorization` 头会被当作非法请求直接 400（2026-12-17 实测：
+   切换对象存储后更新检查报 `InvalidRequest: invalid header: authorization`，官方 API 通道行为不变）。
 4. **远端运行时代理制品根的构建硬约束**：焚诀构建（`ZCODE_FENJUE_IDENTITY=1` 且生产后端）必须注入
    `CDN_DOMAIN`（及 `OSS_PATH_PREFIX`），否则桌面构建在 `resolveBuildRemoteCdnReleaseRoots` 直接失败，
    不会静默回落官方 CDN（`cdn.codegeex.cn` / `cdn-zcode.z.ai`）；官方 production/preview 构建保持旧行为。
