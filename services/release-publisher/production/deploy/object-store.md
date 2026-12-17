@@ -88,11 +88,21 @@ curl -sS --aws-sigv4 "aws:amz:us-east-1:s3" -u "$AK:$SK" \
 proxy_http_version 1.1;
 proxy_set_header Connection "";
 proxy_set_header Host 192.168.60.174:9000;
+# 旧客户端的清单请求带登录 Bearer 与 X-* 业务头（官方 API 形态）；S3 网关见非 SigV4 的
+# Authorization 即 400（2026-12-17 实测：切对象存储后 4.2.1 更新检查失败）。转发前清空，
+# 已装旧版的客户端不升级也能恢复。客户端 4.2.2 起对固定清单不再发这些头。
+proxy_set_header Authorization "";
+proxy_set_header X-Platform "";
+proxy_set_header X-Release-Channel "";
+proxy_set_header X-Device-Mid "";
 proxy_buffering off;          # 不能整块缓冲，否则 blockmap 差分与 Android 分块退化
 proxy_read_timeout 300s;
 proxy_intercept_errors off;   # 304/404/206 原样透传
 gzip off;                     # 清单与安装包不做压缩，保持 Content-Length/Range 语义
 ```
+
+> `proxy_pass` 带 URI 时 `location` 前缀会被替换：`location ^~ /current/` 必须写
+> `proxy_pass http://192.168.60.174:9000/fenjue-dist/current/;`（2026-12-16 切换时踩过，`current/` 被吞成 404）。
 
 站点配置（注意 `proxy_pass` 末尾的 `/`，否则路径会粘成 `/fenjue-dist<uri>`）：
 
