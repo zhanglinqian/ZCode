@@ -38,8 +38,25 @@ export function normalizeZCodeProductFlavor(
   return zcodeEnv === "production" ? "production" : "preview";
 }
 
+/**
+ * 非打包执行时（tsx 跑打包/暂存脚本、测试）没有 tsup 注入的 `__ZCODE_PRODUCT_FLAVOR__` define，
+ * 回落到同一构建开关 `ZCODE_FENJUE_IDENTITY`，与各构建配置的解析保持一致。
+ *
+ * Bug 原因：`pnpm prepare:remote-assets` 用 tsx 跑 stageCli，define 缺失时 flavor 回落为 preview
+ * → 产品 zcode，焚诀 remote assets 归档因此产出 `bin/zcode` 与 `manifest.productId = zcode`；
+ * 而焚诀桌面端按 fenjue 布局执行 `bin/fenjue update`，远端安装报 command not found（2026-12-18）。
+ */
+function readProductFlavorEnvFallback(): string | undefined {
+  if (typeof process === "undefined") return undefined;
+  const raw = process.env?.ZCODE_FENJUE_IDENTITY?.trim().toLowerCase();
+  if (raw === "1" || raw === "true") return "fenjue";
+  return undefined;
+}
+
 export const ZCODE_PRODUCT_FLAVOR = normalizeZCodeProductFlavor(
-  typeof __ZCODE_PRODUCT_FLAVOR__ !== "undefined" ? __ZCODE_PRODUCT_FLAVOR__ : undefined,
+  typeof __ZCODE_PRODUCT_FLAVOR__ !== "undefined"
+    ? __ZCODE_PRODUCT_FLAVOR__
+    : readProductFlavorEnvFallback(),
   ZCODE_ENV,
 );
 export const ZCODE_APP_VERSION_ENV = "ZCODE_APP_VERSION" as const;

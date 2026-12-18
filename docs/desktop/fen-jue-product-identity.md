@@ -36,6 +36,8 @@ Fen Jue 是当前源码构建出的完整 Electron 应用，不是启动器，�
 
 数据根仍由 shared/node 的唯一解析器维护。显式环境目录和运行时用户目录配置沿用原优先级；没有外部环境变量时，桌面包按编译期身份选默认根。CLI 不注入桌面身份常量，作为子进程时由 Main/Host 传递实际路径，不声称独立 CLI 也自动采用 Fen Jue 身份。
 
+**源码执行路径（tsx）的身份回落**：打包/暂存脚本（`pnpm prepare:remote-assets` → `tsx src/packaging/stageCli.ts`）直接跑源码，没有 tsup 注入的 `__ZCODE_PRODUCT_FLAVOR__` define。`@zcode/shared` 在 define 缺失时回落到同一构建开关 `ZCODE_FENJUE_IDENTITY`（`1`/`true` → `fenjue`），与 tsup 注入保持一致。否则焚诀 remote assets 归档的 `bin/<launcher>` 与 `manifest.json.productId` 会按默认 `preview` → 官方 `zcode` 生成：桌面端 fenjue 布局执行 `bin/fenjue update` 报 command not found，且 `current.json` 的 `productId` 会落成 `zcode` 被产品门禁拒绝（2026-12-18 实测根因）。
+
 用户级 AGENTS.md、`.agents`、`.claude` 等真实 HOME 语义文件，以及用户选中的项目目录，不随产品改名迁移。继续沿用当前 HOME/.fen-jue-home 的业务数据，不再次搬库。
 
 

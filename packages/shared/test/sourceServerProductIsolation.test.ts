@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   compareCompatibilityVersions,
   compatibilityManifestSchema,
@@ -194,5 +194,22 @@ describe("远端布局解析器", () => {
     );
     expect(resolveDefaultRemoteServerLayout()).toEqual(expected);
     expect(resolveDefaultRemoteServerLayout("fenjue").productId).toBe("fenjue");
+  });
+  it("非打包执行（无 __ZCODE_PRODUCT_FLAVOR__ define）按 ZCODE_FENJUE_IDENTITY 回落为 fenjue", async () => {
+    // Bug 原因：pnpm prepare:remote-assets 用 tsx 跑 stageCli，define 缺失；不回落到构建开关时
+    // 焚诀归档会打出 bin/zcode 与 productId zcode，桌面按 fenjue 布局执行 bin/fenjue 失败。
+    const previous = process.env.ZCODE_FENJUE_IDENTITY;
+    process.env.ZCODE_FENJUE_IDENTITY = "1";
+    try {
+      vi.resetModules();
+      const fresh = await import("@zcode/shared");
+      const layout = fresh.resolveDefaultRemoteServerLayout();
+      expect(layout.productId).toBe("fenjue");
+      expect(layout.bin.endsWith("/bin/fenjue")).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.ZCODE_FENJUE_IDENTITY;
+      else process.env.ZCODE_FENJUE_IDENTITY = previous;
+      vi.resetModules();
+    }
   });
 });
