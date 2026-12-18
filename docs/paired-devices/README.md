@@ -43,10 +43,12 @@
 
 入口在侧栏顶部导航的最上方（「新建任务」之前），是一个下拉框：`本机` + 各已配对设备（平台图标、名称、连接状态点）。选哪台设备，下方的「项目 / 任务列表」就只显示那台的内容。未配对任何设备时只显示「本机」且不可展开。下拉底部「管理设备…」打开配对管理弹窗（配对码、改名、移除）；左下角原来的配对图标按钮已移除，入站配对请求的确认弹窗仍常驻。
 
+**「本机」视图包含 Source 主机（WSL / SSH / Docker）的项目**（2026-12-18 修正）：这些主机是本机的延伸，不进切换器（切换器只有本机 + 配对设备），因此未选设备时「本机」视图展示 `hostId === "local"` **以及所有非配对远程 host** 的项目与任务；选中某台配对设备时仍只看那台。此前「本机」视图严格只留 `local`，WSL/SSH 项目被读取后在发布层丢弃，侧栏永远不显示（4.0.7–4.2.2 的设计缺口）。
+
 | 规则 | 实现 |
 | --- | --- |
 | 当前所选设备是控制端 UI 的**本地导航状态**，不持久化，每次启动回本机 | `store/pairedDeviceSwitcherStore.ts`（`selectedDeviceId: string \| null`） |
-| 读取层**始终读全部设备**；只在发布给侧栏时按所选设备过滤 | `project-sidebar/view.ts` 的 `selectDeviceView`；`useProjectTree` 的发布值是过滤后的树，`factTree` 仍是全量 |
+| 读取层**始终读全部设备**；只在发布给侧栏时按所选设备过滤。**未选设备 = 本机 + Source 主机**；选了配对设备 = 只看那台 | `project-sidebar/view.ts` 的 `selectDeviceView`；`useProjectTree` 的发布值是过滤后的树，`factTree` 仍是全量 |
 | 角标只算当前所选设备 | 角标与侧栏蓝点同源（`ProjectDirectoryProvider`），共用过滤后的树 |
 | 对端显示它的**全部**项目，不经过 `directory.entries` 门槛 | `mergeProjectTrees` 对配对设备 host 单独分支 |
 | 对端项目与任务统一赋控制端的 hostId | 同上；对端树上它们的 hostId 是对端自己的 `local`，而下游 `selectProjectRows` / `projectHasUnread` / 归档检测全靠 `project.hostId === task.hostId` 匹配，两者必须一致 |

@@ -429,14 +429,16 @@ export function useProjectTree(isDesktop = false) {
   // 当前设备视图（docs/paired-devices §3.6）：读取层始终读全部设备，只在发布给侧栏时按所选设备
   // 过滤。factTree 仍是全量树，供归档检测等内部逻辑使用；角标与侧栏共用过滤后的 displayedTree
   // （用户决定：角标只算当前设备）。所选设备的 hostId 由 deviceId 推导，与 Host 侧同一规则。
+  // 未选设备 = 本机 + Source 主机（WSL/SSH/Docker 不进设备切换器，见 selectDeviceView）。
   const selectedDeviceId = usePairedDeviceSwitcherStore((state) => state.selectedDeviceId);
   const deviceTree = useMemo(
     () =>
       selectDeviceView(
         displayedTree,
         selectedDeviceId ? pairedDeviceHostId({ deviceId: selectedDeviceId }) : null,
+        directory,
       ),
-    [displayedTree, selectedDeviceId],
+    [displayedTree, selectedDeviceId, directory],
   );
   return useMemo(
     () => ({

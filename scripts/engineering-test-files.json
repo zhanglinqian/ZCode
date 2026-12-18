@@ -193,5 +193,6 @@
   "packages/desktop/test/pairedDeviceProductGate.test.ts",
   "packages/desktop/test/fenjueUpdateSignature.test.ts",
   "packages/desktop/test/sourceServerReleaseLayout.test.ts",
-  "packages/desktop/test/manifestUpdateRequestMode.test.ts"
+  "packages/desktop/test/manifestUpdateRequestMode.test.ts",
+  "packages/desktop/test/projectSidebarDeviceView.test.ts"
 ]

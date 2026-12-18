@@ -375,17 +375,31 @@ export function selectSortedProjects(tree: ProjectTree): VirtualProject[] {
  * 当前设备视图（docs/paired-devices §3.6）：只保留所选设备的项目与任务。
  * 输入是合并后的**全量**树；角标与侧栏共用这棵过滤后的树（用户决定：角标只算当前设备）。
  *
- * @param selectedHostId `null` = 本机（hostId === "local"）；否则是所选设备的 hostId。
+ * @param selectedHostId `null` = 本机（hostId === "local" **以及 Source 主机**，见下）；否则是所选设备的 hostId。
  * 该设备不在线时返回空树——由调用方显示「正在连接」而不是空白。
+ * @param directory 远程目录；本机视图用它识别哪些 host 是 Source 主机（WSL / SSH / Docker）。
+ *
+ * Bug 原因：本机视图原先严格只留 `hostId === "local"`。Source 主机是本机的延伸，不进设备切换器
+ * （切换器只有本机 + 配对设备），于是 WSL/SSH 项目被读取层读到后在这里整体丢弃，侧栏永远看不到
+ * （4.0.7–4.2.2）。现在本机视图 = local + 所有非配对远程 host；选中配对设备时仍只看那台。
  */
 export function selectDeviceView(
   tree: ProjectTree,
   selectedHostId: string | null,
+  directory?: Pick<RemoteProjectDirectory, "hosts">,
 ): ProjectTree {
-  const hostId = selectedHostId ?? "local";
-  const projects = tree.projects.filter((project) => project.hostId === hostId);
-  const tasks = tree.tasks.filter((task) => task.hostId === hostId);
-  const deletedTasks = tree.deletedTasks?.filter((task) => task.hostId === hostId);
+  const visible = new Set<string>(["local"]);
+  if (selectedHostId) {
+    visible.clear();
+    visible.add(selectedHostId);
+  } else {
+    for (const host of directory?.hosts ?? []) {
+      if (!isPairedDeviceServerTarget(host.target ?? undefined)) visible.add(host.id);
+    }
+  }
+  const projects = tree.projects.filter((project) => visible.has(project.hostId));
+  const tasks = tree.tasks.filter((task) => visible.has(task.hostId));
+  const deletedTasks = tree.deletedTasks?.filter((task) => visible.has(task.hostId));
   return {
     projects,
     tasks,
