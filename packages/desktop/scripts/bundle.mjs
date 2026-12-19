@@ -741,8 +741,21 @@ function verifyPackagedRuntimeDependencies(os, arch) {
   }
 }
 
+export function assertFenJueLinuxRoot(flavor, os, root) {
+  if (flavor !== "fenjue" || os !== "linux") return;
+
+  // WSL 也能访问 Windows 仓库，按打包脚本所在的真实目录校验，避免混用两端依赖。
+  const expected = "/home/zhang/project/github/ZCode";
+  if (root !== expected) {
+    throw new Error(
+      `焚诀 Linux 打包目录错误：${root}。请在 ROG-9 执行 wsl.exe -d Ubuntu -u zhang --cd ${expected}`,
+    );
+  }
+}
+
 async function main() {
   const { os, arch, skipPrepare, skipBuild, dryRun } = parseArgs(process.argv.slice(2));
+  assertFenJueLinuxRoot(desktopProductIdentity.flavor, os, workspaceRoot);
   const buildArgs = [
     "exec",
     "electron-builder",

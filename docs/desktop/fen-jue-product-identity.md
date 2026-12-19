@@ -159,7 +159,7 @@ pnpm bundle:desktop -- win x64
 # macOS（在 Mac 的仓库根目录）
 build/release/fenjue-release-nix.sh 4.0.38 macos-arm64 mac-upload stable \
   <公网 current/macos-arm64/latest-mac.yml 的 sha256> packages/desktop/dist-fenjue
-# Linux（在 rog9-wsl 的仓库根目录；rog9-upload 对 linux-x64 有授权）
+# Linux（在 rog9-wsl 的 /home/zhang/project/github/ZCode 执行；rog9-upload 对 linux-x64 有授权）
 build/release/fenjue-release-nix.sh 4.0.38 linux-x64 rog9-upload stable \
   <公网 current/linux-x64/latest-linux.yml 的 sha256> <electron-builder 输出目录>
 # Windows（在 ROG-9）
@@ -220,12 +220,23 @@ ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 ZCODE_DESKTOP_DIST_DIR=dist-fenjue 
 
 Linux 侧构建（deb 全量 + AppImage 差分；rpm/pacman 打包存在但通常不发布、不进更新清单）：
 
+```powershell
+# 从 Windows 进入指定主仓库
+wsl.exe -d Ubuntu -u zhang --cd /home/zhang/project/github/ZCode
+```
+
+Windows 对应路径为 `\\wsl.localhost\Ubuntu\home\zhang\project\github\ZCode`。进入 Ubuntu 后先核对 Git 根目录、候选提交及工作区。焚诀 Linux 的 `bundle.mjs` 在准备资产前校验脚本所属仓库的实际根目录，含 `--dry-run`。只有 `/home/zhang/project/github/ZCode` 可以通过，挂载盘 `/mnt/e/GitHub/ZCode` 和其他副本均报错退出。官方 Linux 和焚诀其他平台不受影响。
+
 ```bash
-# 在 rog9-wsl（Windows 机器上的 WSL，不是本机）执行；无 rpmbuild/bsdtar 时给 electron-builder
+git rev-parse --show-toplevel HEAD
+git status -sb
+ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 pnpm bundle:desktop -- --dry-run linux x64
+# 沿用发布环境的 CDN_DOMAIN；无 rpmbuild/bsdtar 时给 electron-builder
 # 追加目标 `AppImage deb`，避免 bundle.mjs 的打包阶段中途失败
-ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 ZCODE_DESKTOP_DIST_DIR=<输出目录> \
+version=$(node -p 'require("./package.json").version')
+ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 ZCODE_DESKTOP_DIST_DIR="$PWD/build/fenjue-releases/$version/linux-build" \
   ZCODE_FENJUE_UPDATE_MANIFEST_URL=http://47.93.185.158/current/linux-x64/latest-linux.yml \
-  pnpm bundle:desktop -- --skip-prepare --skip-build linux x64
+  pnpm bundle:desktop -- linux x64
 ```
 
 Linux 的信任边界与 mac/win 相同：Ed25519 公钥编进客户端，`.sig` 是发布来源唯一锚；

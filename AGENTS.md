@@ -96,7 +96,7 @@ App 业务单测已退役，不新增或恢复 App 业务单测 test/spec 或 `c
 - 上传前核对两端产物的 sha512 与清单一致；清单内的相对 url 必须改写为绝对 URL。
 - **预览通道（验证版 OTA，2026-12-08）**：发布器支持 `stable`（落 `current/<platform>/`，兼容旧客户端）与 `preview`（落 `current-preview/<platform>/`）两个通道；通道写在**已签名的发布清单**里（`stage -channel preview`），`promote -expected <旧摘要> <platform> <version>` 自动按清单通道落目录，stable 流程不变。客户端设置「接受提前收到预览版更新」（`receivePreviewUpdates`）打开后更新检查指向 `current-preview/`，关闭指向 `current/`。
 - **验证版版本号策略**：preview 包版本号 = **stable 基线 + 1 的 `-a` 预发布号**（stable 在 4.0.32 时验证版用 `4.0.33-a`）——electron-updater 的 semver 比较要求预发布基线高于正式版才会被识别为更新；验证版转正 = 同一改动升正式号（`4.0.33`）重发 stable 通道，stable 用户不会收到预发布包。
-- **Linux 出包在 rog9-wsl 构建、装到 550w/行渊验证**（2026-12-08 指令）；行渊 SSH 长连接不稳，远端命令用 setsid/systemd-run + 轮询。
+- **Linux 只在 ROG-9 的 Ubuntu WSL 主仓库 `/home/zhang/project/github/ZCode` 构建**（Windows 访问路径 `\\wsl.localhost\Ubuntu\home\zhang\project\github\ZCode`）。从 Windows 用 `wsl.exe -d Ubuntu -u zhang --cd /home/zhang/project/github/ZCode` 进入，先核对 Git 根目录、提交和工作区，再按发布文档执行 `pnpm bundle:desktop -- linux x64`。禁止回退到 `/mnt/e/GitHub/ZCode` 或在 Windows 仓库安装 Linux 依赖。装到 550w/行渊验证，行渊 SSH 长连接不稳，远端命令用 setsid/systemd-run + 轮询。
 
 ## 日志
 
