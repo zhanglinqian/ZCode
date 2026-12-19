@@ -91,6 +91,7 @@ export function readRemoteProjectDirectory(db: DatabaseSync): RemoteProjectDirec
 export function createRemoteProjectService(options: {
   database(): Promise<DatabaseSync>;
   controller?: boolean;
+  projectPairedWsl?(directory: RemoteProjectDirectory): Promise<RemoteProjectDirectory>;
   connectHost?(host: RemoteProjectHost): Promise<string>;
   /** 按 Host 选线路并调用既有更新链；本模块不判断版本，也不持有更新状态。 */
   updateHost?(
@@ -128,7 +129,7 @@ export function createRemoteProjectService(options: {
     await options.afterChange?.();
   };
   const service: IRemoteProjectService = {
-    async readDirectory() {
+    async readDirectory(request) {
       if (options.controller === false) return { hosts: [], entries: [] };
       const db = await options.database();
       db.exec("BEGIN");
@@ -136,7 +137,7 @@ export function createRemoteProjectService(options: {
         const result = readRemoteProjectDirectory(db);
         db.exec("COMMIT");
         const states = await options.readConnectionStates?.();
-        return states
+        const directory: RemoteProjectDirectory = states
           ? {
               ...result,
               hosts: result.hosts.map((host) => ({
@@ -151,6 +152,9 @@ export function createRemoteProjectService(options: {
               })),
             }
           : result;
+        return request?.includePairedWsl && options.projectPairedWsl
+          ? options.projectPairedWsl(directory)
+          : directory;
       } catch (error) {
         if (db.isTransaction) db.exec("ROLLBACK");
         throw error;
@@ -158,11 +162,13 @@ export function createRemoteProjectService(options: {
     },
     async connectHost(id) {
       requireRemote(id);
-      const host = (await service.readDirectory()).hosts.find((item) => item.id === id);
+      const host = (await service.readDirectory({ includePairedWsl: true })).hosts.find(
+        (item) => item.id === id,
+      );
       if (!host) throw new Error("remote-project.host-not-found");
       if (!options.connectHost) throw new Error("remote-project.connector-unavailable");
       const resolvedId = await options.connectHost(host);
-      const connected = (await service.readDirectory()).hosts.find(
+      const connected = (await service.readDirectory({ includePairedWsl: true })).hosts.find(
         (item) => item.id === resolvedId,
       );
       if (!connected || (connected.id === host.id && connected.membershipId !== host.membershipId))

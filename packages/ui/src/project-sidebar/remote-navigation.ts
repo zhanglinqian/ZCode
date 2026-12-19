@@ -86,7 +86,7 @@ export async function attachRemoteProjectWorkspace(input: {
     throw new Error("remote-project.host-removed");
   const validateMembership = async () => {
     if (input.expectedMembershipId) {
-      const directory = await input.remoteService.readDirectory();
+      const directory = await input.remoteService.readDirectory({ includePairedWsl: true });
       if (
         !directory.hosts.some(
           (item) => item.id === input.hostId && item.membershipId === input.expectedMembershipId,

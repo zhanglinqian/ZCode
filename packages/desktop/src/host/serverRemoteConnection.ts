@@ -180,6 +180,11 @@ function wrapNodeWebSocket(
   };
 }
 
+const sourceClients = new WeakMap<IServiceAccessor, ChannelClient>();
+export function getSourceChannelClient(services: IServiceAccessor) {
+  return sourceClients.get(services);
+}
+
 function createNodeWebSocketServiceConnection(
   socket: WebSocket,
   serverInfo: ServerRemoteInfo,
@@ -208,13 +213,12 @@ function createNodeWebSocketServiceConnection(
   // 受管 worktree 代理只在 Core 握手声明能力时创建（docs/git/worktree.md §6.1）：代理对象不能证明远端
   // 注册了频道，旧版本 Core 上订阅会打到不存在的频道。
   const managedWorktrees = serverInfo.capabilities.managedWorktrees === true;
-  return {
-    services: new RemoteServiceAccess(client, {
-      managedWorktreeService: managedWorktrees,
-      managedWorktreeInventoryService: managedWorktrees,
-    }),
-    dispose,
-  };
+  const services = new RemoteServiceAccess(client, {
+    managedWorktreeService: managedWorktrees,
+    managedWorktreeInventoryService: managedWorktrees,
+  });
+  sourceClients.set(services, client);
+  return { services, dispose };
 }
 
 async function fetchServerInfo(

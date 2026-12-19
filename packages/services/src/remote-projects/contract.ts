@@ -9,6 +9,8 @@ import { ServiceChannels } from "@zcode/shared";
 import { createServiceDescriptor } from "#src/descriptors.js";
 
 export interface RemoteProjectHost {
+  /** 仅控制端窗口投影，禁止落库或归入本机视图。 */
+  pairedParentHostId?: string;
   id: string;
   membershipId: string;
   kind: RemoteTargetSnapshot["kind"];
@@ -69,7 +71,7 @@ export interface RemoteProjectDirectory {
 }
 /** 本机持有的入口，不承担远端项目或任务的写入。调用完成表示已提交并通知订阅者。 */
 export interface IRemoteProjectService {
-  readDirectory(): Promise<RemoteProjectDirectory>;
+  readDirectory(options?: { includePairedWsl?: boolean }): Promise<RemoteProjectDirectory>;
   /** 只重连仍保留的成员，复用既有连接器；不恢复项目入口。 */
   connectHost(id: string): Promise<RemoteProjectHost>;
   /**

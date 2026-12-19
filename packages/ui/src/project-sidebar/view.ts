@@ -392,9 +392,14 @@ export function selectDeviceView(
   if (selectedHostId) {
     visible.clear();
     visible.add(selectedHostId);
+    // 对端 WSL 的 hostId 必须保留给执行路由，只在设备视图按所属设备分组。
+    for (const host of directory?.hosts ?? []) {
+      if (host.pairedParentHostId === selectedHostId) visible.add(host.id);
+    }
   } else {
     for (const host of directory?.hosts ?? []) {
-      if (!isPairedDeviceServerTarget(host.target ?? undefined)) visible.add(host.id);
+      if (!host.pairedParentHostId && !isPairedDeviceServerTarget(host.target ?? undefined))
+        visible.add(host.id);
     }
   }
   const projects = tree.projects.filter((project) => visible.has(project.hostId));

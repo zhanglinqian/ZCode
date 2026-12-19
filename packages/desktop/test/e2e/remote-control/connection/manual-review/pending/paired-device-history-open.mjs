@@ -1,10 +1,10 @@
 // 双端已有会话的只读回归；任务 id 通过参数传入，不把真实会话数据写入仓库。
-// node <本文件> <Mac-CDP端口> <Windows-CDP端口> <Windows任务id> <Mac任务id>
+// node <本文件> <Mac-CDP端口> <Windows-CDP端口> <Windows任务id> <Mac任务id> [Windows下WSL任务id]
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
 
-const [macPort, windowsPort, windowsTask, macTask] = process.argv.slice(2);
+const [macPort, windowsPort, windowsTask, macTask, wslTask] = process.argv.slice(2);
 assert(macPort && windowsPort && windowsTask && macTask, "Provide both ports and task ids");
 const evidence = [];
 
@@ -99,6 +99,10 @@ async function openPeerHistory(port, taskId, direction) {
 
 try {
   await openPeerHistory(macPort, windowsTask, "Mac-to-Windows");
+  if (wslTask) {
+    assert.notEqual(wslTask, windowsTask);
+    await openPeerHistory(macPort, wslTask, "Mac-to-Windows-WSL");
+  }
   await openPeerHistory(windowsPort, macTask, "Windows-to-Mac");
   console.log("PAIRED HISTORY OPEN PASSED");
 } finally {

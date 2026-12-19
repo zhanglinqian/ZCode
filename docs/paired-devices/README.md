@@ -39,6 +39,22 @@
 
 ## 3.6 设备切换器（侧栏顶部下拉）
 
+选中配对 Windows 时，设备视图还应包含它登记的 WSL 项目。目标桌面拥有入口、删除态和连接，Ubuntu Source 拥有项目、任务和运行时。控制端仅在配对连接存活期间投影这些入口，保留 Source 的 serverId、workspaceIdentity 和独立 logical session。只转发一跳，禁止返回其他配对设备、凭据和配置下发通道。旧目标不支持该投影时仍显示其本机项目。离线时使用入口缓存，身份冲突、成员移除或连接失效时禁止回退到 Windows 或 Mac 执行。
+
+```mermaid
+sequenceDiagram
+    participant M as Mac 窗口 Host
+    participant W as 配对 Windows Host
+    participant U as Ubuntu Source
+    M->>W: readDirectory 请求 WSL 投影
+    W-->>M: 本机登记入口和当前连接代次
+    M->>W: 经配对通道读取项目树、绑定工作区
+    W->>U: 复用已有 Source 连接
+    U-->>M: 原身份的项目、历史任务和会话事件
+```
+
+双机验收使用 paired-device-history-open.mjs 的可选第五个参数传入 Ubuntu 历史任务。Mac 选中 Windows 后分别打开 Windows 和同名 WSL 项目历史，检查历史可读、切回本机不可见、断开 WSL 后不能误开本机目录、重连恢复且不重复。移除配对后不得残留入口。
+
 4.0.7 起取代 4.0.5/4.0.6 的「设备页 + 添加到项目列表」交互。方案见 `documents/方案设计/多设备侧栏设备切换器方案.md`。
 
 入口在侧栏顶部导航的最上方（「新建任务」之前），是一个下拉框：`本机` + 各已配对设备（平台图标、名称、连接状态点）。选哪台设备，下方的「项目 / 任务列表」就只显示那台的内容。未配对任何设备时只显示「本机」且不可展开。下拉底部「管理设备…」打开配对管理弹窗（配对码、改名、移除）；左下角原来的配对图标按钮已移除，入站配对请求的确认弹窗仍常驻。

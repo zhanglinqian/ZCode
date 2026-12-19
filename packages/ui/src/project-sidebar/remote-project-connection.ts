@@ -46,7 +46,7 @@ export async function requestRetainedRemoteProjectConnection(input: {
   getSnapshot?: () => Promise<SourceServerManagementSnapshot>;
   openWizard: (preference: RemoteConnectionOpenPreference) => void;
 }) {
-  const directory = await input.service.readDirectory();
+  const directory = await input.service.readDirectory({ includePairedWsl: true });
   const pathForEntry = (entry: (typeof directory.entries)[number]) =>
     entry.roots.find(
       (root) =>

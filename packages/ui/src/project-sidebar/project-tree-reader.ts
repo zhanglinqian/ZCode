@@ -10,7 +10,8 @@ export async function readProjectSidebarTree(input: {
   projectService: IProjectService;
   remoteProjectService?: IRemoteProjectService;
 }) {
-  const before = (await input.remoteProjectService?.readDirectory()) ?? { hosts: [], entries: [] };
+  const readDirectory = () => input.remoteProjectService?.readDirectory({ includePairedWsl: true });
+  const before = (await readDirectory()) ?? { hosts: [], entries: [] };
   const [local, results] = await Promise.all([
     input.projectService.readTree({ includeDeleted: true, includeDeletedTasks: true }),
     Promise.allSettled(
@@ -34,7 +35,12 @@ export async function readProjectSidebarTree(input: {
     // 只记录读取开始时已在线的失败；结束时是否在线由诊断再判断。
     else if (host.connectionStatus === "online") errors.set(host.id, String(result.reason));
   }
+  // 对端 WSL 的入口缓存归对端，不能拿它的 entryId 更新控制端 SQLite。
+  const projected = new Set(
+    before.hosts.filter((host) => host.pairedParentHostId).map((host) => host.id),
+  );
   for (const entry of before.entries) {
+    if (projected.has(entry.hostId)) continue;
     const tree = remote.get(entry.hostId);
     const project = tree && resolveEntryProject(entry, tree);
     if (project && input.remoteProjectService)
@@ -49,7 +55,7 @@ export async function readProjectSidebarTree(input: {
         },
       });
   }
-  const directory = (await input.remoteProjectService?.readDirectory()) ?? before;
+  const directory = (await readDirectory()) ?? before;
   for (const [hostId] of remote) {
     const original = before.hosts.find((host) => host.id === hostId);
     if (

@@ -1363,7 +1363,7 @@ export function createLocalServices(options: {
   resolveBotProjectConnection?: (hostId: string) => BotProjectConnection | undefined;
   remoteProjectConnection?: Pick<
     Parameters<typeof createRemoteProjectService>[0],
-    "connectHost" | "updateHost" | "readConnectionStates"
+    "connectHost" | "updateHost" | "readConnectionStates" | "projectPairedWsl"
   >;
   cuaProductMcpServerResolver?: CuaProductMcpServerResolver;
   agentTelemetry?: {

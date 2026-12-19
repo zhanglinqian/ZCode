@@ -113,11 +113,13 @@ export function useProjectTaskNavigation(
           return selectionResult();
         }
         if (identity && task && remoteService) {
-          const directory = await remoteService.readDirectory();
+          const directory = await remoteService.readDirectory({ includePairedWsl: true });
           if (!isCurrent()) return cancelled;
-          if (directory.hosts.some((host) => host.id === task.hostId)) {
+          const member = directory.hosts.find((host) => host.id === task.hostId);
+          if (member) {
             remoteSessionId = await attachRemoteProjectWorkspace({
               hostId: task.hostId,
+              expectedMembershipId: member.membershipId,
               workspacePath: path,
               workspaceIdentity: identity,
               remoteService,

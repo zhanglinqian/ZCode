@@ -19,6 +19,7 @@ import {
   type PairedDeviceId,
 } from "@zcode/shared/paired-devices";
 import type { ServerRemoteConnection } from "./serverRemoteConnection.js";
+import { registerPairedTransport } from "./paired-wsl/index.js";
 import {
   completeDeviceSession,
   createDeviceSessionHandshake,
@@ -349,9 +350,12 @@ export async function connectPairedDevice(
         remoteConversationTelemetry: false,
       },
     };
+    const services = new RemoteServiceAccess(client);
+    const release = registerPairedTransport(services, client);
+    socket.once("close", release);
     return {
       serverInfo,
-      services: new RemoteServiceAccess(client),
+      services,
       dispose() {
         clearTimeout(handshakeTimer);
         client.dispose();

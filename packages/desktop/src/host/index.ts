@@ -203,7 +203,12 @@ import {
   settleCronRunTerminalOutcome,
   settleManualDispatchFailureBestEffort,
 } from "./cronRunLifecycle.js";
-import { connectServerRemote, type ServerRemoteConnection } from "./serverRemoteConnection.js";
+import {
+  connectServerRemote,
+  getSourceChannelClient,
+  type ServerRemoteConnection,
+} from "./serverRemoteConnection.js";
+import { createPairedWslProjection, exposePairedWsl } from "./paired-wsl/index.js";
 import { bindBotGroupTaskScope } from "./botGroupTaskScope.js";
 import { createWindowHostAttachmentRegistry } from "./windowHostAttachmentRegistry.js";
 import { createPairedDeviceAttachmentServer } from "./pairedDeviceWorkspaceIdentity.js";
@@ -2131,7 +2136,14 @@ async function createWindowRemoteConnectionHandle(params: {
     if (!current || current.services === services)
       windowHostAttachmentRegistry.detachSourceSettingsAttachments(sourceId);
   };
-  if (params.target.kind === "server") {
+  if (params.target.kind === "server" && params.target.url.startsWith("paired-wsl://")) {
+    // WSL 由对端持有，不能在 Mac 上按 URL 做成员登记、部署或回退到本机执行。
+    connection = pairedWsl.open(params.target, () => {
+      sourceClosed = true;
+      detachOwnSourceSettings();
+      notifyClose({ exitCode: null, signal: null, recoverable: false });
+    });
+  } else if (params.target.kind === "server") {
     if (params.existingSourceServerId) throw new Error("project.host-offline");
     if (!activeServices) throw new Error("Host services 尚未初始化");
     const admission = await prepareRemoteServerConnection({
@@ -2605,6 +2617,12 @@ async function createWindowRemoteConnectionHandle(params: {
 // Registry 路径带 Host 目录的 legacy hint，Manager 路径不带；两者分开缓存，各自的首次登记请求保持不变。
 // 工作区打开（prepareWorkspaceIdentity）不走这里，打开时仍按 R3 §9.2 惰性合并旧变体。
 const registryProjectIdentityRegistrations = createRemoteIdentityRegistrationCache();
+const pairedWsl = createPairedWslProjection(
+  (id) => windowRemoteConnectionRegistry.getOnlineSource(id)?.capabilities?.physicalOwner?.() ??
+    sourceServerConnectionManager?.getOnlineConnection(id)?.services,
+  (target) =>
+    windowRemoteConnectionRegistry.connectSource({ target, remoteAssets: {}, membershipIntent: "retain" }),
+);
 const managerProjectIdentityRegistrations = createRemoteIdentityRegistrationCache();
 
 const windowRemoteConnectionRegistry = createWindowRemoteConnectionRegistry<
@@ -3219,6 +3237,20 @@ function exposeServicesOnMessagePort(
     : undefined;
   // paired-device scope 的 identity 映射与凭据拒绝都包在 ChannelServer 外层，
   // 使下方的 attachment 装配逻辑与 local scope 保持同一条路径。
+  if (attachmentScope.kind === "paired-device") {
+    const projects = services.get(IRemoteProjectService);
+    const readWsl = exposePairedWsl(
+      server,
+      () => projects.readDirectory(),
+      (id) => sourceServerConnectionManager?.getOnlineConnection(id),
+      getSourceChannelClient,
+    );
+    overrides.set(IRemoteProjectService.channelName, {
+      ...projects,
+      readDirectory: (request?: { pairedWslOnly?: boolean }) =>
+        request?.pairedWslOnly ? readWsl() : projects.readDirectory(),
+    });
+  }
   const pairedDeviceServer =
     attachmentScope.kind === "paired-device"
       ? createPairedDeviceAttachmentServer({
@@ -4644,6 +4676,7 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
                   : Promise.resolve(null),
               setWorkspaceProjection,
               remoteProjectConnection: {
+                projectPairedWsl: pairedWsl.project,
                 connectHost: async (host) => {
                   if (host.target?.kind === "server") {
                     const connected = await windowRemoteConnectionRegistry.connectSource({
