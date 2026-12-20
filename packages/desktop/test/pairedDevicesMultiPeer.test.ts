@@ -167,6 +167,14 @@ async function connectDesktopPeer(params: {
   const decoder = createFrameDecoder((raw) => {
     const frame = raw as { type: string; hello?: unknown; payload?: string };
     if (!session) {
+      // 目标端在握手阶段明确拒绝时先回 hello-reject 再关流（docs/paired-devices §7.3）：
+      // 带着原因失败，而不是等成「握手前断开」。
+      if (frame.type === "hello-reject") {
+        rejectHandshake(
+          new Error(`handshake-rejected:${String((frame as { reason?: unknown }).reason)}`),
+        );
+        return;
+      }
       if (frame.type !== "hello") {
         rejectHandshake(new Error(`unexpected frame ${frame.type}`));
         return;
@@ -232,6 +240,14 @@ async function connectMobilePeer(params: {
   const decoder = createFrameDecoder((raw) => {
     const frame = raw as { type: string; hello?: unknown; payload?: string };
     if (!session) {
+      // 目标端在握手阶段明确拒绝时先回 hello-reject 再关流（docs/paired-devices §7.3）：
+      // 带着原因失败，而不是等成「握手前断开」。
+      if (frame.type === "hello-reject") {
+        rejectHandshake(
+          new Error(`handshake-rejected:${String((frame as { reason?: unknown }).reason)}`),
+        );
+        return;
+      }
       if (frame.type !== "hello") {
         rejectHandshake(new Error(`unexpected frame ${frame.type}`));
         return;
@@ -451,7 +467,8 @@ describe("配对设备多端并发互联", () => {
       await waitFor(() => gateResolveA !== undefined);
       acceptor.disconnectDevice(devA.deviceId);
       gateResolveA!();
-      await expect(inFlightConnect).rejects.toThrow("closed-before-handshake");
+      // 撤销竞态下目标端现在回传拒绝原因（handshake.revoked），发起端带原因失败
+      await expect(inFlightConnect).rejects.toThrow("handshake-rejected:revoked");
       expect(peerB.stream.destroyed).toBe(false);
     } finally {
       await acceptor.stop();

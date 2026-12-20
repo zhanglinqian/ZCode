@@ -2253,6 +2253,26 @@ async function createWindowRemoteConnectionHandle(params: {
             try {
               connection = await attachPairedConnection();
             } catch (error) {
+              // 修复原因（2026-12-20，方案 §8.4 D1）：此前这里对任何失败都只记日志然后 continue，
+              // 不区分永久错误；首连循环会立即抛出，重连循环却以 1–30 秒退避无限重试。两处现在
+              // 一视同仁：永久错误按终态上报，与被显式释放时同一条路径，注册表把条目置为终态并
+              // 关闭其上的会话，不再自动重试。终态不等于永久放弃——resolveEntry 不复用终态条目，
+              // 用户下一次切换到该设备或打开其任务时会新建连接。
+              // 覆盖范围（实测，docs/paired-devices §7.3）：本机能自行判定的永久错误（目标串非法、
+              // 目录里没有对端、自指、中继明确拒绝）走这里；**目标端拒绝握手不算**——目标端在
+              // 回 hello 之前就关流且不回传原因，这里看到的只会是 LAN 握手超时后回落中继的
+              // 结果（relay.notConfigured / stream.closed），属于瞬时错误。那一条要等协议补上
+              // 拒绝原因回传才拦得住（方案 §8.4 D1）。
+              if (isPermanentPairedDeviceConnectError(error)) {
+                logger.warn("paired device reconnect stopped: permanent error", {
+                  target: pairedDevice.deviceId,
+                  error: error instanceof Error ? error.message : String(error),
+                });
+                sourceClosed = true;
+                detachOwnSourceSettings();
+                notifyClose({ exitCode: null, signal: null, recoverable: false });
+                return;
+              }
               // 修复原因（2026-12-08 真机）：这里曾用静默 `catch { continue; }`，网络切换后
               // 重连反复失败时没有任何日志，排查时无法区分「循环没在跑」与「循环在失败」。
               // 失败必须可见；持续失败由退避节奏兜底，不额外计数。

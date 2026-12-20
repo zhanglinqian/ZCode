@@ -8,6 +8,8 @@ import { randomUUID } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import { HostMessageTypes, ZCODE_PRODUCT_ID, type PairedDeviceId } from "@zcode/shared";
 import {
+  deviceSessionHelloRejectFrameSchema,
+  helloRejectReasonForError,
   isPairedDeviceProductCompatible,
   lanPairClientFrameSchema,
   lanPairServerFrameSchema,
@@ -211,6 +213,27 @@ export function startInboundPairedDeviceAcceptor(
       dependencies.logger.warn(
         `[paired-devices] inbound session failed session=${sessionId} error=${message}`,
       );
+      // 握手完成前（peer 尚未建立）的拒绝把原因回传给发起端，然后半关闭让帧先发出去。
+      // Bug 原因（2026-12-20 实测，docs/paired-devices §7.3）：此前一律直接 destroy、不写任何字节，
+      // 发起端等不到 hello，只能看到握手超时后回落中继的结果，把明确的拒绝当成瞬时故障无限重试。
+      // 只回传清单内的七类「重试结果恒定」的拒绝；内部错误仍直接关流，不泄露状态。
+      // 这里不经过 closePeer：它会对占位 peer 调 socket.destroy()，帧就发不出去了。
+      if (!peer) {
+        const reason = helloRejectReasonForError(error);
+        if (reason) {
+          try {
+            socket.write(
+              encodeFrame(
+                deviceSessionHelloRejectFrameSchema.parse({ type: "hello-reject", reason }),
+              ),
+            );
+            socket.end();
+            return;
+          } catch {
+            // 写帧失败（对端已先关）时落到下面的 destroy。
+          }
+        }
+      }
       closePeer(
         peer ?? {
           deviceId: "" as PairedDeviceId,

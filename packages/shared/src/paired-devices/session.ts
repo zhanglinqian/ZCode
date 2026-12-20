@@ -78,6 +78,80 @@ export const deviceSessionHelloSchema = z
   .strict();
 export type DeviceSessionHello = z.infer<typeof deviceSessionHelloSchema>;
 
+/**
+ * 握手拒绝：目标端在**回出自己 hello 之前**校验发起端 hello 失败时发出，然后关流。
+ *
+ * Bug 原因（2026-12-20 隔离实例实测，docs/paired-devices §7.3「目标端拒绝握手不回传原因」、
+ * 方案 §8.4 D1）：此前目标端校验失败直接 `socket.destroy()`，不写任何字节。发起端等不到 hello，
+ * 只能看到局域网握手超时后回落中继的结果（`relay.notConfigured` / `stream.closed`），与对端
+ * 真掉线无法区分，于是以 1–30 秒退避无限重试（12 月重连风暴在发起端一侧的来源），每轮还多付
+ * 局域网握手里限加中继连接的耗时。
+ *
+ * 设计约束：
+ * - `reason` 是封闭枚举，不是自由文本；只收「重试结果恒定」的拒绝。内部错误（Host 不可用、
+ *   端口异常等）不回传，保持直接关流，避免泄露内部状态。
+ * - **不签名**。这条帧只让发起端**放弃**重试，不赋予任何权限：伪造它的最坏后果是让对方放弃
+ *   这次连接，而能掐断流的攻击者本来就能做到同样的事。因此未认证帧只用于「放弃」，发起端
+ *   收到后必须关流并失败，绝不能因它改变信任状态或换路。
+ * - 向后兼容：旧发起端收到未知帧类型走既有的「期望 hello」分支失败，与此前行为一致；旧目标端
+ *   不发拒绝帧，新发起端照旧等超时。两端可分别升级。
+ */
+export const deviceSessionHelloRejectReasonSchema = z.enum([
+  "notPaired",
+  "revoked",
+  "productMismatch",
+  "badSignature",
+  "identityMismatch",
+  "malformed",
+  "unsupportedProtocol",
+]);
+export type DeviceSessionHelloRejectReason = z.infer<
+  typeof deviceSessionHelloRejectReasonSchema
+>;
+
+export const deviceSessionHelloRejectFrameSchema = z
+  .object({
+    type: z.literal("hello-reject"),
+    reason: deviceSessionHelloRejectReasonSchema,
+  })
+  .strict();
+export type DeviceSessionHelloRejectFrame = z.infer<typeof deviceSessionHelloRejectFrameSchema>;
+
+/** 发起端因拒绝帧失败时的错误码前缀；`rejected.*` 整体属于「重试结果恒定」的永久错误。 */
+export const DEVICE_SESSION_REJECTED_ERROR_PREFIX = "paired-device.handshake.rejected.";
+
+/** 拒绝原因 → 发起端抛出的错误码。 */
+export function deviceSessionRejectedErrorCode(reason: DeviceSessionHelloRejectReason): string {
+  return `${DEVICE_SESSION_REJECTED_ERROR_PREFIX}${reason}`;
+}
+
+/** 发起端的连接错误是否来自目标端的握手拒绝帧。 */
+export function isDeviceSessionRejectedError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.startsWith(DEVICE_SESSION_REJECTED_ERROR_PREFIX);
+}
+
+/**
+ * 目标端握手失败的错误是否应当回传给发起端。
+ * 只认这七类；其余（内部错误、Host 不可用等）返回 undefined，调用方保持直接关流。
+ * 入参是目标端抛出的错误消息，按**整串相等**匹配——子串匹配会让一个恰好包含错误码的内部
+ * 消息被当成可回传的拒绝。
+ */
+const HELLO_REJECT_REASONS_BY_ERROR: Readonly<Record<string, DeviceSessionHelloRejectReason>> = {
+  "paired-device.handshake.notPaired": "notPaired",
+  "paired-device.handshake.revoked": "revoked",
+  "paired-device.handshake.productMismatch": "productMismatch",
+  "paired-device.handshake.badSignature": "badSignature",
+  "paired-device.handshake.identityMismatch": "identityMismatch",
+  "paired-device.handshake.malformed": "malformed",
+  "paired-device.handshake.unsupportedProtocol": "unsupportedProtocol",
+  "paired-device.handshake.expectedHello": "unsupportedProtocol",
+};
+export function helloRejectReasonForError(error: unknown): DeviceSessionHelloRejectReason | undefined {
+  const message = error instanceof Error ? error.message : String(error);
+  return HELLO_REJECT_REASONS_BY_ERROR[message];
+}
+
 /** 手机接入单独版本；签名必须绑定接入类型及replayable语义，不能获得桌面Host信任。 */
 export const mobileDeviceSessionHelloSchema = z.strictObject({
   protocolVersion: z.literal(2),

@@ -85,7 +85,20 @@ export function completeDeviceSession(params: {
   own: DeviceSessionOwnHello;
   peerHello: unknown;
 }): PairedDevicePeerSession {
-  const peerHello = deviceSessionHelloSchema.parse(params.peerHello);
+  // 用带稳定错误码的错误代替 ZodError：目标端按错误码整串匹配决定回传哪种拒绝原因
+  // （packages/shared 的 helloRejectReasonForError）。协议版本不符单列，其余结构问题归 malformed。
+  const parsedHello = deviceSessionHelloSchema.safeParse(params.peerHello);
+  if (!parsedHello.success) {
+    const versionIssue = parsedHello.error.issues.some(
+      (issue) => issue.path[0] === "protocolVersion",
+    );
+    throw new Error(
+      versionIssue
+        ? "paired-device.handshake.unsupportedProtocol"
+        : "paired-device.handshake.malformed",
+    );
+  }
+  const peerHello = parsedHello.data;
   if (
     peerHello.deviceId !== params.peer.deviceId ||
     peerHello.peerDeviceId !== params.identity.deviceId ||
@@ -227,7 +240,16 @@ export function completeMobileDeviceSession(params: {
   own: MobileDeviceSessionOwnHello;
   peerHello: unknown;
 }): PairedDevicePeerSession {
-  const hello = mobileDeviceSessionHelloSchema.parse(params.peerHello);
+  // 同 completeDeviceSession：用带稳定错误码的错误代替 ZodError，目标端据此回传拒绝原因。
+  const parsedHello = mobileDeviceSessionHelloSchema.safeParse(params.peerHello);
+  if (!parsedHello.success) {
+    throw new Error(
+      parsedHello.error.issues.some((issue) => issue.path[0] === "protocolVersion")
+        ? "paired-device.handshake.unsupportedProtocol"
+        : "paired-device.handshake.malformed",
+    );
+  }
+  const hello = parsedHello.data;
   if (hello.deviceId !== params.peer.deviceId || hello.peerDeviceId !== params.identity.deviceId) {
     throw new Error("paired-device.handshake.identityMismatch");
   }

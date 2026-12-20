@@ -15,6 +15,10 @@ import {
   type ServerRemoteInfo,
 } from "@zcode/shared";
 import {
+  DEVICE_SESSION_REJECTED_ERROR_PREFIX,
+  deviceSessionHelloRejectFrameSchema,
+  deviceSessionRejectedErrorCode,
+  isDeviceSessionRejectedError,
   parsePairedDeviceServerTarget,
   type PairedDeviceId,
 } from "@zcode/shared/paired-devices";
@@ -46,18 +50,33 @@ const LAN_HANDSHAKE_TIMEOUT_MS = LAN_CONNECT_TIMEOUT_MS;
 
 /**
  * 重试结果恒定的连接失败（docs/paired-devices §7.3「永久错误不重试」）：
- * 目标串非法、目标不在配对目录、目标就是本机自己、中继明确拒绝（未配对 / 已撤销）。
+ * 目标串非法、目标不在配对目录、目标就是本机自己、中继明确拒绝（未配对 / 已撤销），
+ * 以及端到端握手里的产品不符与签名无效。
  * 退避重试只对瞬时失败有意义（对端离线、网络抖动、握手超时）；对永久错误重试只会
  * 让残留条目以 30 s 间隔永久打转（4.0.8 真机）。中继错误码与
  * relayErrorSchema（@zcode/shared/paired-devices/relay）的 NOT_PAIRED / REVOKED 对应。
+ *
+ * 握手两类（productMismatch / badSignature）：只在**本端校验对端 hello** 失败时出现，即对端先回了
+ * hello、本端在 completeDeviceSession 里拒绝它。
+ *
+ * 目标端的拒绝（2026-12-20，方案 §8.4 D1）：目标端校验本端 hello 失败时先回一帧
+ * `{ type: "hello-reject", reason }` 再关流，本端据此抛 `paired-device.handshake.rejected.<reason>`，
+ * 前缀整体在清单内。此前目标端直接关流、不写任何字节，本端只能看到 LAN 握手超时后回落中继的
+ * 结果（实测 relay.notConfigured，中继可用时是 stream.closed），把明确的拒绝当成瞬时故障无限重试。
+ * 旧目标端不发拒绝帧，对它仍按瞬时错误重试——两端可分别升级，不需要同时更新。
+ * docs/paired-devices §7.3。
  */
 const PERMANENT_CONNECT_ERROR_PATTERNS = [
   "paired-device.target.invalid",
   "paired-device.notPaired",
   "paired-device.selfTarget",
   "paired-device.controllerTarget",
+  "paired-device.handshake.productMismatch",
+  "paired-device.handshake.badSignature",
   "paired-device.relay.NOT_PAIRED",
   "paired-device.relay.REVOKED",
+  // 目标端经拒绝帧回传的七类原因（paired-device.handshake.rejected.<reason>）整体恒定。
+  DEVICE_SESSION_REJECTED_ERROR_PREFIX,
 ] as const;
 
 export function isPermanentPairedDeviceConnectError(error: unknown): boolean {
@@ -239,6 +258,17 @@ export async function connectPairedDevice(
       const frame = raw as TransportFrame;
       try {
         if (!session) {
+          // 目标端在握手阶段明确拒绝（未配对 / 产品不符 / 签名无效…）：带着原因立即失败。
+          // Bug 原因（2026-12-20 实测）：此前这里只认 hello，拒绝帧尚不存在时对端直接关流，
+          // 本端只能看到握手超时后回落中继的结果，把明确的拒绝当成瞬时故障无限重试。
+          // 未认证的拒绝帧只用于放弃：不改变信任状态、不换路（对端可达且明确说不，换路无意义）。
+          const reject = deviceSessionHelloRejectFrameSchema.safeParse(frame);
+          if (reject.success) {
+            clearTimeout(handshakeTimer);
+            rejectReady(new Error(deviceSessionRejectedErrorCode(reject.data.reason)));
+            socket.destroy();
+            return;
+          }
           // 对端 hello 之前只可能出现握手帧；其余帧留到会话就绪后再处理会自然失败，这里直接终止。
           if (frame.type !== "hello")
             throw new Error("paired-device.handshake.expectedHello");
@@ -388,7 +418,10 @@ export async function connectPairedDevice(
         return await settleWithin(openSession(lan), LAN_HANDSHAKE_TIMEOUT_MS, () =>
           lan?.destroy(),
         );
-      } catch {
+      } catch (error) {
+        // 目标端的明确拒绝不换路：对端可达、已经说了「不」，经中继到的是同一台设备、同一个拒绝。
+        // 方案 §4「已认证拒绝不换路」；回落只会把原因换成中继侧的错误码并多付一次往返。
+        if (isDeviceSessionRejectedError(error)) throw error;
         // 尚未发布，onClose 不会被触发；丢掉这条承载，改走中继。
         options.signal?.throwIfAborted();
       }

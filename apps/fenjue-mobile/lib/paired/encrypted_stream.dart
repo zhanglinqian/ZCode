@@ -24,6 +24,29 @@ class HandshakeTimeout implements Exception {
   String toString() => '等待设备握手超时';
 }
 
+/// 目标端在握手阶段明确拒绝（未配对 / 产品不符 / 签名无效…），随后关流。
+/// 与 [HandshakeConnectionClosed] 不同：对端可达且已明确说不，**不回落中继**——经中继到的是
+/// 同一台设备、同一个拒绝（docs/paired-devices §4「已认证拒绝不换路」）。
+/// [reason] 与 `packages/shared/src/paired-devices/session.ts` 的
+/// `deviceSessionHelloRejectReasonSchema` 是同一个封闭集合。
+class HandshakeRejected implements Exception {
+  final String reason;
+  const HandshakeRejected(this.reason);
+  @override
+  String toString() => '设备拒绝握手：$reason';
+}
+
+/// 目标端握手拒绝帧里的原因；与桌面端共用同一份枚举（见 [HandshakeRejected]）。
+const handshakeRejectReasons = {
+  'notPaired',
+  'revoked',
+  'productMismatch',
+  'badSignature',
+  'identityMismatch',
+  'malformed',
+  'unsupportedProtocol',
+};
+
 class EncryptedDeviceStream {
   final DeviceByteStream stream;
   final StreamController<Uint8List> _input = StreamController();
@@ -68,6 +91,16 @@ class EncryptedDeviceStream {
                 throw const FormatException('非法会话帧');
               }
               if (channel._session == null) {
+                // 目标端明确拒绝：只认 {type, reason} 两个键且原因在封闭集合内，否则当作非法帧。
+                // 这条帧未经认证，只用来放弃本次连接，不改变任何信任状态。
+                if (value['type'] == 'hello-reject') {
+                  if (value.length == 2 &&
+                      value['reason'] is String &&
+                      handshakeRejectReasons.contains(value['reason'])) {
+                    throw HandshakeRejected(value['reason'] as String);
+                  }
+                  throw const FormatException('非法设备握手拒绝帧');
+                }
                 if (value['type'] != 'hello' ||
                     value['hello'] is! Map<String, dynamic>) {
                   throw const FormatException('缺少设备握手');
