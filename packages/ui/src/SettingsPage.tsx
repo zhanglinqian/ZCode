@@ -113,6 +113,7 @@ import { PersonalizationSection } from "@/settings/PersonalizationSection.js";
 import { BrowserSettingsSection } from "@/settings/BrowserSettingsSection.js";
 import { ComputerUseSection } from "@/settings/ComputerUseSection.js";
 import { ShortcutSettingsSection } from "@/settings/ShortcutSettingsSection.js";
+import { CodexCliSettingsSection } from "@/settings/codex-cli/CodexCliSettingsSection.js";
 import { ModelRelaySettingsSection } from "@/settings/model-relay/ModelRelaySettingsSection.js";
 import {
   SettingsSearch,
@@ -2279,6 +2280,10 @@ export function SettingsPage({
                             />
                           ) : activeSection === "shortcuts" ? (
                             <ShortcutSettingsSection isDesktop={Boolean(isDesktop)} />
+                          ) : activeSection === "codexCli" && isDesktop ? (
+                            <ServiceProvider services={localHostServices}>
+                              <CodexCliSettingsSection />
+                            </ServiceProvider>
                           ) : activeSection === "modelRelay" ? (
                             <ServiceProvider services={localHostServices}>
                               {/* 额度候选查询属于本机全局事实源；与模型供应商分区同一边界。 */}

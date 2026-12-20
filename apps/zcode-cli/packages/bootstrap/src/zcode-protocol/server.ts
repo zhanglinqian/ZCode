@@ -29,6 +29,7 @@ import { requestMcpElicitation } from "./interaction-broker.js";
 import { InMemoryWorkspaceHookPolicyProvider } from "@zcode/core";
 import {
   V4_METHODS,
+  codexManagementParamsSchema,
   V4_NOTIFICATIONS,
   parseConversationTopic,
   parseSessionsIndexTopic,
@@ -778,6 +779,8 @@ export class ZCodeProtocolAgentServer {
       // 也不经旧 op 分派（无桥）。旧 case 保留到旧词删除（老 host 版本兼容）。──
       case V4_METHODS.usageStats:
         return await getUsageStats(this.context, request.params);
+      case V4_METHODS.codexManagement:
+        return this.requireV4Gateway().manageCodex(codexManagementParamsSchema.parse(request.params));
       case V4_METHODS.conversationUsage:
         return await getTaskTokenUsage(this.context, request.params);
       case V4_METHODS.conversationContextComposition:

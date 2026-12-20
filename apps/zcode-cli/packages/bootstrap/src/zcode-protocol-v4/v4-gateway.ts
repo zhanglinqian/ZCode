@@ -88,6 +88,8 @@ import type {
   V4ConversationToolOutputReadResult,
   V4ConversationBashOutputReadResult,
   CodexModelCatalog,
+  CodexManagementParams,
+  CodexManagementResult,
   WorkspaceConfigState,
   WorkspaceConfigTopicFrame,
   ConversationTelemetryFact,
@@ -364,6 +366,8 @@ export interface V4GatewayHost {
    * 未实现（旧宿主 / 测试桩）→ workspace-config 不带 codexModels。
    */
   getCodexModels?(): Promise<CodexModelCatalog | null> | CodexModelCatalog | null;
+  /** 本机管理查询与订阅共享目录所有者，不写入会话设置。 */
+  manageCodex?(action: CodexManagementParams["action"]): Promise<CodexManagementResult>;
   readBackgroundBashOutput?(sessionId: string, workId: string): Promise<BackgroundBashOutputResult>;
   /** 执行 accepted 命令的副作用；返回值进 ACK.result（fork/createSession 带 sessionId）。 */
   executeCommand(
@@ -1650,6 +1654,26 @@ export class ConversationV4Gateway {
     return (await this.host.getWorkspaceConfig(workspaceId)) ?? null;
   }
 
+  async manageCodex({ action }: CodexManagementParams): Promise<CodexManagementResult> {
+    if (!this.host.manageCodex || this.disposed) return { kind: "error", reason: "unsupported" };
+    const result = await this.host.manageCodex(action);
+    if (result.kind === "catalog") this.publishCodexCatalog(result.catalog);
+    return result;
+  }
+
+  private publishCodexCatalog(catalog: CodexModelCatalog | null): void {
+    if (this.disposed) return;
+    // 此 Gateway 复用同一 CLI 目录。旧 publisher 状态可能带有 A，必须显式换成 B，
+    // 否则 publishWorkspaceConfig 会优先取旧值，导致订阅方收不到刷新。
+    if (!catalog) this.codexModelCatalogs.clear();
+    for (const [id, publisher] of this.configPublishers) {
+      if (catalog) this.codexModelCatalogs.set(id, catalog);
+      const { codexModels: previous, ...config } = publisher.getState();
+      if (!catalog && !previous) continue;
+      this.publishWorkspaceConfig(id, catalog ? { ...config, codexModels: catalog } : config);
+    }
+  }
+
   /**
    * 刷新某 workspace 的 Codex 模型目录并在取得后重新发布。宿主钩子自带缓存与并发合并：
    * 缓存新鲜时立即返回，过期则在后台重取；订阅应答从不等待它。
@@ -1668,19 +1692,7 @@ export class ConversationV4Gateway {
     }
     void pending
       .then((catalog) => {
-        if (this.disposed || !catalog) return;
-        const previous = this.codexModelCatalogs.get(workspaceId);
-        if (
-          previous &&
-          previous.source === catalog.source &&
-          previous.fetchedAt === catalog.fetchedAt &&
-          JSON.stringify(previous.models) === JSON.stringify(catalog.models)
-        )
-          return;
-        this.codexModelCatalogs.set(workspaceId, catalog);
-        const publisher = this.configPublishers.get(workspaceId);
-        // 订阅可能已被注销：只留目录，下次订阅的种子里再带出去。
-        if (publisher) this.publishWorkspaceConfig(workspaceId, publisher.getState());
+        this.publishCodexCatalog(catalog);
       })
       .catch((error) => this.host.onError?.("v4.workspaceConfig.codexModels", error))
       .finally(() => this.codexModelRefreshes.delete(workspaceId));

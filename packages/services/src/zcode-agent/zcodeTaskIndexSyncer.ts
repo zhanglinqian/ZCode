@@ -1178,7 +1178,7 @@ export function createZCodeTaskIndexSyncer(
       frame.payload.kind === "snapshot"
         ? frame.payload.snapshot.config
         : frame.payload.deltas.at(-1)?.config;
-    if (!config || (config.configOptions.length === 0 && !config.codexModels)) {
+    if (!config || (config.configOptions.length === 0 && !config.codexModels && !state.latestConfigEvent?.codexModels)) {
       // 空目录（无 live session 的订阅种子）不下发：下游 useZCodeConfig 收到空
       // configOptions 会把聊天工具栏的模型目录清掉。
       // 例外：Codex 模型目录与 configOptions 来源不同，会话建立前就可能到达；
@@ -1194,7 +1194,8 @@ export function createZCodeTaskIndexSyncer(
       workspaceIdentity: state.target.workspaceIdentity,
       configOptions: config.configOptions,
       // Codex 模型目录与 configOptions 同帧下发；旧 CLI 不带该字段时保持缺省。
-      ...(config.codexModels ? { codexModels: config.codexModels } : {}),
+      // 整体替换时显式清除上一身份的目录，普通会话设置事件仍可省略该字段。
+      codexModels: config.codexModels ?? null,
     };
     // 冷恢复时界面可能晚于快照订阅；只发实时事件会永久丢掉 Codex 档位目录。
     // 以既有摄入 owner 已接纳的配置补发，不能用定时重试或 UI 自建缓存掩盖漏帧。

@@ -412,6 +412,7 @@ import {
   v4ConversationWorkflowRunsResultSchema,
   v4ConversationResyncResultSchema,
   v4ConversationSubscribeResultSchema,
+  codexManagementResultSchema,
   v4ConversationUsageResultSchema,
   v4SessionsIndexSubscribeResultSchema,
   v4UsageStatsResultSchema,
@@ -4364,7 +4365,7 @@ export function createZCodeAgentService(
       : await getReadOnlyClient(workspace, "existing-only");
   }
 
-  async function resolveGlobalSavedWorkflowCarrier(): Promise<{
+  async function resolveLocalManagementCarrier(): Promise<{
     client: ZCodeProtocolClient;
     workspace: ZCodeWorkspaceRef;
   }> {
@@ -4392,7 +4393,7 @@ export function createZCodeAgentService(
     if (savedWorkflowTargetHasWorkspace(params)) {
       return { client: await getReadOnlyClient(params), workspace: buildWorkspaceRef(params) };
     }
-    return resolveGlobalSavedWorkflowCarrier();
+    return resolveLocalManagementCarrier();
   }
 
   // mcp/list 专用：与插件管理命令隔离进程，见 mcpStatusProcessManager 处的说明。
@@ -5127,7 +5128,7 @@ export function createZCodeAgentService(
 
     async measureSessionData(params) {
       // 只读测量：和全局工作流同一载体选择（本机已活跃 runtime，否则管理面进程）。
-      const { client } = await resolveGlobalSavedWorkflowCarrier();
+      const { client } = await resolveLocalManagementCarrier();
       return client.request(
         V4_METHODS.sessionDataMeasure,
         { sessionIds: params.sessionIds, directories: params.directories },
@@ -5143,6 +5144,21 @@ export function createZCodeAgentService(
         getPluginManagementClient(),
       );
       return client.request(V4_METHODS.sessionDataPurge, params, v4SessionDataPurgeResultSchema);
+    },
+
+    async manageCodex(params) {
+      const { client } = await resolveLocalManagementCarrier();
+      const query = (target: ZCodeProtocolClient) =>
+        target.request(V4_METHODS.codexManagement, params, codexManagementResultSchema);
+      if (params.action !== "refresh") return query(client);
+      // 各项目可能有独立 CLI。只通知已启动的本机实例，不能为刷新唤醒远端项目。
+      const peers = new Set<ZCodeProtocolClient>();
+      for (const active of activeClientsByWorkspaceKey.values()) {
+        if (active.client !== client && isLocalActiveWorkspaceClient(active.workspace) &&
+            isReusableActiveClientEntry(active.workspace, active)) peers.add(active.client);
+      }
+      const [result] = await Promise.all([query(client), ...Array.from(peers, query)]);
+      return result;
     },
 
     async getTaskTokenUsage(params: ZCodeAgentTaskTokenUsageParams) {

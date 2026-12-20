@@ -4772,3 +4772,5 @@ export {
   type BotTopicHistoryBatch,
   type BotTopicMessage,
 } from "../bots.js";
+
+export { codexManagementParamsSchema, codexManagementResultSchema } from "../zcode-protocol-v4/workspace-config.js";

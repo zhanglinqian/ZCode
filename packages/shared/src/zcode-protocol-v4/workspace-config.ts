@@ -49,7 +49,7 @@ export type WorkspaceSlashCommand = z.infer<typeof workspaceSlashCommandSchema>;
 
 // Codex 模型目录：只由目标端 CLI 的 codex-engine 取得（实时 model/list，失败回落内置目录），
 // 经本 topic 下发；当前选择仍在 conversation topic 的 config.executionEngine.modelId。
-// live = 账号实际可用；local = 内置目录兜底。缺省表示尚未取得，界面只显示当前值。
+// live = app-server 返回的可见目录；local = 内置目录兜底。缺省表示尚未取得，界面只显示当前值。
 export const codexModelCatalogSchema = z.object({
   source: z.enum(["live", "local"]),
   fetchedAt: z.number().int().nonnegative(),
@@ -104,3 +104,30 @@ export function parseWorkspaceConfigTopic(topic: string): string | null {
   const workspaceId = topic.slice("workspace-config/".length);
   return workspaceId.length > 0 ? workspaceId : null;
 }
+
+// 管理信息单独查询，避免旧接收方拒绝带扩展字段的严格模型条目。
+export const codexManagementParamsSchema = z.object({
+  action: z.enum(["version", "check", "catalog", "refresh"]),
+}).strict();
+export type CodexManagementParams = z.infer<typeof codexManagementParamsSchema>;
+export const codexManagementResultSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("version"),
+    version: z.string().min(1),
+    source: z.enum(["bundle", "override", "path"]),
+    release: z.object({
+      version: z.string().min(1),
+      publishedAt: z.string().optional(),
+      status: z.enum(["ahead", "current", "update"]),
+      checkedAt: z.number(),
+    }).strict().optional(),
+  }).strict(),
+  z.object({
+    kind: z.literal("catalog"),
+    catalog: codexModelCatalogSchema.nullable(),
+    stale: z.boolean(),
+    failure: z.enum(["timeout", "unavailable", "changed"]).optional(),
+  }).strict(),
+  z.object({ kind: z.literal("error"), reason: z.enum(["runtime", "registry", "unsupported"]) }).strict(),
+]);
+export type CodexManagementResult = z.infer<typeof codexManagementResultSchema>;

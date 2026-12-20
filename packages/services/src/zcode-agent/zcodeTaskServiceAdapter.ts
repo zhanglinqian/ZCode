@@ -2955,6 +2955,8 @@ export function createZCodeTaskServiceAdapter(
       return trajectory;
     },
 
+    manageCodex: (params) => options.zcodeAgentService.manageCodex(params),
+
     async getTaskTokenUsage(params): Promise<ZCodeTaskTokenUsageResult> {
       // 摘要面板需要展示 task 的累计模型消耗，不能复用 usage_update 的 context window。
       // 这里通过 ZCode Protocol 读 agent SQLite 的 model_usage 聚合，保持桌面和远控同一事实源。

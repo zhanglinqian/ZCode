@@ -486,7 +486,7 @@ export interface ZCodeSessionStoreState {
   ) => void;
   setCodexModels: (
     workspacePath: string,
-    catalog: CodexModelCatalog,
+    catalog: CodexModelCatalog | null,
     workspaceIdentity?: string,
   ) => void;
   setCurrentModeId: (

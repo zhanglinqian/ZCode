@@ -44,7 +44,7 @@ codex-engine 模块新增只读目录查询，产品规则见根目录 `document
 - 实时：`codex app-server` → `initialize` → `model/list`，只保留未隐藏条目；6 秒超时。进程结束沿用 AppServer 的清理方式（Windows 结束进程树）。
 - 兜底：`codex debug models` 的标准输出是 JSON（`models` 数组，`slug`/`display_name`/`visibility`），同样过滤 `hide`。该子命令不联网、不要求登录。
 - 实时为空、超时、非零退出、输出不可解析一律视为未取得；两者都未取得返回 `null`。
-- 缓存归进程所有：键为可执行路径 + `CODEX_HOME`，有效期 10 分钟，进行中的请求合并。返回值带 `source: "live" | "local"` 与 `fetchedAt`，供界面与验收区分。
+- 缓存归 CLI 目录实例所有。读取时核对执行入口、`CODEX_HOME`、配置和登录文件元数据。实时目录有效期 10 分钟，进行中的请求合并。返回值带 `source: "live" | "local"` 与 `fetchedAt`，供界面与验收区分。
 - 目录经 workspace-config topic 的可选字段 `codexModels` 下发：订阅种子先用缓存，取到后由 gateway 以 `{...state, codexModels}` 重新发布。gateway 是重新发布的唯一调用方，目录模块不持有订阅状态。
 - stderr 可能含本机配置与路径，不进入日志。
 
@@ -142,3 +142,14 @@ Codex turn/completed(completed) → 收齐已开始条目的完成事件（≤1s
 ## 直接切回原生引擎（2026-12-12）
 
 普通切回不显示恢复弹窗。Session Facade 在 Runtime lease 内依次验证当前绑定、持久记录、目标 Host 默认选择；均无效时按目标 Registry 顺序取第一个可见普通供应商的第一个可用模型，并按既有规则补齐默认档位。显式提交的选择仍严格校验。空目录返回 `engine.nativeSelectionRequired`，保留 Codex。准备前后校验、最终忙碌守卫、配置事务和幂等回执保持原合同。此规则替代前述要求用户手工补选的交互。
+
+## 本机 Codex CLI 管理（第一阶段）
+
+[管理方案](../../../../../documents/方案设计/焚诀Codex管理方案.md) 第一阶段。仅桌面本机提供设置入口。版本检查与目录刷新独立，均不改写安装、登录或会话选择。版本按实际入口查询，手动比较 npm latest 稳定版，预发布不提示降级。
+
+```text
+设置 → 本机 Host → 已有本机 CLI（无项目用管理进程）→ 版本查询 / 目录服务
+目录服务 → Gateway → 各工作区配置 → 桌面 continuous / 手机 replayable
+```
+
+主动刷新合并同一实例在途读取，关联的本地 CLI 各自刷新。成功发布本次结果，保留其它配置。身份变化或不明时禁止沿用历史账号目录，旧请求不得回写。live 仅表示 model/list 成功。验收覆盖 A → B 连续发布、旧协议解析、离线、无项目、外部换号、跨窗口、远端隔离。设置候选用例 settings/general/manual-review/pending/codex-cli.test.ts，macOS 开发态验收范围见管理方案 §3.1。

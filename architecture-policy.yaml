@@ -2873,6 +2873,12 @@ exceptions:
     paths:
       - packages/shared/src/model-relay.ts
     reason: 模型接力（docs/fen-jue/model-relay.md）的纯领域层：链路结构校验、5 小时额度桶识别（GLM TIME_LIMIT 与 MiniMax TOKENS_LIMIT unit=3/number=5）、接力目标环形决策、额度耗尽业务码清单（与 CLI adapters 的 WORKFLOW_QUOTA_PROVIDER_CODES 同源，有守护用例）。零 IO 零依赖产品身份，与 dataRootPaths.ts 同一登记模式；接管整个 shared 未受管模块不在本次范围内。
+  - id: fenjue-codex-management-settings
+    rule: unmanaged-new-file
+    paths:
+      - packages/ui/src/settings/codex-cli/CodexCliSettingsSection.tsx
+      - packages/ui/src/hooks/useCodexManagement.ts
+    reason: 焚诀 Codex CLI 管理方案第一阶段。本机设置分区及只读服务 Hook，目录仍由 CLI 持有。
   - id: fenjue-model-relay-settings-new-files
     rule: unmanaged-new-file
     paths:

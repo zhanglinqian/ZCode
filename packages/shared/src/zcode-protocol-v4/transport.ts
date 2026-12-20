@@ -385,6 +385,7 @@ export const V4_METHODS = {
   // usage 事实源在 CLI 的 session 库（model_usage/turn_usage 聚合），host 侧无副本，
   // 故收敛为 v4 query 而非 host 直连；旧词 usage/stats、session/usage 就此消费清零。
   usageStats: "v4/usage/stats",
+  codexManagement: "v4/codex/management",
   conversationUsage: "v4/conversation/usage",
   // context 组成（context-composition/contract.ts）：只读、existing-only；
   // 旧 CLI 返回 method-not-found，App 当作 null。

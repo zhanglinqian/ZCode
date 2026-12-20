@@ -1,3 +1,6 @@
+import { stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { z } from "zod";
 import type { CodexModelCatalog } from "@zcode/shared/zcode-protocol-v4";
@@ -32,7 +35,9 @@ export interface CodexModelCatalogOptions {
 }
 
 export interface CodexModelCatalogReader {
-  /** 只读已有缓存；过期视为没有。目录到达前界面不阻塞。 */
+  /** 主动读取跳过 TTL，仍合并正在进行的查询。 */
+  refresh(): Promise<CodexModelCatalog | null>;
+  status(): { stale: boolean; failure?: "timeout" | "unavailable" | "changed" };
   peek(): CodexModelCatalog | null;
   /** 取目录：实时优先，未取得回落本地目录；并发调用合并为一次。 */
   get(): Promise<CodexModelCatalog | null>;
@@ -152,37 +157,81 @@ export function createCodexModelCatalog(options: CodexModelCatalogOptions = {}):
   let refreshAfter = -Infinity;
   let inFlight: Promise<CodexModelCatalog | null> | null = null;
 
-  const refresh = async (): Promise<CodexModelCatalog | null> => {
-    const fetchedAt = now();
+  let scope: string | undefined;
+  let stale = false;
+  let failure: "timeout" | "unavailable" | "changed" | undefined;
+
+  // 外部登录会在同一个 CODEX_HOME 替换登录材料。仅比较元数据，不读取凭据。
+  async function identity(executable: string) {
+    const home = process.env.CODEX_HOME?.trim() || join(homedir(), ".codex");
+    const stamps = await Promise.all([executable, join(home, "config.toml"), join(home, "auth.json")].map(async (path) => {
+      try {
+        const file = await stat(path, { bigint: true });
+        return [file.ino, file.mtimeNs, file.ctimeNs, file.size].join(":");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+        throw error;
+      }
+    }));
+    return { key: JSON.stringify([executable, home, ...stamps]), known: Boolean(stamps[2]) };
+  }
+
+  async function read() {
     try {
       const runtime = await resolveRuntime();
-      const live = await readLive(runtime, liveTimeoutMs, options.onLiveFailure);
-      const entries = live ?? (await readLocal(runtime, liveTimeoutMs));
-      // 目录为空与未取得等价：界面不能把「没有任何模型」当成一份有效目录。
-      cached =
-        entries && entries.length > 0
-          ? { source: live ? "live" : "local", fetchedAt, models: entries }
-          : null;
-    } catch {
-      // 运行时不可解析或不可执行：目录未知，不自动安装也不切回别的引擎。
-      cached = null;
-    }
-    // 兜底后尽早复查在线目录，两路失败时避免连续拉起子进程。
-    const retryMs = cached ? 30_000 : 5_000;
-    refreshAfter = now() + (cached?.source === "live" ? ttlMs : Math.min(ttlMs, retryMs));
-    return cached;
-  };
-
-  return {
-    peek() {
-      return now() < refreshAfter ? cached : null;
-    },
-    get() {
-      if (now() < refreshAfter) return Promise.resolve(cached);
-      inFlight ??= refresh().finally(() => {
-        inFlight = null;
+      const before = await identity(runtime.executable);
+      if (scope !== before.key) {
+        cached = null;
+        refreshAfter = -Infinity;
+        scope = before.key;
+      }
+      if (!requested && now() < refreshAfter) return cached;
+      failure = undefined;
+      stale = false;
+      const live = await readLive(runtime, liveTimeoutMs, (event) => {
+        failure = event.reason === "timeout" ? "timeout" : "unavailable";
+        options.onLiveFailure?.(event);
       });
-      return inFlight;
-    },
+      const entries = live ?? (await readLocal(runtime, liveTimeoutMs));
+      if ((await identity(runtime.executable)).key !== before.key) {
+        // 换号前发起的请求不能把旧目录写回新身份。
+        cached = null;
+        failure = "changed";
+        refreshAfter = -Infinity;
+        return null;
+      }
+      if (entries?.length) {
+        cached = { source: live ? "live" : "local", fetchedAt: now(), models: entries };
+      } else {
+        if (!before.known) cached = null;
+        stale = Boolean(cached);
+        failure ??= "unavailable";
+      }
+    } catch {
+      cached = null;
+      stale = false;
+      failure = "unavailable";
+    }
+    refreshAfter = now() + (cached && !stale
+      ? cached.source === "live" ? ttlMs : Math.min(ttlMs, 30_000)
+      : Math.min(ttlMs, 5_000));
+    return cached;
+  }
+
+  // 普通读取可能还在异步核对身份。此时手动刷新也要跳过 TTL。
+  let requested = false;
+  function load(force: boolean) {
+    if (force) requested = true;
+    inFlight ??= read().finally(() => {
+      inFlight = null;
+      requested = false;
+    });
+    return inFlight;
+  }
+  return {
+    peek: () => now() < refreshAfter ? cached : null,
+    get: () => load(false),
+    refresh: () => load(true),
+    status: () => ({ stale, failure }),
   };
 }

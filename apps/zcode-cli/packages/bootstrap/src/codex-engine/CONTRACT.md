@@ -27,3 +27,5 @@ Desktop supplies ZCODE_CODEX_BUNDLE_ROOT for its pinned, licensed runtime. Missi
 Codex 可能把工具条目的完成事件排在 turn/completed 之后。收到终态后，已开始但未结算的条目最多再等一秒的完成事件；超时仍无结果的条目沿用"结果未到达"的既有语义。取消、失败和中断的回合不等待。
 
 历史工具调用仍按 function_call/function_call_output 配对注入。2026-12-08 对照重放：改成文本说明后 gpt-6-luna（low）仍 0/3 调用工具，gpt-6.2-sol 由 3/3 变为 2/3，没有收益；且工具结果图片须保留在 function_call_output 里，不改。
+
+本机管理读取与会话共用 resolveCodexRuntime。目录 reader 的 refresh 忽略 TTL 并合并并发请求。缓存由实例持有，按运行入口、Codex 主目录和登录材料文件元数据失效，不读取凭据。身份无法确认时双失败不沿用历史。管理结果独立于严格的工作区模型条目，Gateway 负责向所有关联订阅发布及清除旧目录。
