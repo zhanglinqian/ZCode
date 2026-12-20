@@ -9,8 +9,7 @@
   "_knownBoundaries": [
     "productId 不进入签名载荷。把 requester.productId 改成任意合法值，签名仍然有效（见 checks.productIdIsUnsigned）。产品归属是发起方的自述。",
     "clientRole 进入签名载荷，且决定签名版本：有 clientRole 即 v2，否则 v1。改动或增删 clientRole 会让签名失效。",
-    "LAN 批准回执（lanApproval）携带批准端的 productId；中继批准回执（relayApproval）不携带。两条路径的回执形状不一致。",
-    "中继批准回执里的设备记录由批准端 Main 自填，未经签名。发起方无法据回执验证批准端的产品归属。",
+    "批准回执（LAN 与中继两条路径）里的设备记录都由批准端 Main 自填，未经签名；两条路径现在都携带同一 productId（2026-12-20 修复 D4）。发起方据回执做产品校验，但回执是批准端的自述，经中继时中继可以篡改它——产品归属的可信验证要等 v3 的签名回执。",
     "Android 申请当前不带 productId（见 requests.androidV2 与 requests.androidV2NoRole），焚诀桌面的产品门禁因此拒绝手机首次配对。",
     "「android 申请必须带 clientRole」这条规则在两端的位置不同：Go 中继在 pairingSigningPayload 内部拒绝（返回 not ok）；TypeScript 的 pairingRequestSigningPayload 没有平台分支，照常返回 v1 载荷并验签通过，拒绝发生在调用方（inboundAcceptor 在验签之后检查 platform === \"android\" && !clientRole）。运行时结果一致（LAN 与中继两条路径都拒绝），但单独复用 TS 签名函数做校验会漏掉这条门禁。见 checks.signatureValid.androidV2NoRole。",
     "中继转交配对申请时只解析 requester 的 deviceId / displayName / platform / appVersion / publicKey / clientRole，没有 productId 字段；它的验签载荷也不含 productId。即使申请方声明了 productId，中继也不会据此做任何判断，只原样透传整个 request。"
@@ -116,7 +115,7 @@
     "carriesProductId": true
   },
   "relayApproval": {
-    "_about": "中继批准回执（pairedDeviceService.ts presentRelayPairingRequest 经 Go pairResult 回给发起方）。peer 不携带 productId，是现行行为（方案 §8.4 D4）。",
+    "_about": "中继批准回执（pairedDeviceService.ts presentRelayPairingRequest 经 Go pairResult 回给发起方）。peer 携带批准端的 productId，与 LAN 回执同值。2026-12-20 修复方案 §8.4 D4 前不携带：发起方对回执做产品校验，焚诀端对「缺字段」fail-closed，两端同为焚诀时批准后必然报 pair.productMismatch，中继配对对焚诀用户不可用。",
     "frame": {
       "type": "pair-result",
       "pairRequestId": "0a1b2c3d-4e5f-4061-8293-a4b5c6d7e8f9",
@@ -127,10 +126,11 @@
         "platform": "win32",
         "appVersion": "4.0.41",
         "publicKey": "MCowBQYDK2VwAyEAKay64UG8yvCyLhqU000LxzYeUm0L/hLIl5S8kyKWbdc=",
+        "productId": "fenjue",
         "pairedAt": 1760000000000
       }
     },
-    "carriesProductId": false
+    "carriesProductId": true
   },
   "checks": {
     "_about": "由三端各自的合同测试断言的期望值。每条都对应一个现行行为；行为有意改变时先改这里。",

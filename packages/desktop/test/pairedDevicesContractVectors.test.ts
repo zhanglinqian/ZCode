@@ -21,7 +21,7 @@ import { verifyDeviceMessage } from "../src/shared/paired-devices/index.js";
  * 不变量：
  * - 三端对同一份样例算出相同的签名载荷与验签结果；任何一端改线格式都要先改样例。
  * - 样例的 checks 段记录的是**现行行为**，包括已知缺陷（productId 不受签名保护、
- *   中继回执缺 productId、手机申请缺 productId）。断言失败说明行为变了，需确认是有意的。
+ *   手机申请缺 productId；中继回执缺 productId 已于 2026-12-20 修复 D4，样例同步更新）。断言失败说明行为变了，需确认是有意的。
  * - 这里不放任何密钥；样例身份由公开测试种子派生，见文件 _about.identity。
  */
 interface Vector {
@@ -187,7 +187,7 @@ describe("产品门禁（现行行为）", () => {
   });
 });
 
-describe("批准回执形状（两条路径不一致，方案 §8.4 D4）", () => {
+describe("批准回执形状（两条路径一致，方案 §8.4 D4 已修复）", () => {
   it("LAN 回执携带批准端的 productId", () => {
     const parsed = lanPairServerFrameSchema.safeParse(vectors.lanApproval.frame);
     if (!parsed.success) throw new Error(parsed.error.message);
@@ -195,7 +195,7 @@ describe("批准回执形状（两条路径不一致，方案 §8.4 D4）", () =
     expect("productId" in (parsed.data.device ?? {})).toBe(vectors.lanApproval.carriesProductId);
   });
 
-  it("中继回执不携带 productId（发起方无法据回执确认批准端产品）", () => {
+  it("中继回执携带批准端的 productId（与 LAN 回执同值，D4 修复后两条路径一致）", () => {
     const parsed = relayServerMessageSchema.safeParse(vectors.relayApproval.frame);
     if (!parsed.success) throw new Error(parsed.error.message);
     if (parsed.data.type !== "pair-result") throw new Error("unexpected frame type");

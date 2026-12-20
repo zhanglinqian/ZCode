@@ -2,14 +2,14 @@
  * Main 侧配对服务：把入口里内联的配对逻辑收进所属模块（四端互联方案 §6.1 第一步）。
  *
  * 本文件是 acceptor、监听端口、局域网发现、Main 角色中继客户端、长期邀请码凭据与入站审批队列的
- * 唯一所有者；入口只负责构造、挂载与释放。本次抽取只挪位置、不改行为：取主窗口的既有口径、
- * `will-quit` 不停中继客户端等现状原样保留，现存缺陷逐项记在方案 §8.4。
+ * 唯一所有者；入口只负责构造、挂载与释放。抽取时只挪位置、不改行为：取主窗口的既有口径
+ * （三种，见方案 §8.4 D2）原样保留；此后逐项修复的缺陷在对应位置注明，未修的记在方案 §8.4。
  *
  * 前置/后置与幂等性：
  * - `mount` 只调用一次；沿用抽取前的时序，可在模块求值期执行（早于 `app.whenReady()`），
  *   无窗口时取不到 Host 的容错不变。
  * - 端口冲突时一次性回退到系统分配端口；仍失败只记录，不影响应用其余功能。
- * - `dispose` 幂等：只停局域网发现与 acceptor，不停中继客户端（既有行为）。
+ * - `dispose` 幂等：停局域网发现、中继客户端与 acceptor。
  */
 import { BrowserWindow, ipcMain } from "electron";
 import type { UtilityProcess } from "electron";
@@ -18,6 +18,7 @@ import { createCredentialService } from "@zcode/services/node";
 import {
   PlatformChannels,
   ZCODE_PRODUCT_FLAVOR,
+  ZCODE_PRODUCT_ID,
   encodeUnifiedPairingCode,
   type PairedDeviceRecord,
   type PairingRequest,
@@ -317,6 +318,10 @@ export function createPairedDeviceService(
         platform: identity.platform,
         appVersion: identity.appVersion,
         publicKey: identity.publicKey,
+        // Bug 原因（2026-12-20，方案 §8.4 D4）：此前经中继批准的回执不带 productId，局域网路径的回执带。
+        // 发起方收到回执后校验对端产品，焚诀端对「缺字段」fail-closed——两端同为焚诀时，
+        // 批准后必然报 pair.productMismatch，中继配对对焚诀用户不可用。与 LAN 路径同写法补上。
+        productId: identity.productId ?? ZCODE_PRODUCT_ID,
         pairedAt: Date.now(),
       });
       return true;
@@ -503,6 +508,11 @@ export function createPairedDeviceService(
 
   function dispose(): void {
     pairedDeviceLanDiscovery?.stop();
+    // 修复原因（2026-12-20，方案 §8.4 D6）：此前中继客户端在退出时不停，连接靠进程退出回收。
+    // stop() 幂等：清掉重连与心跳定时器、让挂起的等待以 relay.stopped 失败、断开连接。
+    // 不停的重连定时器会在退出阶段继续尝试拨号，白白拖长退出并让对端看到异常断开。
+    pairedDeviceRelay?.stop();
+    pairedDeviceRelay = undefined;
     void pairedDeviceInboundAcceptorRef.current.stop();
   }
 
