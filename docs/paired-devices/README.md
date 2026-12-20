@@ -530,6 +530,7 @@ hello 已接收但连接尚未返回给 owner 的阶段，流仍可能关闭（�
 - **未验**：Android 端只有单元层证据（未打包、未在真机或模拟器运行）；中继承载上的拒绝帧未实测（隔离实例的中继指向不可达地址，只走了局域网直连）——中继路径上 `RelayStream.write` 后紧跟 `end()`，两条消息经同一连接按序发出，设计上可达，但没有运行时证据；`productMismatch` / `badSignature` / `malformed` 三类原因有单测（真实 acceptor 写帧）但没有隔离实例场景（异构产品的测试包造不出来，见下）。
 - **过程中自己造成的错误**：① 用 `ZCODE_ENV=test ZCODE_FENJUE_IDENTITY=1` 想造异构产品对端，构建后才发现非 production 环境身份一律是 Preview，产物与基线相同（有意的 fail-closed），白构建一次；改为同产品两实例触发目标端同一段拒绝代码。② 只跑了新建的测试文件就宣布通过，回归总确认时才发现既有的 `pairedDevicesMultiPeer` 因行为改变而红——改共享代码后必须跑所有依赖它的测试。③ 透传用例靠系统钥匙串，整文件跑时超时；改为在任何 import 之前用 `vi.hoisted` 给凭据密钥。④ 更新黄金样例时差点把中继回执的 `productId` 写成 `zcode`，而样例里批准端声明的是 `fenjue`；断言拦下后改为取 LAN 回执的同值。
 
+- **发版**：桌面端修复随预览版 `4.2.5-a.1` 上线——`current-preview/macos-arm64` 与 `current-preview/linux-x64` 均已 promote 并远端复核 `[gate] ok`（2026-12-20）；Windows 预览包未发（构建机上的 360 主动防御在运行，等用户退出后构建）。stable 通道三端仍为 `4.2.4`，不含这些修复；Android 未打包。应用内从旧预览版升级到 `4.2.5-a.1` 的实际路径未走。经过见 [变更记录](../../documents/变更记录.md) 同日「预览版 4.2.5-a.1」一节。
 ### 2026-12-20：配对申请与回执的跨语言黄金样例（焚诀四端互联架构重构方案 §8.3 施工前准备）
 
 - **样例**：[paired-devices-contract-vectors.json](../../packages/shared/test/fixtures/paired-devices-contract-vectors.json)。四条配对申请（桌面 v1 带产品、旧桌面 v1、手机 v2、手机 v2 缺角色）、LAN 与中继两种批准回执，`checks` 段逐条记录现行行为的期望值。身份由公开测试种子派生，不含私钥。
