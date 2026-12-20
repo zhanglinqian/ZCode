@@ -132,6 +132,113 @@
     },
     "carriesProductId": true
   },
+  "sessionEndpoints": {
+    "_about": "手机会话的地址通告（docs/paired-devices §4「局域网地址是候选，不是事实」）：目标端在已认证的 AEAD 数据通道内发送，只发给手机会话，不进入 Host/Web 业务。wire 是发送方 JSON.stringify(frame) 的逐字节结果；接收方（手机）按 frame 解析。rejects 是 schema 必须拒绝的形状。",
+    "frame": {
+      "zcode_type": "paired-device-session-endpoints",
+      "endpoints": [
+        {
+          "host": "192.168.60.102",
+          "port": 47311
+        },
+        {
+          "host": "10.9.0.3",
+          "port": 47311
+        }
+      ]
+    },
+    "wire": "{\"zcode_type\":\"paired-device-session-endpoints\",\"endpoints\":[{\"host\":\"192.168.60.102\",\"port\":47311},{\"host\":\"10.9.0.3\",\"port\":47311}]}",
+    "rejects": [
+      {
+        "_about": "主机名不是 IPv4 字面量（不解析域名，避免被引去解析任意地址）",
+        "frame": {
+          "zcode_type": "paired-device-session-endpoints",
+          "endpoints": [
+            {
+              "host": "mac.local",
+              "port": 47311
+            }
+          ]
+        }
+      },
+      {
+        "_about": "端口越界",
+        "frame": {
+          "zcode_type": "paired-device-session-endpoints",
+          "endpoints": [
+            {
+              "host": "192.168.60.102",
+              "port": 0
+            }
+          ]
+        }
+      },
+      {
+        "_about": "超过 8 条",
+        "frame": {
+          "zcode_type": "paired-device-session-endpoints",
+          "endpoints": [
+            {
+              "host": "192.168.60.1",
+              "port": 47311
+            },
+            {
+              "host": "192.168.60.1",
+              "port": 47311
+            },
+            {
+              "host": "192.168.60.1",
+              "port": 47311
+            },
+            {
+              "host": "192.168.60.1",
+              "port": 47311
+            },
+            {
+              "host": "192.168.60.1",
+              "port": 47311
+            },
+            {
+              "host": "192.168.60.1",
+              "port": 47311
+            },
+            {
+              "host": "192.168.60.1",
+              "port": 47311
+            },
+            {
+              "host": "192.168.60.1",
+              "port": 47311
+            },
+            {
+              "host": "192.168.60.1",
+              "port": 47311
+            }
+          ]
+        }
+      },
+      {
+        "_about": "多出未知键",
+        "frame": {
+          "zcode_type": "paired-device-session-endpoints",
+          "endpoints": [
+            {
+              "host": "192.168.60.102",
+              "port": 47311,
+              "name": "en0"
+            }
+          ]
+        }
+      },
+      {
+        "_about": "空列表",
+        "frame": {
+          "zcode_type": "paired-device-session-endpoints",
+          "endpoints": []
+        }
+      }
+    ]
+  },
   "checks": {
     "_about": "由三端各自的合同测试断言的期望值。每条都对应一个现行行为；行为有意改变时先改这里。",
     "signingVersion": {

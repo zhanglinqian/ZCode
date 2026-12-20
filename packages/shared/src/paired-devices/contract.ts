@@ -65,7 +65,7 @@ export const pairedDeviceRecordSchema = z.object({
   clientRole: pairedDeviceClientRoleSchema.optional(),
   /** Unix 毫秒。 */
   pairedAt: z.number().int().nonnegative(),
-  /** 局域网直连入口；由发起方记录自己连过的地址。经中继配对或地址未知时缺省。 */
+  /** 局域网直连候选之一。初值来自配对码，之后由局域网发现（桌面）或已认证会话内的地址通告（手机）刷新；地址未知时缺省。 */
   lanEndpoint: z
     .object({
       host: z.string().min(1).max(255),

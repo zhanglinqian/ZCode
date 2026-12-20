@@ -4,6 +4,7 @@ import {
   isPairedDeviceProductCompatible,
   lanPairClientFrameSchema,
   lanPairServerFrameSchema,
+  mobileDeviceSessionEndpointsSchema,
   pairingRequestSigningPayload,
   pairingRequestSchema,
   relayClientMessageSchema,
@@ -36,6 +37,7 @@ interface Vectors {
   requests: Record<string, Vector>;
   lanApproval: { frame: unknown; carriesProductId: boolean };
   relayApproval: { frame: unknown; carriesProductId: boolean };
+  sessionEndpoints: { frame: unknown; wire: string; rejects: { frame: unknown }[] };
   checks: {
     /** 同一输入在两端的结果可以不同（如 android 无角色），所以按语言记录。 */
     signatureValid: Record<string, { typeScript: boolean; goRelay: boolean }>;
@@ -239,5 +241,19 @@ describe("样例自洽", () => {
       ["androidV2", "androidV2NoRole", "desktopV1", "desktopV1Legacy"].sort(),
     );
     expect(vectors.checks.relayAcceptsAndroidWithoutRole).toBe(false);
+  });
+});
+
+describe("手机会话的地址通告（docs/paired-devices §4「局域网地址是候选」）", () => {
+  it("样例帧合乎 schema，发送方序列化与样例逐字节一致", () => {
+    const parsed = mobileDeviceSessionEndpointsSchema.parse(vectors.sessionEndpoints.frame);
+    expect(parsed).toEqual(vectors.sessionEndpoints.frame);
+    expect(JSON.stringify(parsed)).toBe(vectors.sessionEndpoints.wire);
+  });
+
+  it("主机名、端口越界、超过 8 条、未知键、空列表都被拒绝", () => {
+    for (const { frame } of vectors.sessionEndpoints.rejects) {
+      expect(mobileDeviceSessionEndpointsSchema.safeParse(frame).success).toBe(false);
+    }
   });
 });

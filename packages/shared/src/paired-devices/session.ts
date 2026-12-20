@@ -179,6 +179,30 @@ export const mobileDeviceSessionPongSchema = z.strictObject({
   nonce: mobileHeartbeatNonceSchema,
 });
 
+const mobileEndpointHostSchema = z
+  .string()
+  .regex(/^(\d{1,3}\.){3}\d{1,3}$/)
+  .max(15);
+/**
+ * 地址通告：目标端在手机会话握手完成后告知自己当前的局域网可达地址。
+ *
+ * 修复原因（2026-12-20）：手机的局域网地址只在局域网配对成功时记一次、永不刷新，经中继配对的
+ * 记录没有地址，此后每次会话都走中继。局域网地址会变，任何一侧都不能把配对时记下的地址当事实。
+ *
+ * 边界：只在已认证的 AEAD 数据通道内发送，与 ping/pong 同类，不进入 Host/Web 业务；只是
+ * **候选**——手机仍须以「1.5 秒内完成与该设备身份的握手」判定可用，地址本身不被信任。
+ * host 只允许 IPv4 字面量，不传主机名，避免手机侧被引去解析任意域名。
+ */
+export const mobileDeviceSessionEndpointsSchema = z.strictObject({
+  zcode_type: z.literal("paired-device-session-endpoints"),
+  endpoints: z
+    .array(
+      z.strictObject({ host: mobileEndpointHostSchema, port: z.number().int().min(1).max(65535) }),
+    )
+    .min(1)
+    .max(8),
+});
+
 export function mobileDeviceHelloSigningPayload(
   hello: Pick<MobileDeviceSessionHello, "deviceId" | "peerDeviceId" | "ephemeralPublicKey">,
 ): string {

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'lan_candidates.dart';
 
 /// 配对目录单一写入方；串行读改写，防止并发配对与撤销覆盖彼此。
 class PairedDeviceStore {
@@ -75,6 +76,27 @@ class PairedDeviceStore {
     }
     records.removeWhere((item) => item['deviceId'] == record['deviceId']);
     records.add(record);
+    await storage.write(key: _key, value: jsonEncode(records));
+  });
+
+  /// 只更新一条记录的局域网候选地址，其余字段以当前存储为准。
+  ///
+  /// 修复原因（2026-12-20）：此前手机的局域网地址只在配对时写一次。这里刻意不走 `save()`
+  /// ——save 用调用方手里的整条快照覆盖存储，与并发的改名交错时会把新名字盖回旧值
+  /// （桌面端同款缺陷，重构方案 §8.4 D3）。设备已被移除时不做任何事。
+  Future<void> refreshLanCandidates(
+    String deviceId,
+    List<LanEndpoint> endpoints,
+  ) => _serialize(() async {
+    if (endpoints.isEmpty) return;
+    final records = await _read();
+    final index = records.indexWhere((item) => item['deviceId'] == deviceId);
+    if (index < 0) return;
+    records[index] = withRefreshedLanCandidates(
+      records[index],
+      endpoints,
+      DateTime.now().millisecondsSinceEpoch,
+    );
     await storage.write(key: _key, value: jsonEncode(records));
   });
 

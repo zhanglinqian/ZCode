@@ -32,6 +32,10 @@ import {
   verifyDeviceMessage,
   type ByteStream,
 } from "../../shared/paired-devices/index.js";
+import {
+  createMobileSessionEndpointsFrame,
+  lanEndpointCandidates,
+} from "./mobileSessionEndpoints.js";
 import type {
   PairedDeviceInboundAcceptor,
   PairedDeviceInboundPeer,
@@ -193,7 +197,7 @@ export function startInboundPairedDeviceAcceptor(
     );
   };
 
-  const handleConnection = (socket: ByteStream) => {
+  const handleConnection = (socket: ByteStream, transport: "lan" | "relay") => {
     socket.setNoDelay();
     const sessionId = `paired-inbound-${++nextSessionId}`;
     let peer: ActivePeer | undefined;
@@ -399,10 +403,14 @@ export function startInboundPairedDeviceAcceptor(
         mobilePeers.add(next);
         clearTimeout(handshakeTimer);
         socket.write(encodeFrame({ type: "hello", hello: own.hello }));
+        // 地址通告（docs/paired-devices §4「局域网地址是候选，不是事实」）：握手完成后把本机
+        // 当前的可达地址告诉手机，它下一次连接就能先试局域网。
+        const endpointsFrame = createMobileSessionEndpointsFrame(session, listeningPort);
+        if (endpointsFrame) socket.write(endpointsFrame);
         // 与桌面 v1 分支一致地对外宣告接入。此前只有 v1 触发，手机连入后订阅方收不到任何
         // 状态变化，设置页因此把正在使用的手机显示成「未连接」（docs/paired-devices §6.2）。
         dependencies.logger.info(
-          `[paired-devices] peer attached device=${deviceId} session=${sessionId} role=controller`,
+          `[paired-devices] peer attached device=${deviceId} session=${sessionId} role=controller transport=${transport}`,
         );
         for (const listener of listeners) listener({ deviceId, sessionId });
         return next;
@@ -483,7 +491,7 @@ export function startInboundPairedDeviceAcceptor(
       clearTimeout(handshakeTimer);
       socket.write(encodeFrame({ type: "hello", hello: own.hello }));
       dependencies.logger.info(
-        `[paired-devices] peer attached device=${deviceId} session=${sessionId}`,
+        `[paired-devices] peer attached device=${deviceId} session=${sessionId} transport=${transport}`,
       );
       for (const listener of listeners) listener({ deviceId, sessionId });
       return next;
@@ -508,10 +516,7 @@ export function startInboundPairedDeviceAcceptor(
     if (!server || !listeningPort)
       throw new Error("paired-device.acceptorNotStarted");
     const identity = await dependencies.identity();
-    const hosts = Object.values(networkInterfaces())
-      .flatMap((addresses) => addresses ?? [])
-      .filter((address) => address.family === "IPv4" && !address.internal)
-      .map((address) => address.address);
+    const hosts = lanEndpointCandidates();
     return {
       v: 3,
       deviceId: identity.deviceId,
@@ -723,7 +728,7 @@ export function startInboundPairedDeviceAcceptor(
     },
     async start() {
       if (server) throw new Error("paired-device.acceptorAlreadyStarted");
-      server = createServer(handleConnection);
+      server = createServer((socket) => handleConnection(socket, "lan"));
       await new Promise<void>((resolve, reject) => {
         server!.once("error", reject);
         server!.listen(dependencies.port ?? 0, "0.0.0.0", () => {
@@ -741,7 +746,7 @@ export function startInboundPairedDeviceAcceptor(
     createPairingCode,
     /** 经中枢殿中继打开的入站字节流：与局域网 TCP 连接走同一套握手与转发逻辑。 */
     handleRelayStream(stream: ByteStream) {
-      handleConnection(stream);
+      handleConnection(stream, "relay");
     },
     disconnectDevice(deviceId: string) {
       // 拒绝撤销前已开始、await后才完成的桌面/手机attachment，防止迟到连接重新发布。

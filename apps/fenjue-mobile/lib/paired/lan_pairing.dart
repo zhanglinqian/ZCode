@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'byte_stream.dart';
+import 'lan_candidates.dart';
 import 'frame_codec.dart';
 import 'identity.dart';
 import 'pairing_client.dart' show newRequestId;
@@ -47,6 +48,12 @@ Future<Map<String, dynamic>?> requestLanPairing({
     result.complete({
       ...peer,
       'lanEndpoint': {'host': host, 'port': code.port},
+      // 局域网地址是候选不是事实（docs/paired-devices §4）：配对时的地址只是初值，
+      // 之后由目标端的地址通告刷新。
+      'lanCandidates': initialLanCandidates(
+        LanEndpoint(host!, code.port),
+        DateTime.now().millisecondsSinceEpoch,
+      ),
     });
   });
   final subscription = stream.input.listen(

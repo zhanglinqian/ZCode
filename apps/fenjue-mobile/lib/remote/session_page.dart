@@ -1,14 +1,17 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:developer' as developer;
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'local_web_assets.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import '../paired/device_identity.dart';
+import '../paired/lan_dial.dart';
 import '../paired/pairing_client.dart' show newRequestId;
-import '../paired/byte_stream.dart';
+import '../paired/lan_candidates.dart';
 import '../paired/relay_transport.dart';
 import '../paired/relay_stream.dart';
+import '../paired/byte_stream.dart';
 import '../paired/encrypted_stream.dart';
 
 class RemoteSessionPage extends StatefulWidget {
@@ -16,12 +19,16 @@ class RemoteSessionPage extends StatefulWidget {
   final Map<String, dynamic> peer;
   final Uri endpoint;
   final Future<void> Function() onRevoked;
+
+  /// 目标端通告了当前的局域网可达地址（已认证会话内）。实现方只更新该记录的地址字段。
+  final Future<void> Function(List<LanEndpoint> endpoints)? onEndpoints;
   const RemoteSessionPage({
     super.key,
     required this.identity,
     required this.peer,
     required this.endpoint,
     required this.onRevoked,
+    this.onEndpoints,
   });
   @override
   State<RemoteSessionPage> createState() => _RemoteSessionPageState();
@@ -40,6 +47,9 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
   int _queuedCommands = 0;
   int _queuedEmissions = 0;
   int _generation = 0;
+
+  /// 对端记录的会话内副本：收到地址通告后立即更新，同一次会话里重连也能用上新地址。
+  late Map<String, dynamic> _peer = widget.peer;
   final String _bridgeKey = newRequestId() + newRequestId();
   String? _error;
 
@@ -179,36 +189,13 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
       _generation = generation;
       await _closeConnection();
       DeviceByteStream? stream;
-      EncryptedDeviceStream? channel;
-      final lan = widget.peer['lanEndpoint'];
-      if (lan is Map && lan['host'] is String && lan['port'] is int) {
-        LanByteStream? lanStream;
-        try {
-          lanStream = await LanByteStream.connect(
-            lan['host'] as String,
-            lan['port'] as int,
-          );
-        } catch (_) {
-          /* 仅TCP不可达回落中继，验签失败不回落。 */
-        }
-        if (lanStream != null) {
-          try {
-            // 连接成功不代表对端可达：本地 VPN/TUN 会就地应答连接请求（docs/paired-devices §4）。
-            // 局域网承载以「1.5 秒内收到对端握手」为可用判据；只对超时和握手前断开回落中继。
-            channel = await EncryptedDeviceStream.connect(
-              stream: lanStream,
-              identity: widget.identity,
-              peerId: widget.peer['deviceId'] as String,
-              peerPublicKey: widget.peer['publicKey'] as String,
-              handshakeTimeout: const Duration(milliseconds: 1500),
-            );
-          } on HandshakeTimeout {
-            /* 回落中继。 */
-          } on HandshakeConnectionClosed {
-            /* 回落中继。 */
-          }
-        }
-      }
+      // 规则见 lan_dial.dart：候选举尽或 3 秒预算用尽才转中继。
+      var channel = await dialLanCandidates(
+        candidates: lanCandidatesOf(_peer),
+        identity: widget.identity,
+        peerId: widget.peer['deviceId'] as String,
+        peerPublicKey: widget.peer['publicKey'] as String,
+      );
       if (channel == null) {
         final relay = await RelayTransport.connect(
           endpoint: widget.endpoint,
@@ -228,13 +215,15 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
           'type': 'pair-sync',
           'targetDeviceId': widget.peer['deviceId'],
         });
+        developer.log('paired-device transport=relay');
         stream = RelayByteStream.open(relay, widget.peer['deviceId'] as String);
-        channel = await EncryptedDeviceStream.connect(
+        final relayChannel = await EncryptedDeviceStream.connect(
           stream: stream,
           identity: widget.identity,
           peerId: widget.peer['deviceId'] as String,
           peerPublicKey: widget.peer['publicKey'] as String,
         );
+        channel = relayChannel;
       }
       if (!mounted) {
         await channel.close();
@@ -256,6 +245,13 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
         (bytes) {
           if (_revoked) return;
           final payload = jsonDecode(utf8.decode(bytes));
+          if (payload is Map &&
+              payload.length == 2 &&
+              payload['zcode_type'] == 'paired-device-session-endpoints') {
+            // 地址通告只在原生层处理，不转给内嵌网页：它不是业务消息。
+            unawaited(_acceptEndpoints(payload['endpoints']));
+            return;
+          }
           if (payload is Map &&
               payload.length == 1 &&
               payload['zcode_type'] == 'paired-device-session-revoked') {
@@ -282,6 +278,29 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
       );
     } else if (generation == _generation && message['type'] == 'disconnect') {
       await _closeConnection();
+    }
+  }
+
+  /// 收到目标端的地址通告：先更新会话内副本（同一次会话里重连立即可用），再交给实现方落盘。
+  /// 只更新地址字段；通告在已认证的 AEAD 通道内，但地址本身仍只是候选。
+  Future<void> _acceptEndpoints(Object? raw) async {
+    if (raw is! List) return;
+    final endpoints = raw.take(8).map(parseLanEndpoint).nonNulls.toList();
+    if (endpoints.isEmpty) return;
+    _peer = withRefreshedLanCandidates(
+      _peer,
+      endpoints,
+      DateTime.now().millisecondsSinceEpoch,
+    );
+    try {
+      await widget.onEndpoints?.call(endpoints);
+    } catch (error, stack) {
+      // 落盘失败不影响当前会话；下一次通告会再试。
+      developer.log(
+        'paired-device lan candidates not persisted',
+        error: error,
+        stackTrace: stack,
+      );
     }
   }
 

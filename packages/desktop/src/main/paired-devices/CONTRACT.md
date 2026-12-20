@@ -9,6 +9,8 @@
 
 不变量：
 
+- 目标端在手机会话（v2）握手完成后立即发送一帧 `paired-device-session-endpoints`（当前非回环 IPv4 与监听端口），只在 AEAD 通道内、不进入 Host/Web 业务；桌面对桌面会话不发。入站 `peer attached` 日志必须带 `transport=lan|relay`。
+
 - 私钥只存在于 Main 进程与系统凭据密文里；任何日志、IPC、wire 都不出现私钥或会话密钥。
 - 长期邀请码由 Main 通过系统凭据唯一持有；acceptor 只校验该邀请码，不缓存第二份真相。刷新时轮换凭据并更新新展示码。
 - acceptor 只做传输、认证、解密和端口转发，不读取或持有 task/session/workspace 状态（根 AGENTS「Main 不承载业务状态」）。

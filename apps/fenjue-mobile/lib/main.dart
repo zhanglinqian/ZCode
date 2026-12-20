@@ -166,6 +166,11 @@ class _PairingPageState extends State<PairingPage> {
             identity: identity,
             peer: record,
             endpoint: _endpoint,
+            // 目标端在已认证会话里通告当前局域网地址；只刷新该记录的地址字段。
+            onEndpoints: (endpoints) => _devices.refreshLanCandidates(
+              record['deviceId'] as String,
+              endpoints,
+            ),
             onRevoked: () async {
               await _devices.remove(record['deviceId'] as String);
               await _load();

@@ -90,6 +90,7 @@ JS Bridge v1 只允许 connect/disconnect/send 与 ready/frame/closed/error 事�
 
 ## 移动生命周期与安全
 
+连接地址：局域网地址是候选不是事实。`PairedDeviceStore` 的记录带 `lanCandidates`（按最近排序，最多 8 条；局域网配对成功写入初值，兼写 `lanEndpoint`）。会话按序逐个尝试，每个候选用「1.5 秒内完成握手」判据，局域网总预算 3 秒，候选举尽或超预算走内置 WSS。握手完成后目标端发来 `paired-device-session-endpoints`，原生层（`session_page.dart`）拦截并只更新该记录的地址字段（`PairedDeviceStore.refreshLanCandidates`），不转给 WebView。候选表在 `lan_candidates.dart`，按序尝试在 `lan_dial.dart`。手机端 mDNS 发现留待二期。规则见 docs/paired-devices/README.md §4。
 Android前台恢复先判断当前transport代际，必要时重建并恢复Web订阅。进后台不承诺永久在线；前台服务仅提供用户可见的保活，遵守系统限制。恢复不能重复提交命令。手机撤销、桌面撤销、App清数据/重装需要重新配对。
 
 生产用WSS/TLS；手机中继地址由源码内置，配对页不提供地址配置，不读取旧偏好中的relayUrl，也不依赖构建参数注入。新安装及已有LAN配对升级后均使用同一内置公网中继。桌面凭据不下发；能力按手机attachment白名单裁决。模型等配置写入须明确目标设备，不能落到控制端本机。

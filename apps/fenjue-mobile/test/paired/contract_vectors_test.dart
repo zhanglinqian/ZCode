@@ -14,6 +14,7 @@ import 'dart:io';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:fenjue_mobile/paired/identity.dart';
+import 'package:fenjue_mobile/paired/lan_candidates.dart';
 import 'package:fenjue_mobile/paired/pairing_request.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -25,26 +26,50 @@ final Map<String, dynamic> _vectors =
         )
         as Map<String, dynamic>;
 
-const _androidSeedHex = '404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f';
+const _androidSeedHex =
+    '404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f';
 
 /// 从样例的公开测试种子构造身份；公钥必须是样例里记录的那一个。
 Future<DeviceIdentity> _androidIdentity() async {
   final pair = await Ed25519().newKeyPairFromSeed(
-    List<int>.generate(32, (i) => int.parse(_androidSeedHex.substring(i * 2, i * 2 + 2), radix: 16)),
+    List<int>.generate(
+      32,
+      (i) => int.parse(_androidSeedHex.substring(i * 2, i * 2 + 2), radix: 16),
+    ),
   );
   final public = await pair.extractPublicKey();
-  final der = <int>[48, 42, 48, 5, 6, 3, 43, 101, 112, 3, 33, 0, ...public.bytes];
+  final der = <int>[
+    48,
+    42,
+    48,
+    5,
+    6,
+    3,
+    43,
+    101,
+    112,
+    3,
+    33,
+    0,
+    ...public.bytes,
+  ];
   final publicKey = base64Encode(der);
-  expect(publicKey, (_vectors['devices'] as Map<String, dynamic>)['android']['publicKey']);
+  expect(
+    publicKey,
+    (_vectors['devices'] as Map<String, dynamic>)['android']['publicKey'],
+  );
   return DeviceIdentity(
-    (_vectors['devices'] as Map<String, dynamic>)['android']['deviceId'] as String,
+    (_vectors['devices'] as Map<String, dynamic>)['android']['deviceId']
+        as String,
     publicKey,
     pair,
   );
 }
 
 void main() {
-  final androidV2 = (_vectors['requests'] as Map<String, dynamic>)['androidV2'] as Map<String, dynamic>;
+  final androidV2 =
+      (_vectors['requests'] as Map<String, dynamic>)['androidV2']
+          as Map<String, dynamic>;
   final requester = androidV2['requester'] as Map<String, dynamic>;
 
   test('合并后的构造与黄金样例逐字节一致', () async {
@@ -88,7 +113,11 @@ void main() {
   test('手机申请不带 productId（现行行为，方案 §8.4 D5）', () {
     // 修复 D5 时先改样例的 productGate，再改申请构造，最后改这条断言。
     expect(requester.containsKey('productId'), false);
-    expect(((_vectors['checks'] as Map<String, dynamic>)['productGate'] as Map<String, dynamic>)['androidV2']['fenjue'], false);
+    expect(
+      ((_vectors['checks'] as Map<String, dynamic>)['productGate']
+          as Map<String, dynamic>)['androidV2']['fenjue'],
+      false,
+    );
   });
 
   test('clientRole 受签名保护：去掉角色后签名不再匹配 v2 载荷', () async {
@@ -111,5 +140,39 @@ void main() {
     expect(tampered.startsWith('zcode-paired-pair/v2\n'), isFalse);
     expect(tampered.startsWith('zcode-paired-pair/v1\n'), isTrue);
     expect(tampered == payloadOfV2, isFalse);
+  });
+
+  // 手机会话的地址通告（docs/paired-devices §4「局域网地址是候选」）：手机是接收方，
+  // 只断言自己解析样例线字节的结果；schema 由 TypeScript 侧的合同测试断言。
+  final endpoints = _vectors['sessionEndpoints'] as Map<String, dynamic>;
+  final wireFrame =
+      jsonDecode(endpoints['wire'] as String) as Map<String, dynamic>;
+
+  test('地址通告：发送方的线字节解出的地址与样例逐条相同', () {
+    expect(wireFrame, endpoints['frame']);
+    final parsed = (wireFrame['endpoints'] as List)
+        .map(parseLanEndpoint)
+        .nonNulls
+        .toList();
+    expect(
+      parsed.map((e) => {'host': e.host, 'port': e.port}).toList(),
+      (endpoints['frame'] as Map<String, dynamic>)['endpoints'],
+    );
+  });
+
+  test('地址通告：主机名与端口越界的地址被丢弃；超过 8 条只取前 8 条', () {
+    final rejects = (endpoints['rejects'] as List)
+        .map((r) => r as Map<String, dynamic>)
+        .toList();
+    // 前两条分别是主机名与端口越界：单条地址解析为 null。
+    for (final reject in rejects.take(2)) {
+      final endpointsOf =
+          (reject['frame'] as Map<String, dynamic>)['endpoints'] as List;
+      expect(endpointsOf.map(parseLanEndpoint).nonNulls, isEmpty);
+    }
+    // 与 session_page._acceptEndpoints 相同的截取规则：最多 8 条。
+    final nine =
+        (rejects[2]['frame'] as Map<String, dynamic>)['endpoints'] as List;
+    expect(nine.take(8).map(parseLanEndpoint).nonNulls, hasLength(8));
   });
 }

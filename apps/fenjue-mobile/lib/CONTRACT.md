@@ -3,6 +3,7 @@
 Android原生控制端，配对与远程会话仍由既有Host/runtime负责；新增应用更新不得改变该边界。
 
 - 手机配对与远程连接共用`main.dart`的内置WSS地址；不提供地址输入，不读取或保存旧偏好的relayUrl，名称和配对身份仍按原规则保存。LAN不可达时回退内置WSS。
+- 已配对记录保存局域网**候选**列表 `lanCandidates`（按最近排序，最多 8 条）；会话按序逐个尝试，局域网总预算 3 秒，候选举尽或超预算走内置 WSS。收到目标端的 `paired-device-session-endpoints` 时只更新该记录的地址字段。候选是否可用只由 1.5 秒内完成握手证明，地址本身不被信任。
 - `update/controller.dart`是本进程检查、下载与安装请求的唯一状态所有者；页面只投影状态，不把缓存文件当成已安装事实。
 - `update/platform.dart`通过专属MethodChannel读取PackageManager事实；Kotlin以后台IO校验私有缓存路径、目标包名、递增版本和当前签名证书，再在主线程调起系统授权或安装器。
 - `update/manifest.dart`对原始清单验Ed25519签名后才解析；签名按原始清单SHA256寻址，发布中途不会混配。下载地址限同源，禁止重定向。

@@ -197,6 +197,7 @@
   "packages/desktop/test/pairedDeviceRelayReceipt.test.ts",
   "packages/desktop/test/fenjueUpdateSignature.test.ts",
   "packages/desktop/test/linuxDebInstallRelay.test.ts",
+  "packages/desktop/test/mobileSessionEndpoints.test.ts",
   "packages/desktop/test/sourceServerReleaseLayout.test.ts",
   "packages/desktop/test/manifestUpdateRequestMode.test.ts",
   "packages/desktop/test/projectSidebarDeviceView.test.ts"
