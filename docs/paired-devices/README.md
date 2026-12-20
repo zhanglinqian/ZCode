@@ -518,7 +518,8 @@ hello 已接收但连接尚未返回给 owner 的阶段，流仍可能关闭（�
 - **合同测试**：TypeScript [pairedDevicesContractVectors.test.ts](../../packages/desktop/test/pairedDevicesContractVectors.test.ts)（26 条，在工程回归清单内）与 Go [contract_vectors_test.go](../../services/device-relay/contract_vectors_test.go)（3 个顶层 / 10 个子测试，随 `go test main.go main_test.go contract_vectors_test.go` 运行）读同一份文件。改任一端的线格式、签名载荷或校验规则前，先改样例并让两端同时通过。
 - **钉住的现行边界**：`productId` 不进入签名载荷，篡改后签名仍有效；`clientRole` 与 `displayName` 受签名保护；LAN 回执带批准端 `productId`、中继回执不带；中继 `requester` 结构体无 `productId` 字段；手机申请不带 `productId`，焚诀门禁因此拒绝。
 - **首跑发现（方案 §8.4 D11）**：对 `platform=android` 且无 `clientRole` 的申请，Go 的签名函数直接返回不合法，TypeScript 的签名函数返回 v1 载荷且验签通过，拒绝只在 [LAN acceptor](../../packages/desktop/src/main/paired-devices/inboundAcceptor.ts) 的调用方检查里。运行时两条路径都拒绝，但门禁不在签名函数内，单独复用它做校验会漏掉。样例的 `checks.signatureValid` 按语言记录这一差异。
-- **未做**：Dart 侧合同测试与 LAN/中继共用申请构造（待确认是否在本步合并）；错误分类与代次尚无规格；§8.2 故障边界未转成可重复验收。
+- **Dart 侧（2026-12-20 补）**：[contract_vectors_test.dart](../../apps/fenjue-mobile/test/paired/contract_vectors_test.dart) 读同一份样例，用样例的公开种子构造身份，断言申请对象 `jsonEncode` 后与样例逐字节相同、签名值相同——三端的 Ed25519 实现对同一载荷签出同一结果，至此有三份证据。LAN 与中继两处手写的申请构造合并为 [pairing_request.dart](../../apps/fenjue-mobile/lib/paired/pairing_request.dart)，行为等价：外层信封的键、事件顺序均未变；`requestedAt` 的取值从「签名之后」变为「签名之前」，该字段不进签名、无任何一端校验新鲜度，无可观察影响。运行：在 `apps/fenjue-mobile` 下 `flutter test`（此前该工程没有测试目录）。
+- **未做**：错误分类与代次仍是提案（§10、§11）。
 
 ### 2026-12-19：Main 入口等价抽取（§7.3.1「Main 侧配对服务的落点」）
 

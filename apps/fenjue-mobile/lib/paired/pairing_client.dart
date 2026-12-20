@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 import 'identity.dart';
 import 'pairing_code.dart';
+import 'pairing_request.dart';
 import 'relay_transport.dart';
 
 String newRequestId() {
@@ -29,24 +30,13 @@ Future<Map<String, dynamic>> requestRelayPairing({
   if (identity.deviceId == code.deviceId) throw StateError('不能配对本机');
   final requestId = newRequestId();
   final pairRequestId = newRequestId();
-  final requester = <String, Object>{
-    'deviceId': identity.deviceId,
-    'displayName': displayName,
-    'platform': 'android',
-    'appVersion': appVersion,
-    'publicKey': identity.publicKey,
-    'clientRole': 'controller',
-  };
-  final signature = await identity.sign(
-    [
-      'zcode-paired-pair/v2',
-      identity.deviceId,
-      displayName,
-      'android',
-      appVersion,
-      identity.publicKey,
-      'controller',
-    ].join('\n'),
+  final request = await buildPairingRequest(
+    identity: identity,
+    displayName: displayName,
+    appVersion: appVersion,
+    pairRequestId: pairRequestId,
+    requestedAt: DateTime.now().millisecondsSinceEpoch,
+    pairingToken: code.token,
   );
   final result = Completer<Map<String, dynamic>>();
   late final StreamSubscription<Map<String, dynamic>> subscription;
@@ -95,13 +85,7 @@ Future<Map<String, dynamic>> requestRelayPairing({
       'type': 'pair-request',
       'requestId': requestId,
       'code': shortCode,
-      'request': {
-        'pairRequestId': pairRequestId,
-        'requester': requester,
-        'requestedAt': DateTime.now().millisecondsSinceEpoch,
-        'signature': signature,
-        'pairingToken': code.token,
-      },
+      'request': request,
     });
     return await result.future.timeout(const Duration(seconds: 70));
   } finally {

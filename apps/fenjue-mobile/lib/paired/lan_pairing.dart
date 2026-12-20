@@ -4,6 +4,7 @@ import 'frame_codec.dart';
 import 'identity.dart';
 import 'pairing_client.dart' show newRequestId;
 import 'pairing_code.dart';
+import 'pairing_request.dart';
 
 /// null只表示申请没有送达且所有直连地址不可达；发送申请后收到过对端字节的任何失败均抛出。
 Future<Map<String, dynamic>?> requestLanPairing({
@@ -80,34 +81,18 @@ Future<Map<String, dynamic>?> requestLanPairing({
     },
   );
   try {
-    final signature = await identity.sign(
-      [
-        'zcode-paired-pair/v2',
-        identity.deviceId,
-        displayName,
-        'android',
-        appVersion,
-        identity.publicKey,
-        'controller',
-      ].join('\n'),
+    final request = await buildPairingRequest(
+      identity: identity,
+      displayName: displayName,
+      appVersion: appVersion,
+      pairRequestId: requestId,
+      requestedAt: DateTime.now().millisecondsSinceEpoch,
+      pairingToken: code.token,
     );
     stream.write(
       encodeFrame({
         'type': 'pair-request',
-        'request': {
-          'pairRequestId': requestId,
-          'requester': {
-            'deviceId': identity.deviceId,
-            'displayName': displayName,
-            'platform': 'android',
-            'appVersion': appVersion,
-            'publicKey': identity.publicKey,
-            'clientRole': 'controller',
-          },
-          'requestedAt': DateTime.now().millisecondsSinceEpoch,
-          'signature': signature,
-          'pairingToken': code.token,
-        },
+        'request': request,
         'code': code.toLanPairingCode(),
       }),
     );
