@@ -5,8 +5,9 @@
 >
 > **状态（2026-12-16）：已上线。** 桶 `fenjue-dist` 已建（匿名只读策略）、nginx 80 已切
 > `proxy_pass`、18G 历史（286 对象）已迁移且哈希全等校验通过、写侧 `stage→upload→seal`
-> dry-run 端到端通过。切换记录见并存方案 §9.7。当前发布服务凭据暂用 RustFS 容器 root key，
-> 独立凭据待建；中枢殿 `/var/www/fenjue-releases` 保留只读作为回退。
+> dry-run 端到端通过。切换记录见并存方案 §9.7。发布服务使用专用凭据（RustFS IAM 用户，挂
+> `fenjue-publisher` 策略，只对 `fenjue-dist` 桶可读写；2026-12-16 建立，2026-12-20 轮换，步骤见
+> 文末「凭据轮换」），不使用容器 root key；中枢殿 `/var/www/fenjue-releases` 保留只读作为回退。
 
 ## config.json 的 `Store` 段
 
@@ -28,7 +29,7 @@
 | `Bucket` | 发版桶（`fenjue-dist`，同时承载稳定版与预览版；桶根与公网 URL 根一一对应） |
 | `Prefix` | 可选对象前缀，默认空 |
 | `Region` | SigV4 区域，RustFS 可留空/用 `us-east-1` |
-| `AccessKey` / `SecretKey` | 访问凭据；**不要提交到仓库**，只放在中枢殿 `/etc/fenjue-publisher/config.json` |
+| `AccessKey` / `SecretKey` | 访问凭据（专用 IAM 用户，非 root key）；**不要提交到仓库**，只放在中枢殿 `/etc/fenjue-publisher/config.json`（`0640 root:fenjue-publisher`，2026-12-20 核实并修正了此前 `644 root:root` 的偏差） |
 | `Insecure` | 允许 http 端点（内网 RustFS 未启用 TLS 时置 true） |
 
 `config.json` 权限保持 `root:fenjue-publisher 0640`（服务账户可读，含凭据后不可放宽）。
@@ -166,3 +167,17 @@ curl -sS -X PUT --data-binary x -o /dev/null -w "put=%{http_code}\n" "$B/evil.tx
 - `/stage`：桶内已有 `.sealed.json` 时返回 409。
 - 暂存（`Root`）仍在本地盘；上传分片与容量准入按本地盘计算。
 - 验证：`go test ./...` 应在 Linux 环境运行（`capacity_unix.go` 依赖 `syscall.Statfs`）；新增的 `store_test.go` 可用 `go test -run 'TestJoinStoreKey|TestAWSURIEncode|TestS3StoreRoundTrip|TestSealCandidateToStore' .` 单独验证。
+
+## 凭据轮换（2026-12-20 实操）
+
+专用凭据一旦泄露即轮换，顺序是「先建新 → 验新 → 切换 → 再删旧」，任何一步失败都保持旧配置可用：
+
+1. 在中枢殿放一份 `mc`（本机从 `github.com/minio/mc/releases` 下载 Linux 版并核对官方 `.sha256sum` 后 scp 到 `/root/bin`；中枢殿直连 GitHub 与 dl.min.io 都不稳定），RustFS 1.0.7 兼容 `mc admin`，自身没有 `admin` 子命令。
+2. 用 root key（在中枢殿的 `config.json.bak-rootkey-*` 里，就地读入 `MC_HOST` 环境变量，不打印）建新用户并挂同一条策略：`mc admin user add` → `mc admin policy attach local fenjue-publisher --user <新用户>`。
+3. 用新凭据验证：`mc stat` 封存标记、`mc ls`、往桶里写一个探针对象再删掉。
+4. 备份 `/etc/fenjue-publisher/config.json` 后写入新凭据，同步 `/root/.rclone-fenjue.conf`，`systemctl restart fenjue-publisher.socket fenjue-publisher.service`。
+5. `mc admin user remove` 删旧用户，确认旧凭据报「Access Key Id 不存在」。
+6. 用发布器对当前版本做一次幂等 `promote`（`-expected` 取当前入口摘要），证明运行中的服务到对象存储的写链路正常。
+7. 删除 `mc`、临时凭据文件与 `~/.mc`。
+
+注意：RustFS 镜像的 `--help` 会把 `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` 的环境变量默认值原样打印出来，`docker exec rustfs rustfs admin --help` 这类命令会泄露 root key；查用法时把输出过滤掉再显示。
