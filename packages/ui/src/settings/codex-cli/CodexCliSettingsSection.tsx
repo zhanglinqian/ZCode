@@ -5,7 +5,7 @@ import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 export function CodexCliSettingsSection() {
   const { intl } = useZCodeIntl();
   const t = (key: string) => intl.formatMessage({ id: `settings.codex.${key}` });
-  const { version, catalog } = useCodexManagement();
+  const { version, catalog, change, pending, failure: changeError } = useCodexManagement();
   const runtime = version.result?.kind === "version" ? version.result : undefined;
   const release = runtime?.release;
   const result = catalog.result?.kind === "catalog" ? catalog.result : undefined;
@@ -27,7 +27,7 @@ export function CodexCliSettingsSection() {
             data-testid="codex-check"
             variant="outline"
             size="sm"
-            disabled={version.busy}
+            disabled={version.busy || !!pending}
             onClick={() => void version.read("check")}
           >
             {t(version.busy ? "loading" : "check")}
@@ -54,6 +54,41 @@ export function CodexCliSettingsSection() {
             </p>
           </div>
         )}
+        {runtime?.generation !== undefined && (
+          <div className="flex flex-wrap items-center gap-2">
+            {release?.status === "update" && (
+              <Button
+                size="sm"
+                data-testid="codex-install"
+                disabled={!!pending || version.busy}
+                onClick={() =>
+                  void change({
+                    action: "install",
+                    generation: runtime.generation!,
+                    version: release.version,
+                  })
+                }
+              >
+                {t(runtime.source === "managed" ? "upgrade" : "install")}
+              </Button>
+            )}
+            {runtime.source === "managed" && (
+              <Button
+                size="sm"
+                variant="outline"
+                data-testid="codex-rollback"
+                disabled={!!pending || version.busy}
+                onClick={() => void change({ action: "rollback", generation: runtime.generation! })}
+              >
+                {t("rollback")}
+              </Button>
+            )}
+            {pending && (
+              <span role="status">{t(pending === "install" ? "installing" : "rollingBack")}</span>
+            )}
+          </div>
+        )}
+        {changeError && <p role="alert">{t(changeError)}</p>}
         {version.error && <p role="alert">{t(version.error)}</p>}
         <p className="text-remote-foreground-muted">{t("bundled")}</p>
       </section>
@@ -66,7 +101,7 @@ export function CodexCliSettingsSection() {
             data-testid="codex-refresh"
             variant="outline"
             size="sm"
-            disabled={catalog.busy}
+            disabled={catalog.busy || !!pending}
             onClick={() => void catalog.read("refresh", true)}
           >
             {t(catalog.busy ? "loading" : "refresh")}

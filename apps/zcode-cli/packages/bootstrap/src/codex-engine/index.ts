@@ -336,4 +336,5 @@ export type {
   CodexModelCatalogReader,
 } from "./model-catalog.js";
 
+export { changeCodexRuntime } from "./runtime-management.js";
 export { readCodexVersion } from "./runtime-info.js";

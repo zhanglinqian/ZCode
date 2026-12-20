@@ -156,12 +156,18 @@ async function probe(root: string, checkFiles = false) {
     throw new Error("Incompatible Codex runtime");
 }
 
-export async function installCodexRuntime(version: string, signal?: AbortSignal) {
+export async function installCodexRuntime(
+  version: string,
+  signal?: AbortSignal,
+  expected?: number,
+) {
   const bundle = desktopBundle();
   await resolveBundle(bundle);
   const store = runtimeStore();
   await mkdir(store, { recursive: true, mode: 0o700 });
   const before = await readSelection(store);
+  if (expected !== undefined && before.generation !== expected)
+    throw new Error("Stale Codex selection");
   const archive = await downloadCodexArchive(version, store, { signal });
   const stage = dirname(archive);
   try {
@@ -176,10 +182,12 @@ export async function installCodexRuntime(version: string, signal?: AbortSignal)
   }
 }
 
-export async function rollbackCodexRuntime() {
+export async function rollbackCodexRuntime(expected?: number) {
   const bundle = desktopBundle();
   const store = runtimeStore();
   const before = await readSelection(store);
+  if (expected !== undefined && before.generation !== expected)
+    throw new Error("Stale Codex selection");
   if (!before.generation) throw new Error("No previous Codex runtime");
   await probe(
     before.previous ? join(store, before.previous, "runtime") : bundle,

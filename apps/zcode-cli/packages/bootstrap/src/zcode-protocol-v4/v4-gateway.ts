@@ -367,7 +367,7 @@ export interface V4GatewayHost {
    */
   getCodexModels?(): Promise<CodexModelCatalog | null> | CodexModelCatalog | null;
   /** 本机管理查询与订阅共享目录所有者，不写入会话设置。 */
-  manageCodex?(action: CodexManagementParams["action"]): Promise<CodexManagementResult>;
+  manageCodex?(params: CodexManagementParams): Promise<CodexManagementResult>;
   readBackgroundBashOutput?(sessionId: string, workId: string): Promise<BackgroundBashOutputResult>;
   /** 执行 accepted 命令的副作用；返回值进 ACK.result（fork/createSession 带 sessionId）。 */
   executeCommand(
@@ -1654,9 +1654,9 @@ export class ConversationV4Gateway {
     return (await this.host.getWorkspaceConfig(workspaceId)) ?? null;
   }
 
-  async manageCodex({ action }: CodexManagementParams): Promise<CodexManagementResult> {
+  async manageCodex(params: CodexManagementParams): Promise<CodexManagementResult> {
     if (!this.host.manageCodex || this.disposed) return { kind: "error", reason: "unsupported" };
-    const result = await this.host.manageCodex(action);
+    const result = await this.host.manageCodex(params);
     if (result.kind === "catalog") this.publishCodexCatalog(result.catalog);
     return result;
   }

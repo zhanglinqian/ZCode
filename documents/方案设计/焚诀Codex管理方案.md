@@ -1,6 +1,6 @@
 # 焚诀 Codex CLI 管理方案
 
-> 2026-12-20 · 审查基线 `e211784b` · 第一阶段已实现，部分场景待实机验收。第二阶段已实现下载、验签及本机安装回滚内核，设置页写操作待接入。现行行为见 [Codex 引擎规格](../../apps/zcode-cli/docs/design/v2/codex-engine.md)、[适配器合同](../../apps/zcode-cli/packages/bootstrap/src/codex-engine/CONTRACT.md)和[会话内切换方案](./Codex会话内双向切换方案.md)。
+> 2026-12-20 · 审查基线 `e211784b` · 第一阶段已实现，部分场景待实机验收。第二阶段已接入本机安装、升级和回滚，验收范围见 §4.3。现行行为见 [Codex 引擎规格](../../apps/zcode-cli/docs/design/v2/codex-engine.md)、[适配器合同](../../apps/zcode-cli/packages/bootstrap/src/codex-engine/CONTRACT.md)和[会话内切换方案](./Codex会话内双向切换方案.md)。
 
 焚诀已内置 Codex CLI。用户需要在设置中确认焚诀实际调用的版本，并让当前 Codex 可见的新模型出现在会话选择器中。第一阶段提供本机版本检查和模型同步，第二阶段集中实现安装、配置、账号、执行策略与远程管理。
 
@@ -143,3 +143,11 @@ CLI 的 codex-engine 模块独占候选归档。输入是已检查的稳定版�
 首次探测发现 0.179.0 在实时与本地目录中为部分模型新增 persistent，旧解析器拒绝整个目录。两路适配层现在仅排除尚不能提交的该档位，默认档位仍严格校验。执行策略未变。安装依赖系统 tar，缺失或清单格式不受支持时拒绝切换。
 
 全程联网安装另跑两次，均在归档下载阶段触发 180 秒超时，未完成一轮连续联网安装。上面的实包回放结果仅覆盖分段链路。
+
+### 4.3 设置页安装、升级与回滚
+
+复用设置页、useCodexManagement、管理 RPC 和 §4.2 选择记录。ServiceCollection 默认封闭两条管理写路径，仅 windowHostAttachmentRpcPolicy 的本机桌面连接显式开放。Host 只向一个 CLI 提交写入。Gateway 透传严格参数，CLI 管理模块校验目标与代次。设置页负责操作中状态和失败提示。事件顺序及超时策略见引擎规格。重新打开页面从当前版本记录恢复，断线不重放写请求。
+
+慢网处理采用 2 MiB Range 分段，最多四段并行，按顺序合并校验。首段返回 200 时沿用完整响应流。60 秒无数据或累计 30 分钟终止。CLI 四组 53 项通过，跳过独立联网下载单项，安装测试使用真实归档回放。服务通道探针覆盖 Task、Agent 的本机放行与缺省拒绝，未进行配对设备实机验证。
+
+2026-12-21，macOS arm64 隔离 Desktop E2E 开启 FENJUE_E2E_CODEX_REGISTRY=1 和 FENJUE_E2E_CODEX_INSTALL=1，真实检查官方稳定版、联网安装、核对版本、回滚到原内置版本、同步模型并核对新任务选择器，1/1 通过（用例 3 分 38 秒）。报告位于 packages/desktop/.e2e-artifacts/desktop-e2e-20261220162547919-p47390-3f4081d028d40b8b/summary.md。独立版升级到另一个独立版、跨窗口、Windows、Linux 及签名包仍待验收。

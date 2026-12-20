@@ -3,7 +3,7 @@ import type { CodexManagementParams, CodexManagementResult } from "@zcode/shared
 import { logger } from "@/logger.js";
 import { useBaseWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
 
-type Action = CodexManagementParams["action"];
+type Action = "version" | "check" | "catalog" | "refresh";
 type Result = CodexManagementResult;
 const channelName = "fenjue-codex-catalog-refresh";
 
@@ -75,13 +75,45 @@ function useQuery(initial: "version" | "catalog") {
 export function useCodexManagement() {
   const version = useQuery("version");
   const catalog = useQuery("catalog");
+  const { zcodeTaskService, broadcastService } = useBaseWorkspaceServices();
   const refresh = catalog.read;
+  const readVersion = version.read;
+  const [pending, setPending] = useState<"install" | "rollback">();
+  const [failure, setFailure] = useState<string>();
+  const change = async (params: Extract<CodexManagementParams, { generation: number }>) => {
+    setPending(params.action);
+    setFailure(undefined);
+    try {
+      const result = await zcodeTaskService.manageCodex?.(params);
+      if (result?.kind !== "version") {
+        setFailure(result?.kind === "error" ? result.reason : "unsupported");
+        if (result?.kind === "error" && result.reason === "changed") await readVersion("version");
+        return;
+      }
+      // 即使设置页已关闭也通知其他窗口，版本提交由 CLI 持有。
+      await Promise.all([
+        readVersion("version"),
+        refresh("refresh"),
+        broadcastService
+          .send({ channel: channelName, payload: null })
+          .catch(() => setFailure("broadcast")),
+      ]);
+    } catch {
+      setFailure("unavailable");
+      await readVersion("version");
+    } finally {
+      setPending(undefined);
+    }
+  };
   useEffect(() => {
-    const listener = () => void refresh("refresh");
+    const listener = () => {
+      void readVersion("version");
+      void refresh("refresh");
+    };
     listeners.add(listener);
     return () => {
       listeners.delete(listener);
     };
-  }, [refresh]);
-  return { version, catalog };
+  }, [refresh, readVersion]);
+  return { version, catalog, change, pending, failure };
 }

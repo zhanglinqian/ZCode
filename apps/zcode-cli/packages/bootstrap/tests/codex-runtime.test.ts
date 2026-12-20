@@ -96,6 +96,39 @@ describe("Codex runtime archive", () => {
       expect(() => verify({ ...metadata, ...change })).toThrow();
   });
 
+  it("validates each range and assembles it in order", async () => {
+    const { archiveBody } = await import("../src/codex-engine/runtime-archive.js");
+    const read = async () => {
+      const chunks = [];
+      for await (const chunk of archiveBody(
+        metadata.dist.tarball,
+        new AbortController().signal,
+        () => {},
+        2,
+      ))
+        chunks.push(chunk);
+      return Buffer.concat(chunks).toString();
+    };
+    const segment = (data: string, range: string) =>
+      new Response(data, { status: 206, headers: { "Content-Range": "bytes " + range } });
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(segment("ab", "0-1/5"))
+      .mockResolvedValueOnce(segment("cd", "2-3/5"))
+      .mockResolvedValueOnce(segment("e", "4-4/5"));
+    vi.stubGlobal("fetch", request);
+    try {
+      expect(await read()).toBe("abcde");
+      expect(request.mock.calls[2]![1].headers.Range).toBe("bytes=4-4");
+      for (const bad of [segment("cd", "1-2/4"), segment("c", "2-3/4"), new Response("abcd")]) {
+        request.mockResolvedValueOnce(segment("ab", "0-1/4")).mockResolvedValueOnce(bad);
+        await expect(read()).rejects.toThrow(/range/i);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(["broken", "interrupted"])("discards a %s download", async (mode) => {
     const root = await mkdtemp(join(tmpdir(), "codex-download-"));
     const request = vi.fn().mockResolvedValueOnce(Response.json(metadata));
@@ -141,7 +174,7 @@ describe("Codex runtime archive", () => {
         await rm(root, { recursive: true });
       }
     },
-    190000,
+    31 * 60_000,
   );
 });
 
@@ -206,7 +239,12 @@ describe("managed Codex runtime", () => {
             url.endsWith(".tgz") ? new Response(await openAsBlob(fixture)) : request(url, options),
           );
         }
-        await installCodexRuntime("0.179.0");
+        const { changeCodexRuntime } = await import("../src/codex-engine/runtime-management.js");
+        expect(await changeCodexRuntime({ action: "rollback", generation: 7 })).toEqual({
+          kind: "error",
+          reason: "changed",
+        });
+        await installCodexRuntime("0.179.0", undefined, 0);
         const installed = await resolveCodexRuntime();
         expect(installed.executable.startsWith(base)).toBe(true);
         expect(await readCodexVersion(false)).toMatchObject({
@@ -220,28 +258,50 @@ describe("managed Codex runtime", () => {
             clientInfo: { name: "rollback_test", version: "1" },
           });
           active.send({ method: "initialized" });
-          await rollbackCodexRuntime();
-          expect(await resolveCodexRuntime()).toEqual(bundled);
+          expect(await changeCodexRuntime({ action: "rollback", generation: 1 })).toMatchObject({
+            kind: "version",
+            source: "bundle",
+            generation: 2,
+          });
+          expect(await resolveCodexRuntime()).toEqual({ ...bundled, generation: 2 });
           expect((await active.request("model/list", {})).data.length).toBeGreaterThan(0);
           expect((await stat(installed.executable)).isFile()).toBe(true);
         } finally {
           await active.close();
         }
         await rollbackCodexRuntime();
-        expect(await resolveCodexRuntime()).toEqual(installed);
+        expect(await resolveCodexRuntime()).toEqual({ ...installed, generation: 3 });
         await rollbackCodexRuntime();
         await writeFile(
           join(installed.additionalPath!, process.platform === "win32" ? "rg.exe" : "rg"),
           "damaged",
         );
         await expect(rollbackCodexRuntime()).rejects.toThrow(/integrity/);
-        expect(await resolveCodexRuntime()).toEqual(bundled);
+        expect(await resolveCodexRuntime()).toEqual({ ...bundled, generation: 4 });
       } finally {
         vi.unstubAllGlobals();
         vi.unstubAllEnvs();
         await rm(base, { recursive: true });
       }
     },
-    270000,
+    35 * 60_000,
   );
+});
+
+it("keeps a progressing download alive beyond three minutes but stops a stalled one", async () => {
+  const { downloadDeadline } = await import("../src/codex-engine/runtime-archive.js");
+  vi.useFakeTimers();
+  const deadline = downloadDeadline();
+  try {
+    for (let i = 0; i < 8; i++) {
+      vi.advanceTimersByTime(30000);
+      deadline.progress();
+    }
+    expect(deadline.signal.aborted).toBe(false);
+    vi.advanceTimersByTime(60001);
+    expect(deadline.signal.aborted).toBe(true);
+  } finally {
+    deadline.dispose();
+    vi.useRealTimers();
+  }
 });

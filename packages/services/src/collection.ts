@@ -1,3 +1,4 @@
+import { ServiceChannels } from "@zcode/shared";
 import { ProxyChannel, type IChannelServer } from "@zcode/rpc";
 import type { ServiceDescriptor } from "./descriptors.js";
 import { ICredentialService, scopeCredentialServiceForRpc } from "./credential/credential.js";
@@ -5,6 +6,7 @@ import { ICredentialService, scopeCredentialServiceForRpc } from "./credential/c
 export interface ServiceExposurePolicy {
   readonly allowedChannels?: ReadonlySet<string>;
   /** 仅本机 Desktop MessagePort 的发布点可显式开启；网络/远端发布默认拒绝。 */
+  readonly codexManagement?: "local-desktop";
   readonly credentialStoreRecovery?: "local-desktop";
 }
 
@@ -50,10 +52,19 @@ export class ServiceCollection {
               exposurePolicy?.credentialStoreRecovery === "local-desktop",
             )
           : selected;
-      server.registerChannel(
-        channelName,
-        ProxyChannel.fromService(exposed as Record<string, unknown>),
-      );
+      const channel = ProxyChannel.fromService(exposed);
+      // Task 与 Agent 都能路由管理命令。只允许本机桌面连接，避免配对端借任一路径写入。
+      if (
+        exposurePolicy?.codexManagement !== "local-desktop" &&
+        (channelName === ServiceChannels.ZCodeTask || channelName === ServiceChannels.ZCodeAgent)
+      ) {
+        const call = channel.call;
+        channel.call = (ctx, command, args) =>
+          command === "manageCodex"
+            ? Promise.reject(new Error("Local desktop required"))
+            : call(ctx, command, args);
+      }
+      server.registerChannel(channelName, channel);
     }
   }
 }

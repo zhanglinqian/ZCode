@@ -21,7 +21,10 @@ describe("本机 Codex CLI 管理", () => {
     await browser.waitUntil(async () => /\d+\.\d+\.\d+/.test(await version.getText()), {
       timeout: 30000,
     });
-    if (process.env.FENJUE_E2E_CODEX_REGISTRY === "1") {
+    if (
+      process.env.FENJUE_E2E_CODEX_REGISTRY === "1" ||
+      process.env.FENJUE_E2E_CODEX_INSTALL === "1"
+    ) {
       const check = $('[data-testid="codex-check"]');
       await check.waitForEnabled();
       await check.click();
@@ -38,6 +41,30 @@ describe("本机 Codex CLI 管理", () => {
       );
       if (await alert.isDisplayed()) throw new Error(await alert.getText());
       await $('[data-testid="codex-release"]').waitForDisplayed({ timeout: 20000 });
+    }
+    if (process.env.FENJUE_E2E_CODEX_INSTALL === "1") {
+      const original = await version.getText();
+      const target = (await $('[data-testid="codex-release"]').getText()).match(
+        /\d+\.\d+\.\d+/u,
+      )?.[0];
+      if (!target) throw new Error("Missing stable release");
+      const failure = $(
+        '[data-settings-search-id="settings.codex.title"] section:first-of-type [role="alert"]',
+      );
+      await clickTestIdByDom("codex-install");
+      await browser.waitUntil(
+        async () =>
+          (await failure.isDisplayed()) ||
+          ((await version.getText()).startsWith(target + " ") &&
+            (await $('[data-testid="codex-rollback"]').isEnabled())),
+        { timeout: 34 * 60_000, interval: 1000 },
+      );
+      if (await failure.isDisplayed()) throw new Error(await failure.getText());
+      await clickTestIdByDom("codex-rollback");
+      await browser.waitUntil(async () => (await version.getText()) === original, {
+        timeout: 40000,
+      });
+      await $('[data-testid="codex-refresh"]').waitForEnabled({ timeout: 30000 });
     }
     const list = $('[data-testid="codex-models"]');
     await list.waitForDisplayed({ timeout: 30000 });

@@ -106,14 +106,20 @@ export function parseWorkspaceConfigTopic(topic: string): string | null {
 }
 
 // 管理信息单独查询，避免旧接收方拒绝带扩展字段的严格模型条目。
-export const codexManagementParamsSchema = z.object({
-  action: z.enum(["version", "check", "catalog", "refresh"]),
-}).strict();
+const generation = z.number().int().nonnegative().safe();
+export const codexManagementParamsSchema = z.union([
+  z.object({
+    action: z.enum(["version", "check", "catalog", "refresh"]),
+  }).strict(),
+  z.object({ action: z.literal("install"), generation, version: z.string().regex(/^\d+\.\d+\.\d+$/u) }).strict(),
+  z.object({ action: z.literal("rollback"), generation }).strict(),
+]);
 export type CodexManagementParams = z.infer<typeof codexManagementParamsSchema>;
 export const codexManagementResultSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("version"),
     version: z.string().min(1),
+    generation: generation.optional(),
     source: z.enum(["bundle", "managed", "override", "path"]),
     release: z.object({
       version: z.string().min(1),
@@ -128,6 +134,6 @@ export const codexManagementResultSchema = z.discriminatedUnion("kind", [
     stale: z.boolean(),
     failure: z.enum(["timeout", "unavailable", "changed"]).optional(),
   }).strict(),
-  z.object({ kind: z.literal("error"), reason: z.enum(["runtime", "registry", "unsupported"]) }).strict(),
+  z.object({ kind: z.literal("error"), reason: z.enum(["runtime", "registry", "unsupported", "changed", "installFailed", "rollbackFailed"]) }).strict(),
 ]);
 export type CodexManagementResult = z.infer<typeof codexManagementResultSchema>;

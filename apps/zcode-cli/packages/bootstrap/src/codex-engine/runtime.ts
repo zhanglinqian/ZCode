@@ -23,7 +23,12 @@ export async function resolveCodexRuntime(
     platform?: NodeJS.Platform;
     arch?: string;
   } = {},
-): Promise<{ executable: string; additionalPath?: string; managed?: boolean }> {
+): Promise<{
+  executable: string;
+  additionalPath?: string;
+  managed?: boolean;
+  generation?: number;
+}> {
   const env = input.env ?? process.env;
   const override = env.ZCODE_CODEX_BIN?.trim();
   if (override) return { executable: override };
@@ -32,11 +37,12 @@ export async function resolveCodexRuntime(
   const platform = input.platform ?? process.platform;
   const arch = input.arch ?? process.arch;
   const store = runtimeStore(env, platform, arch);
-  const { current } = await readSelection(store);
-  if (!current) return resolveBundle(root, platform, arch);
+  const { current, generation } = await readSelection(store);
+  if (!current) return { ...(await resolveBundle(root, platform, arch)), generation };
   return {
     ...(await resolveBundle(join(store, current, "runtime"), platform, arch)),
     managed: true,
+    generation,
   };
 }
 
