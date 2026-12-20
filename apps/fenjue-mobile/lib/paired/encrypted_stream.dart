@@ -192,38 +192,59 @@ class EncryptedDeviceStream {
 
   void _startHeartbeat() {
     _clock.start();
-    final random = Random.secure();
-    _heartbeat = Timer.periodic(const Duration(seconds: 10), (_) {
-      if (_closed) return;
-      final now = _clock.elapsedMilliseconds;
-      if (_pendingHeartbeatNonce != null) {
-        // TCP黑洞不会产生EOF；用连接心跳检测静默失联。传输中有字节则允许大帧继续排空。
-        if (now - _pingSentAt >= 20000 && now - _lastReceivedAt >= 20000) {
-          _fail(StateError('设备心跳超时'));
-        }
-        return;
+    _heartbeat = Timer.periodic(
+      const Duration(seconds: 10),
+      (_) => _heartbeatTick(Random.secure()),
+    );
+  }
+
+  /// App 从后台回到前台时调用。切回前台不再主动断开连接（2026-12-20 起），连接是否
+  /// 失效交给心跳判定；这里只是让判定尽早开始，而不是最多再等一个心跳周期。
+  ///
+  /// 有待应答的 ping 时保留它、只把计时起点刷新到当前：pong 的 nonce 必须与待应答的
+  /// ping 一致，否则按非法应答关闭连接——若在这里换一个新 nonce，后台前那个 ping 迟到的
+  /// pong 会把还活着的连接判死。刷新计时同时消除了「刚好在 ping 未应答时切后台，恢复后
+  /// 第一拍按后台前的时间戳立刻判死」的边界。
+  void onForeground() {
+    // 心跳在握手完成后才启动；握手未完成时不发送，避免把未就绪当成失败。
+    if (_heartbeat == null) return;
+    if (_pendingHeartbeatNonce != null) {
+      _pingSentAt = _clock.elapsedMilliseconds;
+      return;
+    }
+    _heartbeatTick(Random.secure());
+  }
+
+  void _heartbeatTick(Random random) {
+    if (_closed) return;
+    final now = _clock.elapsedMilliseconds;
+    if (_pendingHeartbeatNonce != null) {
+      // TCP黑洞不会产生EOF；用连接心跳检测静默失联。传输中有字节则允许大帧继续排空。
+      if (now - _pingSentAt >= 20000 && now - _lastReceivedAt >= 20000) {
+        _fail(StateError('设备心跳超时'));
       }
-      final nonce = List.generate(
-        16,
-        (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
-      ).join();
-      _pendingHeartbeatNonce = nonce;
-      _pingSentAt = now;
-      unawaited(
-        send(
-          Uint8List.fromList(
-            utf8.encode(
-              jsonEncode({
-                'zcode_type': 'paired-device-session-ping',
-                'nonce': nonce,
-              }),
-            ),
+      return;
+    }
+    final nonce = List.generate(
+      16,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    _pendingHeartbeatNonce = nonce;
+    _pingSentAt = now;
+    unawaited(
+      send(
+        Uint8List.fromList(
+          utf8.encode(
+            jsonEncode({
+              'zcode_type': 'paired-device-session-ping',
+              'nonce': nonce,
+            }),
           ),
-        ).catchError((Object error) {
-          _fail(error);
-        }),
-      );
-    });
+        ),
+      ).catchError((Object error) {
+        _fail(error);
+      }),
+    );
   }
 
   Future<void> send(Uint8List bytes) {

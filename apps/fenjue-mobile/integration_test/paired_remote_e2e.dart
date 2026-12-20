@@ -433,6 +433,7 @@ void main() {
     }
     await controller.runJavaScript('''
       window.__mobileReadyCount = 0;
+      window.__mobileClosedCount = 0;
       window.__mobileBridgeTrace = [];
       const originalStringify = JSON.stringify;
       JSON.stringify = function(value, ...args) {
@@ -444,8 +445,14 @@ void main() {
       };
       window.addEventListener('fenjue-native', event => {
         if (event.detail.type === 'ready') window.__mobileReadyCount++;
+        if (event.detail.type === 'closed') window.__mobileClosedCount++;
       });
     ''');
+    final readyBeforeResume = int.parse(
+      (await controller.runJavaScriptReturningResult(
+        'window.__mobileReadyCount',
+      )).toString(),
+    );
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
@@ -457,27 +464,43 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     expect(tester.binding.framesEnabled, isTrue);
     await tester.pump();
-    final recoveryDeadline = DateTime.now().add(const Duration(seconds: 60));
-    var recovered = false;
-    while (!recovered && DateTime.now().isBefore(recoveryDeadline)) {
+    // 切回前台不再主动断开（docs/mobile/flutter-android-implementation.md「前后台恢复规则」）：
+    // 原连接保持，只有原生心跳判定失联才会出现 closed 并重连。这里在原重连窗口内观察，
+    // 断言没有新的 closed、没有新的 generation，页面仍停在任务首页。
+    final settleDeadline = DateTime.now().add(const Duration(seconds: 20));
+    String body = '';
+    while (DateTime.now().isBefore(settleDeadline)) {
       await tester.pump();
       await Future<void>.delayed(const Duration(seconds: 1));
-      final count = await controller.runJavaScriptReturningResult(
-        'window.__mobileReadyCount',
-      );
-      final body = await controller.runJavaScriptReturningResult(
+      body = (await controller.runJavaScriptReturningResult(
         'document.body.innerText',
-      );
-      recovered =
-          int.tryParse(count.toString()) != null &&
-          int.parse(count.toString()) > 0 &&
-          (body.toString().contains('新建任务') ||
-              body.toString().contains('New task'));
+      )).toString();
+      if (body.contains('新建任务') || body.contains('New task')) break;
     }
+    final readyAfterResume = int.parse(
+      (await controller.runJavaScriptReturningResult(
+        'window.__mobileReadyCount',
+      )).toString(),
+    );
+    final closedAfterResume = int.parse(
+      (await controller.runJavaScriptReturningResult(
+        'window.__mobileClosedCount',
+      )).toString(),
+    );
     expect(
-      recovered,
+      closedAfterResume,
+      0,
+      reason: 'Resume must keep the existing connection: no closed event',
+    );
+    expect(
+      readyAfterResume,
+      readyBeforeResume,
+      reason: 'Resume must not open a new generation while the link is alive',
+    );
+    expect(
+      body.contains('新建任务') || body.contains('New task'),
       isTrue,
-      reason: 'Resume must establish a fresh connection',
+      reason: 'Resume must stay on the task home',
     );
     await expectNoMigrationOnboarding(view, 'resumed-home');
     // 隔离测试页面不含生产数据，用于后续业务交互验收定位。

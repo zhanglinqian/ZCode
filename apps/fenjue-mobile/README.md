@@ -15,7 +15,7 @@ Flutter Android客户端，与桌面源码同仓库维护。设计见根目录do
 
 首版调试APK（历史基线）：`build/app/outputs/flutter-apk/app-debug.apk`，版本0.1.0+3，minSdk24/targetSdk36，SHA-256 `422e9e08f7f1adf6c3197db5d5c82917b1a311d9007978247101ae84d27fe980`。该包不含测试预填配对码，使用Debug签名，不用于公开发行。
 
-已有设备身份、加密传输、配对、设备目录、WebView会话页和桌面手机v2接入。Android API36模拟器与隔离Mac桌面的真实配对、打开任务首页、生命周期恢复后重新建立连接并回到任务首页已通过E2E。生命周期通过测试框架按系统状态序列驱动，尚不等于真实切网验收。
+已有设备身份、加密传输、配对、设备目录、WebView会话页和桌面手机v2接入。Android API36模拟器与隔离Mac桌面的真实配对、打开任务首页、生命周期恢复后回到任务首页已通过E2E。2026-12-20 起切回前台不再主动断开连接（连接是否失效由原生心跳判定，见 docs/mobile/flutter-android-implementation.md「前后台恢复规则」）；该行为的集成测试为 `integration_test/paired_remote_e2e.dart`，执行状态见 documents/变更记录。生命周期通过测试框架按系统状态序列驱动，尚不等于真实切网验收。
 
 Android模拟器新建任务、输入并点击发送、经真实Host/CLI返回合成模型响应的E2E已通过；模型上游使用本地回放器，不代表真实模型服务验收。主请求capture记录一次。
 

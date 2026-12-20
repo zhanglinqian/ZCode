@@ -42,7 +42,6 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
   int _generation = 0;
   final String _bridgeKey = newRequestId() + newRequestId();
   String? _error;
-  bool _backgrounded = false;
 
   @override
   void initState() {
@@ -53,27 +52,11 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.hidden) {
-      _backgrounded = true;
-    } else if (state == AppLifecycleState.resumed && _backgrounded) {
-      _backgrounded = false;
-      // 后台可能冻结Socket，不能依据旧ready继续发送；复用Web代际恢复，不重放输入。
-      _commands = _commands
-          .then((_) async {
-            if (!mounted || _revoked || _generation == 0) return;
-            final generation = _generation;
-            await _closeConnection();
-            await _emit({
-              'version': 1,
-              'generation': generation,
-              'type': 'closed',
-            });
-          })
-          .catchError((Object _) {
-            if (mounted) setState(() => _error = '恢复连接失败，请返回设备页重试');
-          });
-    }
+    // 修复原因（2026-12-20）：这里原先在回到前台时无条件关闭连接并向网页发 closed，
+    // 网页随即重连——每次切后台再切回都重新连接。现在回到前台保持连接，是否失效交给
+    // 原生心跳判定（10 秒 ping、20 秒静默即失联，关闭后仍走原有的 closed 恢复路径）；
+    // onForeground 只让判定尽早开始。连接只在网页发出 leave 与页面释放时主动关闭。
+    if (state == AppLifecycleState.resumed) _channel?.onForeground();
   }
 
   Future<void> _initialize() async {

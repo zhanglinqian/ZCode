@@ -258,10 +258,21 @@ Android设备E2E入口：integration_test/paired_remote_e2e.dart，运行于真�
 通过Flutter控件输入临时ZP2码、请求真实桌面批准、安全落库、点击设备、等待WebView出现新建任务。
 它不是App业务单测；不mock密钥、网络、桌面服务或Web页面。临时码通过外置盘私有define文件注入测试构建。
 
-前后台恢复规则：Flutter监听paused/hidden，回到resumed后在原生命令串行队列内关闭旧连接，
-向当前Web generation发出closed。由既有Web transport创建新generation并恢复业务订阅；
+前后台恢复规则（2026-12-20 改）：回到resumed后**不关闭连接**，与「移动生命周期与安全」一节的
+「先判断当前transport代际，必要时重建」对齐。连接是否失效交给原生心跳判定：`EncryptedDeviceStream`
+每10秒发ping，有未应答的ping且20秒未收到字节即失联，关闭后向当前Web generation发出closed，
+由既有Web transport创建新generation并恢复业务订阅（≤30秒）。切回前台时调用
+`EncryptedDeviceStream.onForeground()`：无待应答ping则立即发一个，有待应答ping则保留它、
+只把计时起点刷新到当前——pong的nonce与待应答ping不一致会被判为非法应答而关闭连接，
+清掉重发会让后台前那个ping迟到的pong把活着的连接判死。
+连接只在网页发出leave（切换设备/返回）与页面释放（dispose）时由Flutter主动关闭。
 Flutter不重新发送输入。inactive（权限/临时系统面板）不单独断线。页面释放后不得投递。
-E2E需观察重新ready事件并再次进入任务首页，不能只断言旧DOM仍存在。
+进后台不承诺永久在线：系统省电若断开连接，走上述closed恢复路径。
+E2E在前后台序列后断言没有新的closed/ready、页面仍在任务首页；断网与单向丢包场景仍须观察closed后重连。
+
+历史（2026-12-20 之前）：回到resumed后在原生命令串行队列内关闭旧连接并发出closed，
+E2E观察重新ready。Mac日志显示该规则下手机链路每次切回前台都重连（当日14次连接、13次
+socket-closed）。
 
 最新验证：Android API36 / WebView133模拟器与隔离Mac桌面E2E通过真实配对、
 打开任务首页、按inactive→hidden→paused→hidden→inactive→resumed序列恢复，
