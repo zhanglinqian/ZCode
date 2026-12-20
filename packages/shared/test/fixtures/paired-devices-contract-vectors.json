@@ -1,0 +1,189 @@
+{
+  "_about": {
+    "purpose": "配对设备现行线格式的跨语言黄金样例。TypeScript（packages/shared/src/paired-devices）、Go 中继（services/device-relay/main.go）与 Dart（apps/fenjue-mobile/lib/paired）必须对同一份样例得到相同结果。",
+    "scope": "只冻结现行 v1/v2 合同，不是 v3 的设计。改动任何一端的线格式、签名载荷或校验规则前，先改这份样例并让三端同时通过。",
+    "identity": "设备身份由公开的测试种子确定性派生，任何人重跑生成器得到相同的公钥与签名。种子是公开常量，不是秘密，也不得用于任何真实设备。",
+    "signing": "签名对象为 pairingRequestSigningPayload(requester)：版本行、deviceId、displayName、platform、appVersion、publicKey，v2 另加一行 controller，以 \\n 连接；Ed25519 签名，base64。",
+    "source": "焚诀四端互联架构重构方案 §8.3 第 1 步「施工前准备」"
+  },
+  "_knownBoundaries": [
+    "productId 不进入签名载荷。把 requester.productId 改成任意合法值，签名仍然有效（见 checks.productIdIsUnsigned）。产品归属是发起方的自述。",
+    "clientRole 进入签名载荷，且决定签名版本：有 clientRole 即 v2，否则 v1。改动或增删 clientRole 会让签名失效。",
+    "LAN 批准回执（lanApproval）携带批准端的 productId；中继批准回执（relayApproval）不携带。两条路径的回执形状不一致。",
+    "中继批准回执里的设备记录由批准端 Main 自填，未经签名。发起方无法据回执验证批准端的产品归属。",
+    "Android 申请当前不带 productId（见 requests.androidV2 与 requests.androidV2NoRole），焚诀桌面的产品门禁因此拒绝手机首次配对。",
+    "「android 申请必须带 clientRole」这条规则在两端的位置不同：Go 中继在 pairingSigningPayload 内部拒绝（返回 not ok）；TypeScript 的 pairingRequestSigningPayload 没有平台分支，照常返回 v1 载荷并验签通过，拒绝发生在调用方（inboundAcceptor 在验签之后检查 platform === \"android\" && !clientRole）。运行时结果一致（LAN 与中继两条路径都拒绝），但单独复用 TS 签名函数做校验会漏掉这条门禁。见 checks.signatureValid.androidV2NoRole。",
+    "中继转交配对申请时只解析 requester 的 deviceId / displayName / platform / appVersion / publicKey / clientRole，没有 productId 字段；它的验签载荷也不含 productId。即使申请方声明了 productId，中继也不会据此做任何判断，只原样透传整个 request。"
+  ],
+  "devices": {
+    "mac": {
+      "deviceId": "1a2b3c4d5e6f708192a3b4c5d6e7f801",
+      "displayName": "MacBook Air",
+      "platform": "darwin",
+      "appVersion": "4.2.4",
+      "publicKey": "MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg="
+    },
+    "win": {
+      "deviceId": "0fedcba9876543210011223344556677",
+      "displayName": "ROG-9",
+      "platform": "win32",
+      "appVersion": "4.0.41",
+      "publicKey": "MCowBQYDK2VwAyEAKay64UG8yvCyLhqU000LxzYeUm0L/hLIl5S8kyKWbdc="
+    },
+    "android": {
+      "deviceId": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "displayName": "Pixel 8",
+      "platform": "android",
+      "appVersion": "0.1.15+20",
+      "publicKey": "MCowBQYDK2VwAyEAJUO5L/EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0="
+    }
+  },
+  "requestedAt": 1760000000000,
+  "requestNotes": {
+    "desktopV1": "桌面 v1 申请：带 productId，不带 clientRole。签名版本 v1。",
+    "desktopV1Legacy": "旧桌面 v1 申请：既不带 productId 也不带 clientRole。缺失的 productId 按 zcode 解释。",
+    "androidV2": "手机 v2 申请：带签名的 clientRole=controller，但当前不带 productId。",
+    "androidV2NoRole": "旧手机申请：platform=android 但不带 clientRole，签名版本 v1。中继与桌面都拒绝。"
+  },
+  "requests": {
+    "desktopV1": {
+      "pairRequestId": "0a1b2c3d-4e5f-4061-8293-a4b5c6d7e8f9",
+      "requester": {
+        "deviceId": "1a2b3c4d5e6f708192a3b4c5d6e7f801",
+        "displayName": "MacBook Air",
+        "platform": "darwin",
+        "appVersion": "4.2.4",
+        "publicKey": "MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+        "productId": "fenjue"
+      },
+      "requestedAt": 1760000000000,
+      "signature": "b7zOCNVfF6w00O7whgw9pYDb5k7HPA/UinNqiM/534zEK3Ur4Iz5H1dDm+i62xH54hhgcsaGkjINGogSAQ5FCA=="
+    },
+    "desktopV1Legacy": {
+      "pairRequestId": "1b2c3d4e-5f60-4172-8394-a5b6c7d8e9f0",
+      "requester": {
+        "deviceId": "0fedcba9876543210011223344556677",
+        "displayName": "ROG-9",
+        "platform": "win32",
+        "appVersion": "4.0.41",
+        "publicKey": "MCowBQYDK2VwAyEAKay64UG8yvCyLhqU000LxzYeUm0L/hLIl5S8kyKWbdc="
+      },
+      "requestedAt": 1760000000000,
+      "signature": "KqvW7a6k82m/6MN5w9VWGQOXb0XxngnBhWQKpNZQBfSk2bi5m25go5qA0Z1oasLcFx81FAIvZKhcdG/tPFL2Bw=="
+    },
+    "androidV2": {
+      "pairRequestId": "2c3d4e5f-6071-4283-9495-a6b7c8d9e0a1",
+      "requester": {
+        "deviceId": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "displayName": "Pixel 8",
+        "platform": "android",
+        "appVersion": "0.1.15+20",
+        "publicKey": "MCowBQYDK2VwAyEAJUO5L/EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0=",
+        "clientRole": "controller"
+      },
+      "requestedAt": 1760000000000,
+      "signature": "QNbRFKGxxxjySpMxIibLapaow0VVu9Vk9vdyzmBh9Kj08iOcdSM1hiVVJAmcw5Rra3LH3iYEfX7aNPa5PSBwCA=="
+    },
+    "androidV2NoRole": {
+      "pairRequestId": "3d4e5f60-7182-4394-a5b6-c7d8e9f0a1b2",
+      "requester": {
+        "deviceId": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "displayName": "Pixel 8",
+        "platform": "android",
+        "appVersion": "0.1.15+20",
+        "publicKey": "MCowBQYDK2VwAyEAJUO5L/EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0="
+      },
+      "requestedAt": 1760000000000,
+      "signature": "UhTV+M5xySLdBX/xmkC4AbfNq11H0FYN13DENGZtOD//7pROKyC0P3WjRih8AnFpUmBK044k4TVs+nAv0D9jAw=="
+    }
+  },
+  "lanApproval": {
+    "_about": "LAN 批准回执（inboundAcceptor 回给发起方的 pair-result）。device 携带批准端的 productId。",
+    "frame": {
+      "type": "pair-result",
+      "pairRequestId": "0a1b2c3d-4e5f-4061-8293-a4b5c6d7e8f9",
+      "accepted": true,
+      "device": {
+        "deviceId": "0fedcba9876543210011223344556677",
+        "displayName": "ROG-9",
+        "platform": "win32",
+        "appVersion": "4.0.41",
+        "publicKey": "MCowBQYDK2VwAyEAKay64UG8yvCyLhqU000LxzYeUm0L/hLIl5S8kyKWbdc=",
+        "productId": "fenjue",
+        "pairedAt": 1760000000000
+      }
+    },
+    "carriesProductId": true
+  },
+  "relayApproval": {
+    "_about": "中继批准回执（pairedDeviceService.ts presentRelayPairingRequest 经 Go pairResult 回给发起方）。peer 不携带 productId，是现行行为（方案 §8.4 D4）。",
+    "frame": {
+      "type": "pair-result",
+      "pairRequestId": "0a1b2c3d-4e5f-4061-8293-a4b5c6d7e8f9",
+      "outcome": "accepted",
+      "peer": {
+        "deviceId": "0fedcba9876543210011223344556677",
+        "displayName": "ROG-9",
+        "platform": "win32",
+        "appVersion": "4.0.41",
+        "publicKey": "MCowBQYDK2VwAyEAKay64UG8yvCyLhqU000LxzYeUm0L/hLIl5S8kyKWbdc=",
+        "pairedAt": 1760000000000
+      }
+    },
+    "carriesProductId": false
+  },
+  "checks": {
+    "_about": "由三端各自的合同测试断言的期望值。每条都对应一个现行行为；行为有意改变时先改这里。",
+    "signingVersion": {
+      "desktopV1": "zcode-paired-pair/v1",
+      "desktopV1Legacy": "zcode-paired-pair/v1",
+      "androidV2": "zcode-paired-pair/v2",
+      "androidV2NoRole": "zcode-paired-pair/v1"
+    },
+    "payload": {
+      "desktopV1": "zcode-paired-pair/v1\n1a2b3c4d5e6f708192a3b4c5d6e7f801\nMacBook Air\ndarwin\n4.2.4\nMCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+      "desktopV1Legacy": "zcode-paired-pair/v1\n0fedcba9876543210011223344556677\nROG-9\nwin32\n4.0.41\nMCowBQYDK2VwAyEAKay64UG8yvCyLhqU000LxzYeUm0L/hLIl5S8kyKWbdc=",
+      "androidV2": "zcode-paired-pair/v2\na1b2c3d4e5f60718293a4b5c6d7e8f90\nPixel 8\nandroid\n0.1.15+20\nMCowBQYDK2VwAyEAJUO5L/EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0=\ncontroller",
+      "androidV2NoRole": "zcode-paired-pair/v1\na1b2c3d4e5f60718293a4b5c6d7e8f90\nPixel 8\nandroid\n0.1.15+20\nMCowBQYDK2VwAyEAJUO5L/EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0="
+    },
+    "relayAcceptsAndroidWithoutRole": false,
+    "productGate": {
+      "_about": "isPairedDeviceProductCompatible(local, peer) 的期望值。peer 缺失 productId 时按 zcode 解释。",
+      "desktopV1": {
+        "fenjue": true,
+        "zcode": false
+      },
+      "desktopV1Legacy": {
+        "fenjue": false,
+        "zcode": true
+      },
+      "androidV2": {
+        "fenjue": false,
+        "zcode": true
+      },
+      "androidV2NoRole": {
+        "fenjue": false,
+        "zcode": true
+      }
+    },
+    "productIdIsUnsigned": true,
+    "signatureValid": {
+      "desktopV1": {
+        "typeScript": true,
+        "goRelay": true
+      },
+      "desktopV1Legacy": {
+        "typeScript": true,
+        "goRelay": true
+      },
+      "androidV2": {
+        "typeScript": true,
+        "goRelay": true
+      },
+      "androidV2NoRole": {
+        "typeScript": true,
+        "goRelay": false
+      }
+    }
+  }
+}
