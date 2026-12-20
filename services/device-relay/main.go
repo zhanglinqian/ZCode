@@ -97,6 +97,12 @@ type server struct {
 	pairReqs  map[string]*pairRequest
 	pairCodes map[string]*pairCode // key: code
 	streams   map[string]*stream
+	// usedNonces：每台设备已用过的 auth nonce 及其到期时间（键为「设备 ID|nonce」）。
+	// 修复依据（2026-12-20，方案 §8.4 D12）：此前只校验时间戳窗口、不记录 nonce，同一条 auth
+	// 在窗口内重放会被接受并顶掉原连接；桌面默认经明文 ws:// 连中继，链路上的 auth 可被截获重放。
+	// 只保留 authWindow 加余量：更早的 auth 本就会被时间戳检查拒绝。不落盘——时间戳窗口已把
+	// 可重放范围限制在签发后 5 分钟内，重启窗口内的风险可接受。
+	usedNonces map[string]time.Time
 	// pairClaims：设备单方的配对声明（键为「声明方→目标」，有向）。两侧都声明后才写 Pairs，
 	// 防止任何已鉴权设备单方宣称与别人配对。不落盘，设备每次鉴权后全量重新声明。
 	pairClaims map[string]bool
@@ -192,6 +198,27 @@ func (s *server) saveLocked() {
 	f.Close()
 	if err := os.Rename(tmp, s.statePath); err != nil {
 		log.Printf("state rename failed: %v", err)
+	}
+}
+
+// pruneExpired：清理带过期时间的临时状态。由 main 的周期任务调用；抽成方法以便测试。
+func (s *server) pruneExpired(now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, req := range s.pairReqs {
+		if req.ExpiresAt.Before(now) {
+			delete(s.pairReqs, id)
+		}
+	}
+	for code, entry := range s.pairCodes {
+		if entry.ExpiresAt.Before(now) {
+			delete(s.pairCodes, code)
+		}
+	}
+	for key, expiresAt := range s.usedNonces {
+		if expiresAt.Before(now) {
+			delete(s.usedNonces, key)
+		}
 	}
 }
 
@@ -541,6 +568,13 @@ func (s *server) handleAuth(dev *device, msg authMsg) error {
 	if !ok || !verify(pub, payload, msg.Signature) {
 		return errors.New("auth failed")
 	}
+	// 重放检查放在验签之后：未通过验签的请求不消耗 nonce，伪造签名不能让合法 auth 变成「重放」。
+	// 按设备而不是按角色记录：同一设备换角色重放同一条 auth 同样无效。过期清理在 main 的周期任务里。
+	nonceKey := msg.DeviceID + "|" + msg.Nonce
+	if _, used := s.usedNonces[nonceKey]; used {
+		return errors.New("auth replayed")
+	}
+	s.usedNonces[nonceKey] = time.Now().Add(authWindow + time.Minute)
 	if !known {
 		if msg.Device == nil || msg.Device.DisplayName == "" {
 			return errors.New("device metadata required for first registration")
@@ -944,22 +978,11 @@ func main() {
 		pairCodes:  map[string]*pairCode{},
 		streams:    map[string]*stream{},
 		pairClaims: map[string]bool{},
+		usedNonces: map[string]time.Time{},
 	}
 	go func() {
 		for range time.Tick(30 * time.Second) {
-			now := time.Now()
-			s.mu.Lock()
-			for id, req := range s.pairReqs {
-				if req.ExpiresAt.Before(now) {
-					delete(s.pairReqs, id)
-				}
-			}
-			for code, entry := range s.pairCodes {
-				if entry.ExpiresAt.Before(now) {
-					delete(s.pairCodes, code)
-				}
-			}
-			s.mu.Unlock()
+			s.pruneExpired(time.Now())
 		}
 	}()
 	mux := http.NewServeMux()

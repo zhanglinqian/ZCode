@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestRevokeNotifiesEveryTargetRoleBeforeStreamClose(t *testing.T) {
@@ -55,7 +56,7 @@ func fixtureDevice(id, role string) *device {
 }
 
 func fixtureServer() *server {
-	return &server{state: state{Devices: map[string]storedDevice{}, Pairs: map[string]bool{}}, online: map[string]*device{}, streams: map[string]*stream{}, pairReqs: map[string]*pairRequest{}, pairClaims: map[string]bool{}}
+	return &server{state: state{Devices: map[string]storedDevice{}, Pairs: map[string]bool{}}, online: map[string]*device{}, streams: map[string]*stream{}, pairReqs: map[string]*pairRequest{}, pairClaims: map[string]bool{}, usedNonces: map[string]time.Time{}}
 }
 
 func TestDisconnectUnrelatedRolePreservesStream(t *testing.T) {
