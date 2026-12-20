@@ -3,7 +3,9 @@
 一页以内。只写类型与测试表达不了的三样：模块存在的意图、不变量、与其它模块的交集在哪个 hook 点处理。
 
 意图：桌面 Main 里的配对设备端点——本机设备身份（Ed25519）、端到端会话（X25519 + HKDF + AES-GCM）、
-流式帧编解码，以及把入站对端挂到主窗口 Host 的 acceptor。
+流式帧编解码，以及把入站对端挂到主窗口 Host 的 acceptor。`pairedDeviceService` 在其上组成 Main 侧
+完整服务：acceptor 接线与端口回退、长期邀请码、Main 角色的中继客户端、局域网发现、配对码与入站审批，
+并向 renderer 注册全部配对 IPC。
 
 不变量：
 
@@ -13,9 +15,11 @@
 - 对端必须先通过设备签名握手，才会向 Host 请求 attachment；握手失败只关闭该连接，不影响其它连接与 Host。
 - 对端接入（桌面 v1 与手机 v2 都算）对外触发 `onPeerAttached`，已接入的连接关闭触发 `onPeerDetached`；握手阶段失败的连接两者都不触发。`listPeers()` 是当前已接入对端的原地快照。acceptor 是入站在线状态的唯一所有者，界面只读快照、不自存连接状态。
 - 桌面 v1 按 `deviceId` 隔离并发，不设设备数量上限；不同设备各自独立持有 Host attachment 互不干扰，仅同一 `deviceId` 的新连接就绪后替换其旧连接（`superseded`）。手机 v2 集合独立调度受限 Web attachment，与桌面连接互不占用槽位。
+- 配对服务是 Main 进程内 acceptor、监听端口、局域网发现、中继客户端与邀请码的唯一所有者；入口只持有服务句柄。模块内部文件直接相互导入，不经 `index.ts`，后者只对模块外导出。
 
 交集：
 
-- `packages/desktop/src/main/index.ts`：创建并启动 acceptor（构建开关后），向它提供主窗口 Host 的定位方式。
+- `packages/desktop/src/main/index.ts`：构造配对服务（注入 logger、主窗口 Host 的定位方式与手机 v2 会话回调），调用 `mount()`，在 `will-quit` 调用 `dispose()`。
+- 手机 v2 入站会话依赖入口的手机会话管理，留在入口实现并经 `onMobileSession` 注入；本模块不持有它。
 - `packages/desktop/src/host/index.ts` 的 `AttachServicePort`：scope `{kind:"paired-device"}` 的唯一消费点。
 - `@zcode/shared/paired-devices`：wire schema 的唯一来源，本模块不自行定义消息形状。

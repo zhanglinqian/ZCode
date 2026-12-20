@@ -6,6 +6,11 @@ export {
 } from "./lanDiscovery.js";
 export { startInboundPairedDeviceAcceptor } from "./inboundAcceptor.js";
 export {
+  createPairedDeviceService,
+  type PairedDeviceService,
+  type PairedDeviceServiceDependencies,
+} from "./pairedDeviceService.js";
+export {
   createPairedDeviceStore,
   createRelayClient,
   getPairedDeviceRelayUrl,
