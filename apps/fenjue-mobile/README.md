@@ -4,12 +4,16 @@ Flutter Android客户端，与桌面源码同仓库维护。设计见根目录do
 
 ## 构建
 
-从仓库根目录运行 `node apps/fenjue-mobile/tool/bundle_web.mjs` 构建并登记本地Web资产；随后在本目录运行 `flutter pub get`、`flutter analyze`、`flutter build apk --debug`。
+从仓库根目录运行 `node apps/fenjue-mobile/tool/bundle_web.mjs` 构建并登记本地Web资产；随后在本目录运行 `flutter pub get`、`flutter analyze`、`flutter build apk --debug`。脚本每次构建前会清空 vite 输出目录（默认 `/Volumes/data/.fenjue-mobile-build/web`）：它在工程根之外，vite 默认不清空，旧哈希包会累积并被整目录打进 APK。
 手机中继地址内置于 `lib/main.dart` 的 `mobileRelayUrl`，无需构建参数或用户配置；旧偏好的 `relayUrl` 不再覆盖内置值。局域网优先，不可达时自动使用内置WSS。
 
 正式 APK 必须提供仓库外 keystore，通过 `FENJUE_ANDROID_KEYSTORE`、`FENJUE_ANDROID_STORE_PASSWORD`、`FENJUE_ANDROID_KEY_ALIAS`、`FENJUE_ANDROID_KEY_PASSWORD` 注入签名信息后运行 `flutter build apk --release --target-platform android-arm64`。线上包只编 arm64（不带该参数会为 `armeabi-v7a`、`x86_64` 各多打一份 `libapp.so` 与 `libflutter.so`，安装包多约 38 MB，而这两个 ABI 并不可运行）。缺少签名材料时 release 构建会失败，绝不使用 debug 签名兜底；keystore 和口令不得提交到仓库。
 
 协议探针：本目录 `dart run tool/verify_crypto.dart`；仓库根目录 `pnpm exec tsx apps/fenjue-mobile/tool/verify_node_interop.mts --mobile`，省略--mobile验证桌面v1兼容。
+
+## 权限
+
+除相机（扫码）与安装未知应用（应用内更新）外，局域网发现需要 `ACCESS_NETWORK_STATE`（限定 Wi-Fi/以太网发现）和 `CHANGE_WIFI_MULTICAST_STATE`（Android 12 及以下的组播锁），均为普通权限，不弹运行时授权。发现逻辑在 `android/app/src/main/kotlin/dev/fenjue/fenjue_mobile/LanDiscoveryChannel.kt`，规则见 `docs/paired-devices/README.md` §7.1。
 
 ## 当前状态
 

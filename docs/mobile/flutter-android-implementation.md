@@ -90,7 +90,7 @@ JS Bridge v1 只允许 connect/disconnect/send 与 ready/frame/closed/error 事�
 
 ## 移动生命周期与安全
 
-连接地址：局域网地址是候选不是事实。`PairedDeviceStore` 的记录带 `lanCandidates`（按最近排序，最多 8 条；局域网配对成功写入初值，兼写 `lanEndpoint`）。会话按序逐个尝试，每个候选用「1.5 秒内完成握手」判据，局域网总预算 3 秒，候选举尽或超预算走内置 WSS。握手完成后目标端发来 `paired-device-session-endpoints`，原生层（`session_page.dart`）拦截并只更新该记录的地址字段（`PairedDeviceStore.refreshLanCandidates`），不转给 WebView。候选表在 `lan_candidates.dart`，按序尝试在 `lan_dial.dart`。手机端 mDNS 发现留待二期。规则见 docs/paired-devices/README.md §4。
+连接地址：局域网地址是候选不是事实。`PairedDeviceStore` 的记录带 `lanCandidates`（按最近排序，最多 8 条；局域网配对成功写入初值，兼写 `lanEndpoint`）。会话按序逐个尝试，每个候选用「1.5 秒内完成握手」判据，局域网总预算 3 秒，候选举尽或超预算走内置 WSS。握手完成后目标端发来 `paired-device-session-endpoints`，原生层（`session_page.dart`）拦截并只更新该记录的地址字段（`PairedDeviceStore.refreshLanCandidates`），不转给 WebView。候选表在 `lan_candidates.dart`，按序尝试在 `lan_dial.dart`。手机端的 mDNS 发现见下节。规则见 docs/paired-devices/README.md §4。
 Android前台恢复先判断当前transport代际，必要时重建并恢复Web订阅。进后台不承诺永久在线；前台服务仅提供用户可见的保活，遵守系统限制。恢复不能重复提交命令。手机撤销、桌面撤销、App清数据/重装需要重新配对。
 
 生产用WSS/TLS；手机中继地址由源码内置，配对页不提供地址配置，不读取旧偏好中的relayUrl，也不依赖构建参数注入。新安装及已有LAN配对升级后均使用同一内置公网中继。桌面凭据不下发；能力按手机attachment白名单裁决。模型等配置写入须明确目标设备，不能落到控制端本机。
@@ -136,6 +136,16 @@ packages/android是Kotlin/Compose WebView壳；配对协议位于packages/shared
 
 传输资源边界：单流待消费数据上限32 MiB，超出关闭该流且不缓存业务状态；消费后释放计数。
 配对记录读取/保存都核对SPKI公钥SHA-256前16字节与deviceId一致，损坏记录不得静默覆盖。
+
+## 局域网发现（Android NSD）
+
+电脑用 `_fenjue-paired._tcp` 广播自己的直连端口（TXT 带 `id`、`name`、`v`、`product`）。手机用系统 `NsdManager` 浏览同一服务类型，把结果写进候选表，作为配对码与地址通告之外的第三个地址来源。
+
+- 原生侧 `LanDiscoveryChannel.kt`（原生 Kotlin，不引入插件）：`EventChannel` `dev.fenjue.mobile/lan_discovery`，Dart 开始监听即发现、取消即停；在 `MainActivity` 里与 updates 通道并列注册。版本分支、解析方式、组播锁与权限见配对规格 §7.1「手机端发现」。
+- Dart 侧 `lib/paired/lan_discovery.dart`：`parseDiscoveredService` 校验每条事件（设备 ID 32 位十六进制、`product` 为 `fenjue`、端口合法、`hosts` 只留 IPv4 字面量），`discoveryRefresh` 复用候选表合并规则并在顺序没变化时返回 null。
+- `PairingPage` 持有监听：有配对记录且应用在前台时开始，`paused` 停、`resumed` 起、`dispose` 停。事件里的设备 ID 不在配对记录里则丢弃；否则更新内存里的记录（进入会话页时用的是最新候选）并调 `PairedDeviceStore.refreshLanCandidates`。
+- 发现只是候选，可用与否仍由 1.5 秒握手证明；发现失败只记日志，不改界面与流程，地址通告继续兜底。
+- 权限：`ACCESS_NETWORK_STATE`（限定 Wi-Fi/以太网发现需要）、`CHANGE_WIFI_MULTICAST_STATE`（Android 12 及以下组播锁需要），均为普通权限。
 
 ## 手机握手 v2 线协议
 

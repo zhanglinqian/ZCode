@@ -6,6 +6,10 @@ import { fileURLToPath } from "node:url";
 const app = fileURLToPath(new URL("../", import.meta.url));
 const root = path.resolve(app, "../..");
 const output = process.env.FENJUE_MOBILE_WEB_OUTPUT || "/Volumes/data/.fenjue-mobile-build/web";
+// 修复原因（2026-12-20）：vite 对工程根之外的 outDir 默认不清空，哈希文件名每次构建都换新，
+// 旧包在这个输出目录里越积越多，再被下面整目录拷进 APK（实测 4 份 index-*.js、4 份
+// IntlProvider-*.js，只有 index.html 引用的那一份在用）。所以构建前先清空输出目录。
+await rm(output, { recursive: true, force: true });
 const child = spawn(
   "pnpm",
   ["--filter", "@zcode/web", "exec", "vite", "build", "--mode", "production", "--outDir", output],

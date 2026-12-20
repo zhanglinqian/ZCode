@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:developer' as developer;
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'paired/device_identity.dart';
 import 'paired/device_store.dart';
 import 'paired/pairing_client.dart';
 import 'paired/pairing_code.dart';
+import 'paired/lan_discovery.dart';
 import 'paired/lan_pairing.dart';
 import 'paired/relay_transport.dart';
 import 'remote/session_page.dart';
@@ -38,9 +41,14 @@ class PairingPage extends StatefulWidget {
   State<PairingPage> createState() => _PairingPageState();
 }
 
-class _PairingPageState extends State<PairingPage> {
+class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   static const _storage = FlutterSecureStorage();
   final _updates = UpdateController();
+  // 手机端局域网发现（docs/paired-devices/README.md §7.1「手机端发现」）：发现结果只是候选，
+  // 只在有配对记录且应用在前台时监听。失败只记日志，不改界面与流程。
+  final _discovery = LanDiscovery();
+  StreamSubscription<DiscoveredDevice>? _discoverySubscription;
+  bool _foreground = true;
   final _identities = DeviceIdentityStore(_storage);
   final _devices = PairedDeviceStore(_storage);
   final _endpoint = Uri.parse(mobileRelayUrl);
@@ -55,8 +63,55 @@ class _PairingPageState extends State<PairingPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initialize();
     _updates.check();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = switch (state) {
+      AppLifecycleState.resumed => true,
+      AppLifecycleState.inactive => _foreground,
+      _ => false,
+    };
+    _syncDiscovery();
+  }
+
+  void _syncDiscovery() {
+    final wanted = _foreground && _records.isNotEmpty;
+    if (wanted && _discoverySubscription == null) {
+      _discoverySubscription = _discovery.devices.listen(
+        _onDiscovered,
+        onError: (Object error) {
+          developer.log('paired-device lan discovery failed', error: error);
+        },
+      );
+    } else if (!wanted) {
+      unawaited(_discoverySubscription?.cancel());
+      _discoverySubscription = null;
+    }
+  }
+
+  Future<void> _onDiscovered(DiscoveredDevice device) async {
+    if (!mounted) return;
+    final next = applyDiscovered(
+      _records,
+      device,
+      DateTime.now().millisecondsSinceEpoch,
+    );
+    if (next == null) return;
+    setState(() => _records = next);
+    try {
+      await _devices.refreshLanCandidates(device.deviceId, device.endpoints);
+    } catch (error, stack) {
+      // 落盘失败不影响内存里的候选；下一次发现或地址通告会再试。
+      developer.log(
+        'paired-device lan candidates not persisted',
+        error: error,
+        stackTrace: stack,
+      );
+    }
   }
 
   Future<void> _initialize() async {
@@ -91,6 +146,7 @@ class _PairingPageState extends State<PairingPage> {
     try {
       final records = await _devices.list();
       if (mounted) setState(() => _records = records);
+      _syncDiscovery();
     } catch (_) {
       if (mounted) setState(() => _status = '无法读取配对目录，请检查设备安全存储');
     }
@@ -185,6 +241,8 @@ class _PairingPageState extends State<PairingPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    unawaited(_discoverySubscription?.cancel());
     _updates.dispose();
     _relay?.close();
     _name.dispose();

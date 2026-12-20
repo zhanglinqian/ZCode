@@ -160,13 +160,13 @@ sequenceDiagram
 - **握手拒绝回传原因**（2026-12-20，方案 §8.4 D1）：目标端在回出自己 `hello` **之前**校验发起端 hello，失败时先写一帧 `{ type: "hello-reject", reason }` 再半关闭（`end()`，让帧先发出去），不再直接 `destroy()`。`reason` 是封闭枚举（`notPaired` / `revoked` / `productMismatch` / `badSignature` / `identityMismatch` / `malformed` / `unsupportedProtocol`），定义在 [packages/shared/src/paired-devices/session.ts](../../packages/shared/src/paired-devices/session.ts) 的 `deviceSessionHelloRejectFrameSchema`，三端共用。发起端据此抛 `paired-device.handshake.rejected.<reason>`，属于永久错误，**不换路**（对端可达且已明确拒绝，经中继到的是同一台设备），重连循环随即按终态上报。**不签名**：这条帧只让发起端放弃，不赋予任何权限，伪造它的最坏后果等同于掐断流；未认证帧只用于「放弃」，发起端收到后必须关流并失败。只回传这七类「重试结果恒定」的拒绝，目标 Host 不可用等内部错误仍直接关流。**兼容**：旧发起端把拒绝帧当未知帧类型，走既有的「期望 hello」分支，行为与此前一致；旧目标端不发拒绝帧，新发起端照旧等超时。两端可分别升级（隔离实例实测，见 §8）。
 - **多设备并发互联（2026-12-09）**：目标端不设已配对设备的并发连接数量上限。不同 `deviceId` 的桌面控制端（v1）各自持有独立的 `MessagePort` 与 Host `paired-device` attachment（独立的 `ChannelServer`、`connectionScope` 与 `PairedDeviceWorkspaceIdentityMapper`），并发访问互不挤占、互不影响；仅**同一 `deviceId`** 重连（如断网恢复或切承载）握手就绪后，以 `reason=superseded` 替换该设备自己的旧连接。手机控制端（v2，`mobilePeers`）继续独立无上限并发，与桌面控制端互不占用槽位。目标 Host 的 `onProjectDisplayOrder` 仅允许本机 `local` attachment 写入，避免多台远端控制端改写目标机本机项目排序。
 - **承载选择**：控制端连接时先尝试局域网直连（连接阶段 1.5 秒），失败或设备标记为只能经中继时走中枢殿。两种承载对会话层完全相同（`ByteStream`：TCP 是 `net.Socket`，中继是 `RelayStream`）。
-- **局域网地址是候选，不是事实（2026-12-20，一期）**。局域网地址会变，任何一侧都不得把「配对那一刻记下的地址」当成事实。候选有三个来源：配对码（初值）、局域网发现（§7.1；手机端二期接入）、**地址通告**（本次新增：目标端在已认证的手机会话里告知自己的当前可达地址）。规则四条，桌面与手机共同遵守：
+- **局域网地址是候选，不是事实（2026-12-20，一期）**。局域网地址会变，任何一侧都不得把「配对那一刻记下的地址」当成事实。候选有三个来源：配对码（初值）、局域网发现（§7.1，桌面与手机都接入）、**地址通告**（本次新增：目标端在已认证的手机会话里告知自己的当前可达地址）。规则四条，桌面与手机共同遵守：
   1. 候选是否可用只由握手证明——沿用下一条「1.5 秒内收到对端握手」。地址本身不被信任：冒充者过不了握手中的对端公钥校验，验签失败不换路。
   2. 控制端按最近排序逐个试候选，局域网尝试有总预算（手机端 3 秒），候选举尽或预算用尽即走中继，不拖延中继。
   3. 中继始终是兜底，经中继连上后目标端会再通告一次地址，下一次连接即可回到局域网。
   4. 刷新候选只改记录里的地址字段，不整条覆盖（桌面端 D3 的教训）。
   **地址通告的线格式**：`{ zcode_type: "paired-device-session-endpoints", endpoints: [{ host, port }] }`，定义在 [session.ts](../../packages/shared/src/paired-devices/session.ts) 的 `mobileDeviceSessionEndpointsSchema`（host 只允许 IPv4 字面量，最多 8 条）。只在已认证的 AEAD 数据通道内发送，与保活 ping/pong 同类，不进入 Host/Web 业务。目标端只向手机会话（v2）发送，桌面对桌面不发（桌面之间由 §7.1 的发现刷新）。旧版手机把它当普通数据帧转给内嵌网页，网页对非业务载荷静默丢弃；新版手机连旧桌面收不到通告，行为与之前相同。
-  **实现落点（一期）**：目标端 [mobileSessionEndpoints.ts](../../packages/desktop/src/main/paired-devices/mobileSessionEndpoints.ts)（`inboundAcceptor` 在手机会话握手后调用；两个接入点的 `peer attached` 日志带 `transport=lan|relay`）；手机端 `lan_candidates.dart`（候选表与合并规则）、`lan_dial.dart`（按序尝试与预算）、`session_page.dart`（拦截通告）、`device_store.dart`（`refreshLanCandidates`，只改地址字段）。**桌面拨号侧未改**，仍只试发现刷新的那一个 `lanEndpoint`；候选遍历与总预算目前只有手机端实现。测试：桌面 `mobileSessionEndpoints.test.ts`、黄金样例 `sessionEndpoints` 段（TypeScript 与 Dart 合同测试各断言自己的一侧；Go 中继不读这一段）、手机 `lan_candidates_test.dart`。**真机端到端未验**（需要 Mac 与手机都装新版）：预期第一次 `transport=relay`、第二次 `transport=lan`。
+  **实现落点（一期）**：目标端 [mobileSessionEndpoints.ts](../../packages/desktop/src/main/paired-devices/mobileSessionEndpoints.ts)（`inboundAcceptor` 在手机会话握手后调用；两个接入点的 `peer attached` 日志带 `transport=lan|relay`）；手机端 `lan_candidates.dart`（候选表与合并规则）、`lan_dial.dart`（按序尝试与预算）、`session_page.dart`（拦截通告）、`device_store.dart`（`refreshLanCandidates`，只改地址字段）、`lan_discovery.dart` 与 Kotlin `LanDiscoveryChannel.kt`（手机端 mDNS 发现，规则见 §7.1「手机端发现」）。**桌面拨号侧未改**，仍只试发现刷新的那一个 `lanEndpoint`；候选遍历与总预算目前只有手机端实现。测试：桌面 `mobileSessionEndpoints.test.ts`、黄金样例 `sessionEndpoints` 段（TypeScript 与 Dart 合同测试各断言自己的一侧；Go 中继不读这一段）、手机 `lan_candidates_test.dart`。**真机端到端未验**（需要 Mac 与手机都装新版）：预期第一次 `transport=relay`、第二次 `transport=lan`。
 - **局域网「可用」的判据是对端握手，不是 TCP 连接成功**（2026-12-06）：Clash TUN 一类的本地虚拟网卡会就地应答连接请求，对端不可达时 `connect` 仍然成功，之后代理才关闭连接。所以局域网连接建好后，必须在 1.5 秒内收到对端握手 `hello` 才认定直连可用；在此之前关闭、出错或超时，一律销毁该连接并回落中继，不向上报错。中继也不可用时抛中继一侧的错误。握手完成后的断开不走这条回落，仍按 §7.3 的退避重连处理。
 - **手机端（`apps/fenjue-mobile`）同一判据，但回落范围更窄**（2026-12-06）：手机开着 Clash 一类 VPN（TUN 模式）且不在目标局域网时会遇到同样的假连接。局域网连接建好后 1.5 秒内没收到对端握手 `hello`（超时），或握手完成前连接被关闭，才回落中继；收到 `hello` 但验签失败、首帧不是握手等一律直接报错，不回落（沿用原有「验签失败不回落」）。局域网配对同理：申请发出后一个字节都没收到连接就断开，视为局域网不可达，回落中继配对；收到过字节之后的断开仍按配对失败处理。
 - 目标端必须有运行中的主窗口（Host 随窗口存在）；关窗后不可控。
@@ -342,7 +342,22 @@ A.main（配对/入站）     A.host ── stream ── B.main
 ## 7.1 开关
 
 - 桌面端默认开启入站监听，固定端口 47310；端口被占用时自动换系统分配端口（配对码里带实际端口）。`ZCODE_PAIRED_DEVICES_INBOUND_PORT` 可覆盖。
-- 局域网发现（mDNS/DNS-SD，服务类型 `_zcode-paired._tcp`，依赖 `bonjour-service`）：广播本机直连端口并浏览同网段设备；同时用来刷新已配对设备的当前局域网地址（换网/换 IP 后直连仍可用）。组播被网络屏蔽时只是发现不到，不影响配对码与中继。**目前只在桌面之间生效**；手机端二期接入同一服务类型，发现结果写入手机的候选表（§4「局域网地址是候选」）。一期先靠地址通告解决「经中继配对的手机没有局域网地址」与「地址变了不刷新」。
+- 局域网发现（mDNS/DNS-SD，服务类型 `_zcode-paired._tcp`，依赖 `bonjour-service`）：广播本机直连端口并浏览同网段设备；同时用来刷新已配对设备的当前局域网地址（换网/换 IP 后直连仍可用）。组播被网络屏蔽时只是发现不到，不影响配对码与中继。桌面之间与手机端都接入同一服务类型，发现结果写入候选表（§4「局域网地址是候选」）。
+
+### 手机端发现（Android，系统 NSD；2026-12-20 接入）
+
+- **只是候选**：发现结果按设备 ID 写入手机的候选表，可用与否仍只由 1.5 秒握手证明。协议与桌面端广播都不改。
+- **只处理已配对的设备**：TXT 的 `id` 不是 32 位十六进制、`product` 不是 `fenjue` 的服务直接忽略，不去解析地址；解析出的设备 ID 不在配对记录里也不产生候选。不扫描网段，不连接未知设备。
+- **发现失败不影响流程**：无权限、开着 VPN、系统不支持时只记日志，不改界面与流程；一期的地址通告继续兜底。
+- **生命周期**：只在设备列表页可见且应用在前台时发现；退后台或离开页面即停。
+- **实现**（原生 Kotlin，不加依赖）：`LanDiscoveryChannel.kt` 通过 `EventChannel` `dev.fenjue.mobile/lan_discovery` 把每条服务交给 Dart，Kotlin 已按 `product` 为 `fenjue`、`id` 为 32 位十六进制过滤，内容为 `{id, name, product, port, hosts}`，`hosts` 只含 IPv4；Dart 侧按同样规则再校验一次。
+  - 发现调用：API 33 及以上用带 `NetworkRequest` 的重载，限定 Wi-Fi/以太网（系统跟踪网络变化，不走 VPN 通道）；API 24–32 用旧重载。
+  - 解析地址：系统扩展 Tiramisu ≥ 7 用 `registerServiceInfoCallback`（地址变化持续通知）；更早的系统用 `resolveService`，串行执行。
+  - 组播锁：系统扩展 < 7 时持有 `WifiManager.MulticastLock`；之后系统为前台应用自动处理。
+  - 权限：`ACCESS_NETWORK_STATE`、`CHANGE_WIFI_MULTICAST_STATE`，均为普通权限。
+  - 同一台电脑按网卡各广播一条，手机把同一设备 ID 的多条结果合并进候选表。
+- **已知边界**：手机开着 Clash 一类 VPN 时能否发现，取决于系统实现，需真机确认；不能发现时回落到「中继 + 地址通告」。targetSdk 升到 37（Android 17）时本地网络访问受限，届时需补 `ACCESS_LOCAL_NETWORK` 或系统选择器流程。
+- **Dart 侧**：`lan_discovery.dart` 校验并转换事件；`PairingPage` 按配对记录过滤后调 `PairedDeviceStore.refreshLanCandidates`，候选顺序没变化时不落盘。
 
 ### 局域网发现的接口与生命周期
 

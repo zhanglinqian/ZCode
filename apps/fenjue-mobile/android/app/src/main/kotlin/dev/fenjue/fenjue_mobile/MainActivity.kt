@@ -10,6 +10,7 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.security.MessageDigest
@@ -17,9 +18,12 @@ import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     private val updateIo = Executors.newSingleThreadExecutor()
+    // 手机端局域网发现（docs/paired-devices/README.md §7.1「手机端发现」）：Dart 开始监听即发现。
+    private val lanDiscovery by lazy { LanDiscoveryChannel(applicationContext) }
     private val signatureFlags: Int get() = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.fenjue.mobile/lan_discovery").setStreamHandler(lanDiscovery)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.fenjue.mobile/updates").setMethodCallHandler { call, result ->
             updateIo.execute {
                 try {
@@ -64,5 +68,5 @@ class MainActivity : FlutterActivity() {
         require(!signatures.isNullOrEmpty()) { "APK has no signing certificate" }
         return signatures.map { MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).joinToString("") { b -> "%02x".format(b.toInt() and 255) } }.sorted()
     }
-    override fun onDestroy() { updateIo.shutdown(); super.onDestroy() }
+    override fun onDestroy() { lanDiscovery.close(); updateIo.shutdown(); super.onDestroy() }
 }
