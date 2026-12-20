@@ -144,3 +144,104 @@ describe("Codex runtime archive", () => {
     190000,
   );
 });
+
+describe("managed Codex runtime", () => {
+  it("rejects links, traversal, duplicate paths and oversized archives", async () => {
+    const { validateArchiveList } = await import("../src/codex-engine/runtime-install.js");
+    const row = "-rwxr-xr-x  0 0 0 123 Oct 26 1985 package/vendor/triple/bin/codex";
+    expect(() => validateArchiveList(row)).not.toThrow();
+    for (const input of [
+      row.replace(/^-/u, "l"),
+      row.replace("bin", ".."),
+      row + "\n" + row,
+      row.replace("123", "9999999999"),
+    ])
+      expect(() => validateArchiveList(input)).toThrow();
+  });
+
+  it("admits only one publisher for a generation", async () => {
+    const { publishSelection, readSelection } =
+      await import("../src/codex-engine/runtime-selection.js");
+    const root = await mkdtemp(join(tmpdir(), "codex-state-"));
+    try {
+      const before = await readSelection(root);
+      const results = await Promise.allSettled(
+        ["codex-Abc123", "codex-Def456"].map((id) => publishSelection(root, before, id)),
+      );
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      const after = await readSelection(root);
+      expect(after.generation).toBe(1);
+      expect(after.previous).toBeNull();
+      await publishSelection(root, after, null);
+      expect(await readSelection(root)).toMatchObject({
+        generation: 2,
+        current: null,
+        previous: after.current,
+      });
+    } finally {
+      await rm(root, { recursive: true });
+    }
+  });
+
+  it.runIf(process.env.FENJUE_TEST_CODEX_INSTALL === "1")(
+    "activates and rolls back a signed release in isolation",
+    async () => {
+      const { installCodexRuntime, rollbackCodexRuntime } =
+        await import("../src/codex-engine/runtime-install.js");
+      const { readCodexVersion } = await import("../src/codex-engine/runtime-info.js");
+      const base = await mkdtemp(join(tmpdir(), "codex-install-"));
+      vi.stubEnv("ZCODE_DATA_BASE_DIR", base);
+      vi.stubEnv("CODEX_HOME", join(base, "home"));
+      vi.stubEnv("ZCODE_CODEX_BIN", "");
+      try {
+        await mkdir(join(base, "home"));
+        const bundled = await resolveCodexRuntime();
+        expect(bundled.additionalPath).toBeTruthy();
+        const fixture = process.env.FENJUE_TEST_CODEX_ARCHIVE;
+        if (fixture) {
+          // 仅重放归档字节，仍从 npm 获取签名并由下载器校验完整性。
+          const { openAsBlob } = await import("node:fs");
+          const request = globalThis.fetch;
+          vi.stubGlobal("fetch", async (url: string, options: RequestInit) =>
+            url.endsWith(".tgz") ? new Response(await openAsBlob(fixture)) : request(url, options),
+          );
+        }
+        await installCodexRuntime("0.179.0");
+        const installed = await resolveCodexRuntime();
+        expect(installed.executable.startsWith(base)).toBe(true);
+        expect(await readCodexVersion(false)).toMatchObject({
+          version: "0.179.0",
+          source: "managed",
+        });
+        const { AppServer } = await import("../src/codex-engine/app-server.js");
+        const active = new AppServer(base, installed);
+        try {
+          await active.request("initialize", {
+            clientInfo: { name: "rollback_test", version: "1" },
+          });
+          active.send({ method: "initialized" });
+          await rollbackCodexRuntime();
+          expect(await resolveCodexRuntime()).toEqual(bundled);
+          expect((await active.request("model/list", {})).data.length).toBeGreaterThan(0);
+          expect((await stat(installed.executable)).isFile()).toBe(true);
+        } finally {
+          await active.close();
+        }
+        await rollbackCodexRuntime();
+        expect(await resolveCodexRuntime()).toEqual(installed);
+        await rollbackCodexRuntime();
+        await writeFile(
+          join(installed.additionalPath!, process.platform === "win32" ? "rg.exe" : "rg"),
+          "damaged",
+        );
+        await expect(rollbackCodexRuntime()).rejects.toThrow(/integrity/);
+        expect(await resolveCodexRuntime()).toEqual(bundled);
+      } finally {
+        vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
+        await rm(base, { recursive: true });
+      }
+    },
+    270000,
+  );
+});

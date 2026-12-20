@@ -19,8 +19,10 @@ export function compareStable(current: string, stable: string) {
 
 export async function readCodexVersion(check: boolean): Promise<CodexManagementResult> {
   let version: string;
+  let managed = false;
   try {
     const runtime = await resolveCodexRuntime();
+    managed = runtime.managed === true;
     const shell = process.platform === "win32" && /\.(cmd|bat)$/iu.test(runtime.executable);
     const { stdout } = await promisify(execFile)(shell ? `"${runtime.executable}"` : runtime.executable, ["--version"], {
       shell, env: codexProcessEnv(runtime), timeout: 5000, windowsHide: true, maxBuffer: 4096,
@@ -31,7 +33,7 @@ export async function readCodexVersion(check: boolean): Promise<CodexManagementR
   }
   const info = {
     kind: "version", version,
-    source: process.env.ZCODE_CODEX_BIN?.trim() ? "override" : process.env.ZCODE_CODEX_BUNDLE_ROOT?.trim() ? "bundle" : "path",
+    source: managed ? "managed" : process.env.ZCODE_CODEX_BIN?.trim() ? "override" : process.env.ZCODE_CODEX_BUNDLE_ROOT?.trim() ? "bundle" : "path",
   } as const;
   if (!check) return info;
   try {

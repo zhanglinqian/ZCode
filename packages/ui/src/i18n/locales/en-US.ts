@@ -4401,6 +4401,7 @@ const enUS: Record<string, string> = {
   "settings.codex.version": "Current version",
   "settings.codex.loading": "Loading…",
   "settings.codex.check": "Check for updates",
+  "settings.codex.managed": "Independent installation",
   "settings.codex.bundle": "Bundled with Fen Jue",
   "settings.codex.override": "Developer override",
   "settings.codex.path": "System PATH",

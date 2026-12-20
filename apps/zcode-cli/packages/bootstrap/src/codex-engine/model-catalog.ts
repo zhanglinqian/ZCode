@@ -14,13 +14,17 @@ const LOCAL_OUTPUT_LIMIT = 32 * 1024 * 1024;
 
 import { codexReasoningEffortSchema as effortSchema } from "@zcode/shared/model-selection";
 
+// 0.179.0 的两种目录都可能列出 persistent，旧执行协议无法提交它。
+// 只在能力列表投影时排除这一项，未知值和默认档位仍严格校验。
+const advertisedEffort = effortSchema.or(z.literal("persistent"));
+
 const localCatalogSchema = z.object({
   models: z.array(
     z.object({
       slug: z.string().min(1),
       display_name: z.string().optional(),
       visibility: z.string().optional(),
-      supported_reasoning_levels: z.array(z.object({ effort: effortSchema })).optional(),
+      supported_reasoning_levels: z.array(z.object({ effort: advertisedEffort })).optional(),
       default_reasoning_level: effortSchema.optional(),
     }),
   ),
@@ -44,7 +48,7 @@ export interface CodexModelCatalogReader {
 }
 
 /** 实时：启动一次 app-server 取 model/list。空结果、超时、错误都按未取得处理。 */
-async function readLive(
+export async function readLive(
   runtime: { executable: string; additionalPath?: string },
   timeoutMs: number,
   onFailure: CodexModelCatalogOptions["onLiveFailure"],
@@ -84,13 +88,13 @@ async function readLive(
         } while (cursor);
         // model/list 条目形如 { id, model: "<slug>", displayName, hidden, isDefault }。
         const parsed = z
-          .array(z.object({ id: z.string().min(1), displayName: z.string().optional(), hidden: z.boolean().optional(), supportedReasoningEfforts: z.array(z.object({ reasoningEffort: effortSchema })).optional(), defaultReasoningEffort: effortSchema.optional() }))
+          .array(z.object({ id: z.string().min(1), displayName: z.string().optional(), hidden: z.boolean().optional(), supportedReasoningEfforts: z.array(z.object({ reasoningEffort: advertisedEffort })).optional(), defaultReasoningEffort: effortSchema.optional() }))
           .safeParse(entries);
         if (!parsed.success) { reason = "invalid-model"; return null; }
         reason = "empty";
         return parsed.data
           .filter((entry) => !entry.hidden)
-          .map((entry) => ({ id: entry.id, displayName: entry.displayName, ...(entry.supportedReasoningEfforts ? { reasoningEfforts: entry.supportedReasoningEfforts.map((item) => item.reasoningEffort) } : {}), ...(entry.defaultReasoningEffort ? { defaultReasoningEffort: entry.defaultReasoningEffort } : {}) }));
+          .map((entry) => ({ id: entry.id, displayName: entry.displayName, ...(entry.supportedReasoningEfforts ? { reasoningEfforts: entry.supportedReasoningEfforts.map((item) => item.reasoningEffort).filter((value) => value !== "persistent") } : {}), ...(entry.defaultReasoningEffort ? { defaultReasoningEffort: entry.defaultReasoningEffort } : {}) }));
       })(),
       timeout,
     ]);
@@ -132,7 +136,7 @@ async function readLocal(
         resolve(
           parsed.data.models
             .filter((entry) => entry.visibility !== "hide")
-            .map((entry) => ({ id: entry.slug, displayName: entry.display_name, ...(entry.supported_reasoning_levels ? { reasoningEfforts: entry.supported_reasoning_levels.map((item) => item.effort) } : {}), ...(entry.default_reasoning_level ? { defaultReasoningEffort: entry.default_reasoning_level } : {}) })),
+            .map((entry) => ({ id: entry.slug, displayName: entry.display_name, ...(entry.supported_reasoning_levels ? { reasoningEfforts: entry.supported_reasoning_levels.map((item) => item.effort).filter((value) => value !== "persistent") } : {}), ...(entry.default_reasoning_level ? { defaultReasoningEffort: entry.default_reasoning_level } : {}) })),
         );
       },
     );

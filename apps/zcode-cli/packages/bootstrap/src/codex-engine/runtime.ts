@@ -1,3 +1,4 @@
+import { readSelection, runtimeStore } from "./runtime-selection.js";
 import { access, readFile, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
@@ -15,14 +16,14 @@ const bundleSchema = z
   })
   .strict();
 
-/** Desktop 注入内置目录后必须使用它，缺资源不能无声回落到另一个系统版本。 */
+/** Desktop 注入内置目录后仅允许它或已激活的独立版本，缺资源不能无声回落到另一个系统版本。 */
 export async function resolveCodexRuntime(
   input: {
     env?: NodeJS.ProcessEnv;
     platform?: NodeJS.Platform;
     arch?: string;
   } = {},
-): Promise<{ executable: string; additionalPath?: string }> {
+): Promise<{ executable: string; additionalPath?: string; managed?: boolean }> {
   const env = input.env ?? process.env;
   const override = env.ZCODE_CODEX_BIN?.trim();
   if (override) return { executable: override };
@@ -30,6 +31,20 @@ export async function resolveCodexRuntime(
   if (!root) return { executable: "codex" };
   const platform = input.platform ?? process.platform;
   const arch = input.arch ?? process.arch;
+  const store = runtimeStore(env, platform, arch);
+  const { current } = await readSelection(store);
+  if (!current) return resolveBundle(root, platform, arch);
+  return {
+    ...(await resolveBundle(join(store, current, "runtime"), platform, arch)),
+    managed: true,
+  };
+}
+
+export async function resolveBundle(
+  root: string,
+  platform = process.platform,
+  arch: string = process.arch,
+) {
   const manifest = bundleSchema.parse(
     JSON.parse(await readFile(join(root, "codex-runtime.json"), "utf8")),
   );

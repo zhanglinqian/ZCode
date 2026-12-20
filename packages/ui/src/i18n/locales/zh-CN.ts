@@ -4084,6 +4084,7 @@ const zhCN: Record<string, string> = {
   "settings.codex.version": "当前版本",
   "settings.codex.loading": "读取中…",
   "settings.codex.check": "检查更新",
+  "settings.codex.managed": "独立安装",
   "settings.codex.bundle": "焚诀内置",
   "settings.codex.override": "开发者指定",
   "settings.codex.path": "系统 PATH",

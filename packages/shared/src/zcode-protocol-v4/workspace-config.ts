@@ -114,7 +114,7 @@ export const codexManagementResultSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("version"),
     version: z.string().min(1),
-    source: z.enum(["bundle", "override", "path"]),
+    source: z.enum(["bundle", "managed", "override", "path"]),
     release: z.object({
       version: z.string().min(1),
       publishedAt: z.string().optional(),

@@ -37,7 +37,7 @@ const count = ${JSON.stringify(join(directory!, "spawns"))};
 fs.appendFileSync(count, args[0] + '\\n');
 if (args[0] === '--version') { process.stdout.write('codex-cli 1.2.3-alpha.2'); process.exit(0); }
 const localModels = [
-  { slug: 'local-visible', display_name: 'Local Visible', visibility: 'list', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }, { effort: 'max' }, { effort: 'ultra' }], default_reasoning_level: 'high' },
+  { slug: 'local-visible', display_name: 'Local Visible', visibility: 'list', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }, { effort: 'max' }, { effort: 'ultra' }, { effort: 'persistent' }], default_reasoning_level: 'high' },
   { slug: 'local-hidden', display_name: 'Local Hidden', visibility: 'hide' },
 ];
 if (args[0] === 'debug') {
@@ -55,7 +55,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     if ('${live}' === 'stall') return;
     if ('${live}' === 'error' || (process.env.CODEX_HOME && fs.existsSync(require('node:path').join(process.env.CODEX_HOME, 'offline')))) { send({ id: m.id, error: { code: -1, message: 'synthetic' } }); return; }
     const models = '${live}' === 'empty' ? [] : [
-      { id: 'live-visible', model: 'live-visible', displayName: 'Live Visible', hidden: false, supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }, { reasoningEffort: 'max' }, { reasoningEffort: 'ultra' }], defaultReasoningEffort: 'high' },
+      { id: 'live-visible', model: 'live-visible', displayName: 'Live Visible', hidden: false, supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }, { reasoningEffort: 'max' }, { reasoningEffort: 'ultra' }, { reasoningEffort: 'persistent' }], defaultReasoningEffort: 'high' },
       { id: 'live-hidden', model: 'live-hidden', displayName: 'Live Hidden', hidden: true },    ];
     setTimeout(() => send({ id: m.id, result: m.params.cursor ? { data: models, nextCursor: null } : { data: [], nextCursor: "second" } }), ${options.stallMs ?? 0});
   }

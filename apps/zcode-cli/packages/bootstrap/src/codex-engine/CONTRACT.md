@@ -29,3 +29,5 @@ Codex 可能把工具条目的完成事件排在 turn/completed 之后。收到�
 历史工具调用仍按 function_call/function_call_output 配对注入。2026-12-08 对照重放：改成文本说明后 gpt-6-luna（low）仍 0/3 调用工具，gpt-6.2-sol 由 3/3 变为 2/3，没有收益；且工具结果图片须保留在 function_call_output 里，不改。
 
 本机管理读取与会话共用 resolveCodexRuntime。目录 reader 的 refresh 忽略 TTL 并合并并发请求。缓存由实例持有，按运行入口、Codex 主目录和登录材料文件元数据失效，不读取凭据。身份无法确认时双失败不沿用历史。管理结果独立于严格的工作区模型条目，Gateway 负责向所有关联订阅发布及清除旧目录。
+
+独立版本只参与有桌面 bundle 注入的运行时解析。安装与回滚按读取的代次排他发布，冲突即失败。既有 app-server 保持原入口，后续启动重新解析。管理接口只读来源增加 managed，本步骤不向远端开放安装。
