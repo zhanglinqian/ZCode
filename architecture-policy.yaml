@@ -2896,6 +2896,12 @@ exceptions:
     paths:
       - packages/desktop/src/main/fenjueUpdateSignature.ts
     reason: Fen Jue 更新包验签的「签名地址解析」纯函数（docs/desktop/fen-jue-product-identity.md「验签规则」）——签名地址改为取清单显式声明的 fenjueSigUrl、解析不出即拒绝安装，修复两次「客户端按扩展名/清单顺序拿错 .sig」的事故（2026-11-28 win32、2026-12-08 linux）；无 Electron 依赖、不持有状态，验签与安装仍由受管的 autoUpdater 与 macSelfUpdate 承担。
+  - id: fenjue-linux-deb-install-relay-new-file
+    rule: unmanaged-new-file
+    paths:
+      - packages/desktop/src/main/linuxDebInstallRelay.ts
+      - packages/desktop/test/linuxDebInstallRelay.test.ts
+    reason: Fen Jue Linux 更新安装的提权中转（docs/desktop/fen-jue-product-identity.md「Linux 更新安装的提权中转」）——从桌面启动的主进程带 NoNewPrivs=1，electron-updater 在主进程内执行的 pkexec 无法提权，安装永远失败后重启回旧版本；本文件只把 electron-updater 那次提权调用的 argv 前加 systemd-run 与固定选项（由用户级 systemd 另起进程执行），无状态、不新增写入路径，提权工具选择与引号包装仍是上游输出，下载、验签、安装准入与失败恢复仍由受管的 autoUpdater 持有；测试为该纯函数的回归（工程测试清单已登记）。
   - id: paired-device-host-attachment-seam
     rule: unmanaged-new-file
     paths:

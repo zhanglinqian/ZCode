@@ -268,6 +268,49 @@ ROG-9 的 Windows 发布脚本收取 `-Channel preview`，并通过 `stage -chan
 可免密完成安装（550w 实测装上 4.0.31）。若要让「sudo 免密」环境完全免交互，需在
 ZCode 侧加 Linux 自研安装层（mac 已有同类实现），属新增行为，须先更新规格再实现。
 
+### Linux 更新安装的提权中转（2026-12-20 修复）
+
+**问题**：从桌面启动的焚诀主进程带 `NoNewPrivs=1`（`/proc/<pid>/status`），所有子进程
+继承。带该标志的进程 exec setuid 程序不会提权，所以 electron-updater 在主进程内同步执行的
+`pkexec … dpkg -i` 必然报 `pkexec must be setuid root`（退出码 127）。安装失败后
+electron-updater 发 `error`，`handleAutoUpdateFailure` 走 `recoverFromFailedUpdateInstall()`
+重启应用；已下载的包留在缓存里，旧版本启动后再次提示更新，形成「反复提示、重启后还是
+老版本」。两台 Deepin 25（行渊、550w）日志与 `/proc` 证据一致；复现命令：
+
+```
+systemd-run --user --wait --pipe -p NoNewPrivileges=yes bash -c 'pkexec --disable-internal-agent /bin/true'
+# → pkexec must be setuid root
+```
+
+同一个二进制从终端直接启动时标志为 0，应用内安装可以正常走到认证；`pkexec` 自身的
+setuid 位、挂载选项均无问题。启动链上具体哪个组件设置了该标志未查明。
+
+**规则**：
+
+- 适用：`linux` + 打包态 + updater 实例是 `DebUpdater`（复用 `isLinuxSystemPackageUpdate()`）。
+  AppImage 更新不需要 root，不适用；macOS / Windows 不适用。
+- 行为：electron-updater 最终那次提权调用（`spawnSyncLog(<提权工具>, […, "/bin/bash", "-c", …])`）
+  改为经 `systemd-run --user --quiet --wait --pipe --collect` 执行。新进程由用户级 systemd
+  拉起，不继承主进程的标志；`--wait` 使调用保持同步，非零退出码与 stderr 照旧回到
+  electron-updater，错误处理、重启时序都不变。
+- 不复制上游逻辑：提权工具的选择（`determineSudoCommand`，pkexec 优先）、提示语、
+  `/bin/bash -c` 的引号包装全部仍是 electron-updater 的输出，中转层只在它产生的
+  `argv` 前面加 `systemd-run` 与固定选项。
+- 回退（保持修复前的行为，逐项）：以 uid 0 运行；`systemd-run` 不存在；初始化时探测
+  中转不可用（`systemd-run --user … /bin/true` 非零）。回退时不做包装，日志记一条 info。
+- 状态归属不变：下载、验签（Ed25519，`publishDownloadedUpdate`）、安装准入与失败恢复
+  仍由受管的 `autoUpdater.ts` 持有；中转层无状态，不新增写入路径。实现见
+  `packages/desktop/src/main/linuxDebInstallRelay.ts`。
+- 失败后的表现不变（错误广播后重启）。「安装失败时不立即重启、留在窗口里明确告知原因」
+  是另一项行为，不在本次范围。
+
+**验证**：`packages/desktop/test/linuxDebInstallRelay.test.ts`（纯函数的 `argv` 形态、包装与
+三条件回退、退出码透传）；550w 实机在带标志的进程里经中转执行 `sudo -n true` 成功、
+对照组直接执行失败。**未验**：polkit 认证框对用户级 systemd 单元拉起的 `pkexec` 是否一定
+出现在桌面上（550w 上只观察到它进入了等待认证阶段）；真实 `dpkg` 安装要等含修复的版本
+装机后才能走到——线上的旧版本没有这层修复，需要一次手动安装（或从终端启动后点
+「重启安装」）。
+
 ### 验签 URL 必须指向实际下载的文件（2026-12-08 修复）
 
 Ed25519 验签要拿「实际下载的更新包」去比对对应 `.sig`。此前

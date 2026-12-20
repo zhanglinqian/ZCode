@@ -28,6 +28,10 @@ import {
   type UpdateStatePayload,
 } from "@zcode/shared";
 import { logger } from "./logger.js";
+import {
+  relayLinuxDebPrivilegedInstall,
+  type LinuxDebInstallRelayTarget,
+} from "./linuxDebInstallRelay.js";
 import { readWindowsAuthenticodeSignature } from "../../scripts/powershell-command.mjs";
 import { ManifestUpdateProvider, getElectronReleasePlatform } from "./manifestUpdateProvider.js";
 import {
@@ -2068,6 +2072,22 @@ export async function initAutoUpdater(options: InitAutoUpdaterOptions = {}): Pro
   // 所有平台只允许显式安装入口接管，避免退出循环及关机期间的半更新。
   autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.logger = logger;
+  if (process.platform === "linux" && app.isPackaged && autoUpdater instanceof pkg.DebUpdater) {
+    // 修复原因（2026-12-20）：从桌面启动的主进程带 NoNewPrivs=1，子进程继承后 exec setuid
+    // 程序不提权，electron-updater 在主进程内执行的 `pkexec … dpkg -i` 必然报
+    // `pkexec must be setuid root`，安装失败后应用被重启回旧版本，表现为「反复提示更新、
+    // 重启完还是老版本」。这里让那次提权调用经 systemd-run --user 另起进程执行。
+    // 以 root 运行、没有 systemd-run 或探测失败时保持原行为；安装时序与错误处理不变。
+    // 详见 linuxDebInstallRelay.ts 与规格「Linux 更新安装的提权中转」。
+    void relayLinuxDebPrivilegedInstall(autoUpdater as unknown as LinuxDebInstallRelayTarget, {
+      uid: process.getuid?.(),
+      log: logger,
+    }).catch((error: unknown) => {
+      logger.warn(
+        `[auto-update] linux deb install relay setup failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+  }
   if (process.platform === "win32" && app.isPackaged && autoUpdater instanceof pkg.NsisUpdater) {
     // 保留上游的哈希校验；下载回调不再验签，唯一验签关口是退出前的 quitAndInstallUpdate。
     autoUpdater.verifyUpdateCodeSignature = async () => null;
