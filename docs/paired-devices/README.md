@@ -221,7 +221,8 @@ server-core 的 WS role header 同一信任层级。local renderer 的连接不�
 | `packages/shared/src/validation.ts` | `windowHostAttachmentScopeSchema` 的 `paired-device` |
 | `packages/desktop/src/shared/paired-devices/` | 进程无关部分：设备身份、会话加密、帧编解码、配对设备目录、配对发起（独立工程 `tsconfig.paired-devices.json`） |
 | `packages/desktop/src/main/paired-devices/` | 目标端入站 acceptor（握手、配对裁决、端口转发） |
-| `packages/desktop/src/main/index.ts` | acceptor 启用开关与 renderer IPC |
+| `packages/desktop/src/main/paired-devices/pairedDeviceService.ts` | Main 侧配对服务（2026-12-19 起）：acceptor 依赖接线与端口回退、长期邀请码凭据、Main 角色的中继客户端、局域网发现与 `lanEndpoint` 回写、配对码生成、入站审批队列，以及全部配对 renderer IPC 的 handler。入口只负责构造与挂载 |
+| `packages/desktop/src/main/index.ts` | 构造并挂载配对服务、在 `will-quit` 释放；手机 v2 入站会话（`onMobileSession`，与官方远控共用窗口 Host attachment）仍留在入口，通过依赖注入给服务 |
 | `packages/desktop/src/host/pairedDeviceConnection.ts` | 控制端连接：握手 + RPC 通道，合成 `serverInfo` |
 | `packages/desktop/src/host/pairedDeviceWorkspaceIdentity.ts` | 目标端 attachment：identity 映射、`resolveWorkspace`、凭据与下发通道拒绝 |
 | `packages/ui/src/paired-devices/` | 侧栏入口、设置页设备管理、入站配对裁决 |
@@ -414,6 +415,14 @@ A.main（配对/入站）     A.host ── stream ── B.main
 - `sync()`：Host 启动时、配对目录变化（新增配对 / 撤销）时调用；撤销时断开该设备。
 - 入站侧（目标端 acceptor）不变。
 
+**Main 侧配对服务的落点（2026-12-19，行为等价抽取）**：上述入口逻辑原先内联在 `main/index.ts`，现集中在受管模块 `desktop-paired-devices` 的 `pairedDeviceService.ts`。这是[四端互联方案](../../documents/方案设计/焚诀四端互联架构重构方案.md) §6.1「先隔离、再换协议」的第一步，**只挪位置不改行为**：
+
+- 服务对象是 acceptor、监听端口、局域网发现、Main 角色中继客户端、邀请码凭据与入站审批队列的唯一所有者；入口不再持有任何配对状态。
+- 挂载仍在模块求值期执行（早于 `app.whenReady()`），与抽取前一致；`will-quit` 仍只停发现与 acceptor，不停中继客户端（既有行为，未在本步修）。
+- 取「主窗口」的三种既有口径（入站挂载与审批弹窗用 `BrowserWindow.getAllWindows()[0]`，手机会话用排除 CUA 指示窗的取法）原样保留，本步不统一。
+- 手机 v2 入站会话依赖入口的 `pairedMobileWorkspaces` / `pairedMobileManagers`，且被官方远控的扇出与工作区同步共用，本步留在入口，经依赖注入交给服务。
+- 现存缺陷不随抽取修复，逐项记在四端互联方案 §8.4：`paired-device.handshake.productMismatch` 被当作瞬时错误无限重试、局域网发现用快照整条覆盖记录、中继批准回执缺 `productId`、手机申请缺 `productId` 且 `appVersion` 硬编码。
+
 ### 7.3.2 配对目录的跨进程一致性
 
 配对目录存在系统凭据密文里，**写入只发生在 Main 进程**（配对、撤销、改名）；Host 进程只读（连接时查对端公钥、自动保活时列出要维持连接的设备）。目录在每个进程里带一份**进程内缓存**，因此：
@@ -502,6 +511,50 @@ hello 已接收但连接尚未返回给 owner 的阶段，流仍可能关闭（�
 
 
 ## 8. 验证状态
+
+### 2026-12-20：配对申请与回执的跨语言黄金样例（焚诀四端互联架构重构方案 §8.3 施工前准备）
+
+- **样例**：[paired-devices-contract-vectors.json](../../packages/shared/test/fixtures/paired-devices-contract-vectors.json)。四条配对申请（桌面 v1 带产品、旧桌面 v1、手机 v2、手机 v2 缺角色）、LAN 与中继两种批准回执，`checks` 段逐条记录现行行为的期望值。身份由公开测试种子派生，不含私钥。
+- **合同测试**：TypeScript [pairedDevicesContractVectors.test.ts](../../packages/desktop/test/pairedDevicesContractVectors.test.ts)（26 条，在工程回归清单内）与 Go [contract_vectors_test.go](../../services/device-relay/contract_vectors_test.go)（3 个顶层 / 10 个子测试，随 `go test main.go main_test.go contract_vectors_test.go` 运行）读同一份文件。改任一端的线格式、签名载荷或校验规则前，先改样例并让两端同时通过。
+- **钉住的现行边界**：`productId` 不进入签名载荷，篡改后签名仍有效；`clientRole` 与 `displayName` 受签名保护；LAN 回执带批准端 `productId`、中继回执不带；中继 `requester` 结构体无 `productId` 字段；手机申请不带 `productId`，焚诀门禁因此拒绝。
+- **首跑发现（方案 §8.4 D11）**：对 `platform=android` 且无 `clientRole` 的申请，Go 的签名函数直接返回不合法，TypeScript 的签名函数返回 v1 载荷且验签通过，拒绝只在 [LAN acceptor](../../packages/desktop/src/main/paired-devices/inboundAcceptor.ts) 的调用方检查里。运行时两条路径都拒绝，但门禁不在签名函数内，单独复用它做校验会漏掉。样例的 `checks.signatureValid` 按语言记录这一差异。
+- **未做**：Dart 侧合同测试与 LAN/中继共用申请构造（待确认是否在本步合并）；错误分类与代次尚无规格；§8.2 故障边界未转成可重复验收。
+
+### 2026-12-19：Main 入口等价抽取（§7.3.1「Main 侧配对服务的落点」）
+
+- **改动**：`main/index.ts` 里内联的配对逻辑（acceptor 依赖接线与端口回退、邀请码凭据、Main 角色中继客户端、局域网发现与地址回写、配对码生成、入站审批队列、全部配对 IPC）移入 `main/paired-devices/pairedDeviceService.ts`。入口 4530 → 4075 行，只保留构造、`mount()`、`will-quit` 里的 `dispose()` 与留在入口的 `onMobileSession`。
+- **等价性（机械核对）**：被搬动的代码由脚本从 `main/index.ts` 的原文按行取出，只做五类显式替换（`onMobileSession` 改依赖注入、`windowHostProcessMap` 查找改依赖注入、`logger` 改 `deps.logger`、`will-quit` 改 `dispose()`、两条启动语句收进 `mount()`）。原块与新位置的 `PlatformChannels` 引用（13 个不同通道，其中 10 个注册 handler、其余为向 renderer 发事件）、`[paired-devices]` 日志串与错误码、凭据键、环境变量、超时与数值常量、全部声明逐一比对一致。
+- **门禁**：`pnpm typecheck` 退出 0；`pnpm lint` 1450 warnings / 0 errors（与基线一致，改动文件零诊断）；`pnpm architecture:check --changed` 0 违规。架构检查首次抓到一处本次引入的循环依赖（新文件从 barrel 导入兄弟模块，barrel 又导出新文件），已改为模块内直接相互导入、barrel 只对外。
+- **工程回归**：`pairedDevicesMultiPeer` 6 条 + `pairedDeviceProductGate` 10 条全过；`go test -race` 中继 9 项与 `go vet` 通过。**这两组不覆盖被搬动的接线代码**，只说明 acceptor、加密层与中继未受影响。
+- **运行时探针（本机隔离，一次性，未入库）**：用仓库自带 `tsx` 直接加载磁盘上的 `pairedDeviceService.ts`，`electron` 由解析钩子替换为桩；临时数据根 + 文件密钥，中继指向回环不可达端口，入站用系统分配端口。真实凭据库未被写入（修改时间早于探针运行），仓库未被污染。7 项全过：
+  1. 构造时恰好注册 10 个配对 IPC handler，服务自身不挂 `app` 生命周期；
+  2. `mount()` 无窗口时绑定端口成功，中继保持离线，零错误日志；
+  3. 配对码生成、落盘到隔离凭据库、重读复用、刷新轮换；
+  4. 设备目录的列表、改名、撤销经真实 store 落盘；
+  5. 未认证的 TCP 探针连入不接入；
+  6. 端口被占时回退到系统分配端口并记录日志；
+  7. `dispose()` 幂等并释放端口。
+- **变异验证**：对真实源码做三处改动后探针均失败，且各自只让对应项失败——通道名接错 → 第 1 项失败；配对码不再复用 → 第 3 项失败；`dispose` 不停 acceptor → 第 7 项失败。首次对「去掉一个 handler」的变异写成了语法错误，那次失败不计入证据，已用语法正确的变异重做。改动后文件恢复，与原件逐字节一致。
+- **真机运行时验证（2026-12-20，隔离实例，一次性脚本未入库）**：用 `ZCODE_ENV=test VITE_ZCODE_E2E_STORE_BRIDGE=1 ZCODE_DESKTOP_DIST_DIR=dist-paired-verify pnpm bundle:desktop -- mac arm64` 在干净环境构建 macOS 包；`ZCODE_ENV=test` 下产品身份固定为 Preview（`dev.zcode.app.preview`，仓库不允许生成连测试后端的焚诀包）。在本机起两个隔离实例互为对端，各自独立的 userData、数据根、文件密钥与入站端口（47320 / 47321），中继指向回环不可达地址。真实凭据库未被写入。三组场景全过：
+  - **单机设置页 5 项**：面板唯一、码为 ZP3、码内端口等于配置端口、离开重进码不变、刷新轮换并持久化；邀请码与设备身份落在隔离凭据库。
+  - **两实例配对 5 项**：发起方经 `requestPairedDevicePairing` 发起，目标方弹出审批（「配对请求设备…请求与本机配对」），批准后双方目录互列对方，记录带对端 deviceId 与公钥。目标方 Main 日志：`pair request device=… accepted=true`。
+  - **配对后 6 项**：经配对通道读到对端项目树（`peer-project-A`）；改名持久化；撤销后对端从目录消失、`listPairedDeviceInboundPeers` 变空、此后对端每次重连都被 `paired-device.handshake.notPaired` 拒绝（退避 2s→6s→16s），且不可能无人批准就重新配对。撤销时中继不可达，本地撤销照常完成。
+  - 被搬动的代码路径逐段有运行时证据：acceptor 接线（目标方日志 `peer attached device=… session=paired-inbound-N`，MessagePort 已挂到窗口 Host）、邀请码校验、入站审批队列、`savePeer`、全部 IPC handler。
+- **过程中查清的两个环境问题（均非产品缺陷）**：
+  - 同机双实例用配对码里的 LAN 地址连不上：本机 TUN 接管了本机的局域网与 WireGuard 地址，形成「TCP 连上、字节到不了」的假连接，发起方等满 65 秒报 `paired-device.pair.timeout`。与 §4 记过的 Clash TUN 假连接同一现象。改用回环地址（显式 `host`/`port`）后一次通过。跨机真机场景不受影响。
+  - Windows 隔离包首次未能在 ROG-9 打出：补丁同步后 prepare 与 build 全部通过（编译产物 `out/main/index.js` 含 `createPairedDeviceService`、不含旧的内联函数），electron-builder 解包时被 360 主动防御拒绝——`EPERM … win-unpacked.tmp\d3dcompiler_47.dll`，与 §9 已知现象一致。未绕开；360 关闭后同一流程完整出包（见下）。
+- **跨平台真机验证（2026-12-20，mac↔Windows，隔离实例，一次性脚本未入库）**：Windows 包在 ROG-9 主检出用同一份补丁构建（完整 prepare + build + electron-builder，退出码 0；`win-unpacked` 3002 个文件，`out/main/index.js` 含 `createPairedDeviceService` 1 次、旧的内联函数 0 次）。两端均为 Preview 身份、独立的 userData / 数据根 / 文件密钥，中继指向回环不可达地址。两台机器时钟相差约 5 秒，下列时间以 Mac 时钟为准。
+  - **Windows 入站端口冲突回退在真实系统上触发**：隔离实例配置的 47321 被占用，日志 `default port unavailable, falling back to an OS-assigned port: listen EADDRINUSE: address already in use 0.0.0.0:47321` → `inbound acceptor listening port=58852` → `advertising interfaces=7 port=58852`。此前只有本机探针的证据。
+  - **配对 5 项**：Mac 经 SSH 隧道连到 Windows 的入站 acceptor 发起，Windows 弹出审批，批准后 Mac 收到 `platform=win32` 的设备记录，双方目录互列，记录带 deviceId、公钥与端点。Windows 日志 `pair request device=… accepted=true`。
+  - **配对后 6 项过 5 项**：Mac 读到 Windows 的项目树（`peer-project`，`rootPath` 为 Windows 路径）；Windows 的入站快照里有 Mac；Mac 侧改名持久化；Windows 撤销 Mac 后入站列表变空，此后 Mac 每次重连都被 `paired-device.handshake.notPaired` 拒绝。
+  - **未过的 1 项暴露一个既有缺陷，不是抽取引入**：「确保连接」在撤销后重新配对的场景下报 `远程连接当前不可用，remoteSessionId=host-connection`。已对照源码与两端日志查清成因——配对连接被对端撤销后按可恢复断开处理，Host 注册表条目停在恢复中，后台循环按指数退避重连（上限 30 秒），重新配对被批准不会唤醒它；`connectHost` 命中恢复中的条目时立即失败、不等待。审批通过后约 19 秒内 `connectHost` 两次失败（1.3ms / 0.8ms），`project.readTree` 连续十次 `project.host-offline`，直到保活循环的下一次重试接通才恢复。读对端项目树那一项之所以通过，是脚本轮询等到了恢复之后。出问题的代码全在 `host/`（本次零改动）；详见方案 §8.4 的 D10，未修。
+  - **直连被防火墙挡住**：Mac 直接连 Windows 的入站端口不通（同机 2222 与 50810 可达、入站端口超时），属 Windows 防火墙未放行新端口。未改防火墙，改经 SSH 隧道完成；防火墙对首次监听的提示行为未验。
+- **仍未验证**：
+  - 产品身份：以上全部在 Preview（`productId: zcode`）身份下完成，默认端口走的是 47310 一侧的常量逻辑。焚诀身份（`fenjue`、默认端口 47311）与 `fenjue`↔`fenjue` 的产品门禁没有运行时证据，只有类型检查覆盖。
+  - 中继：只验证了「连不上」与「中继不可达时撤销仍完成」。鉴权、`pair-sync`、经中继的配对与开流均未验证。
+  - 打开对端历史会话：未验。隔离实例未登录、无可用模型，`createLocalTaskForTest` 报「当前没有可用的模型供应商和模型」，对端没有可打开的任务。读对端项目树已验。
+  - 侧栏设备切换器的 UI 交互（下拉选择、状态点、任务计数）未验；本次经测试入口直接调用服务。手机 v2 会话（留在入口的 `onMobileSession`）未验。
+  - 局域网发现的 mDNS 广播内容未验（日志仅见 `advertising interfaces=2 port=47320`）。
 
 ### 2026-12-09：仅控制端设备的连接状态（§6.2）
 
@@ -704,3 +757,175 @@ go vet services/device-relay/main.go services/device-relay/main_test.go
 | 用 `window.zcode.connectRemote` 验证重连，结果 PASS 但无效 | 它带 `requestId` 幂等与 `reusedConnection` 语义，会复用现有连接，没真正重连 | 验证入口走 `remote-projects.connectHost`（§7.4） |
 | 验证脚本里任务相关的断言「全部通过」但其实什么都没验 | 对端树里 0 个任务时 `every()` 对空数组恒真 | 空数据记 FAIL 并注明「空验」，不记 PASS（`step0a.mjs`） |
 | 控制端开着 Clash TUN 且不在目标局域网时，切换设备永远连不上，日志每 35 秒一条 `paired-device.stream.closed`（2026-12-06 真机，连续 300+ 次） | TUN 就地应答连接请求，到目标局域网地址的 `connect` 0 毫秒成功；回落中继只认「连接阶段报错或超时」，于是每轮重试都停在一条注定被代理关闭的假连接上，请求从未到达中继 | 局域网承载以「1.5 秒内收到对端 hello」为可用判据，未达成即销毁并回落中继（§4；验收见 §8 2026-12-06） |
+
+## 10. 错误分类（草案，2026-12-20）
+
+> 状态：**现行行为盘点 + 分类草案，未实施**。承接[焚诀四端互联架构重构方案 §8.3](../../documents/方案设计/焚诀四端互联架构重构方案.md) 施工前准备里「冻结错误分类的规格」一项。本节只记录与提案，不改任何代码；落地前需评审。每条现状都能追到源码位置。
+
+### 10.1 三端现状
+
+三端各有一套错误表达，互不对应。下表是 2026-12-20 逐个追到产生点的结果，不是字面量计数。
+
+| 端 | 表达方式 | 数量 | 位置 |
+|---|---|---|---|
+| 桌面（TypeScript） | `paired-device.<组>.<原因>` 字符串，放在 `Error.message` 里 | 52 个不同的字面量；另有一类动态拼接 | `packages/desktop/src/{host,main/paired-devices,shared/paired-devices}` |
+| 桌面消费中继错误 | 把中继码**原样拼**成 `paired-device.relay.<CODE>` | 10 种形态 | [relayClient.ts](../../packages/desktop/src/shared/paired-devices/relayClient.ts) `handleMessage` 的 error 分支 |
+| 中继（Go） | 裸字符串码 + 英文 message，JSON `{"type":"error","error":{"code","message","requestId"}}` | 19 个发射点、**9 个不同的码** | [main.go](../../services/device-relay/main.go) 的 `sendError` / `relayError` |
+| 手机（Dart） | `StateError` / `FormatException` / `ArgumentError` + 中文文案 | 约 30 个抛出点 | `apps/fenjue-mobile/lib/paired/*.dart` |
+
+**桌面 9 组字面量**（按产生点归档）：
+
+| 组 | 个数 | 含义 | 主要产生点 |
+|---|---|---|---|
+| `pair.*` | 13 | 发起配对失败（码无效、已过期、被拒、签名错、产品不符、传输不可用等） | `pairingClient.ts`、`inboundAcceptor.ts` |
+| `relay.*` | 7 | 本机中继客户端状态（未配置、离线、断开、已停止、超时、地址无效） | `relayClient.ts`、`pairedDeviceConnection.ts`、`pairedDeviceService.ts` |
+| `handshake.*` | 8 | 端到端会话握手失败（签名错、身份不符、产品不符、已撤销、未配对、超时、格式错） | `deviceSessionCrypto.ts`、`inboundAcceptor.ts`、`pairedDeviceConnection.ts` |
+| `session.*` | 4 | AEAD 流的帧错误（重放、计数器耗尽、期望帧类型不符） | `deviceSessionCrypto.ts`、`inboundAcceptor.ts`、`pairedDeviceConnection.ts` |
+| 入站 acceptor 自身 | 7 | 未启动 / 已启动 / 无可用 Host / 入站队列溢出 / 手机不可用 / 角色缺失 / 控制端不得挂桌面 attachment | `inboundAcceptor.ts`、`main/index.ts` |
+| 目标与身份 | 6 | 目标串无效、目标就是本机、不在配对目录、身份变更需先撤销、工作区不可用 / 缺路径 | `pairedDeviceConnection.ts`、`pairedDeviceStore.ts`、`pairedDeviceWorkspaceIdentity.ts` |
+| `lan.*` | 2 | 局域网直连超时、局域网握手超时 | `pairedDeviceConnection.ts`、`pairingClient.ts` |
+| `frame.tooLarge` / `receiveQueueOverflow` / `stream.closed` | 3 | 帧过大、接收队列溢出、流被关闭 | `frameCodec.ts`、`inboundAcceptor.ts`、`pairedDeviceConnection.ts` |
+| `rename.*` | 2 | 改名时目标不在目录、名称为空 | `pairingClient.ts` |
+
+**中继 9 个码与 19 个发射点**：
+
+| 码 | 发射点数 | 含义 |
+|---|---|---|
+| `AUTH_FAILED` | 7 | **一个大杂烩**：旧连接被新连接顶替、手机申请缺签名角色、申请签名无效、连接已不是当前代际、首条消息不是 auth、auth 格式错、鉴权失败 |
+| `PROTOCOL` | 7 | 消息格式错、未知消息类型、批准缺设备记录、流 ID 重复、帧过大 |
+| `TARGET_OFFLINE` | 2 | 配对目标离线、开流目标离线 |
+| `PAIR_CODE_INVALID` | 1 | 配对码无效或过期 |
+| `PAIR_CODE_EXPIRED` | 1 | 配对申请未知或已过期 |
+| `NOT_PAIRED` | 1 | 开流时双方未配对 |
+| `RATE_LIMITED` | 1 | 配对申请过于频繁 |
+
+### 10.2 已查实的不一致
+
+每条都追到了产生点与消费点。它们是分类草案要解决的问题，**尚未修复**。
+
+| 编号 | 现状 | 依据 | 影响 |
+|---|---|---|---|
+| E1 | **用户看到的是内部码**。桌面配对失败的提示是 `配对失败：{error}`，`{error}` 直接填入 `result.error`，即 `paired-device.pair.rejected` 这类原始码 | [PairedDevicesDialog.tsx](../../packages/ui/src/paired-devices/PairedDevicesDialog.tsx) 调用 `requestPairedDevicePairing` 的失败分支；i18n `pairedDevices.add.failed`（zh：`配对失败：{error}`） | 用户无法据此判断该怎么做（换码？等对方上线？升级版本？） |
+| E2 | **手机把所有原因折叠成一句话**。中继回的 `error.code` 被读出后未保存；配对失败一律「配对请求被中继拒绝」，开流失败一律「中继拒绝建立设备连接」 | `apps/fenjue-mobile/lib/paired/pairing_client.dart`、`relay_stream.dart` 的 error 分支 | 方案 §8.2 第 5 行记录的现象；「码过期」「对方不在线」「版本太旧」在手机上无法区分 |
+| E3 | **`AUTH_FAILED` 一码多义**。7 个发射点含义互不相干，只有英文 `message` 能区分 | §10.1 中继表 | 按 `code` 做策略（重试 / 阻断 / 提示升级）必然误判；D1「`productMismatch` 被当作瞬时错误」是同类问题的另一处 |
+| E4 | **桌面为三个中继从不发出的码做了处理**。`relayErrorSchema` 枚举 10 个码，中继只发 7 个；`TARGET_UNKNOWN`、`REVOKED`、`INTERNAL` 从未出现在中继源码里。其中 `paired-device.relay.REVOKED` 还列在「永久错误不重试」清单中 | [relay.ts](../../packages/shared/src/paired-devices/relay.ts) 的 `relayErrorSchema`；[pairedDeviceConnection.ts](../../packages/desktop/src/host/pairedDeviceConnection.ts) 的 `PERMANENT_CONNECT_ERROR_PATTERNS`；中继撤销走的是 `revoked` 消息而不是 error | 清单里有一条永远不会命中；真实的中继错误是否被正确判为永久，需逐个核对 |
+| E5 | **「永久 / 瞬时」按子串匹配**。`isPermanentPairedDeviceConnectError` 用 `message.includes(pattern)` 判断 | 同上 | 与 E3 叠加：`paired-device.relay.AUTH_FAILED` 这个动态串不在清单里，被顶替、签名错、连接失效全部当瞬时错误重试 |
+| E6 | **手机端缺少对应码**。Dart 只有 8 个 `paired-device.*` 码（帧与会话层），其余全部是裸文案；同一语义在两端名字不同（桌面 `pair.expiredCode` ↔ 手机 `配对码已过期`） | `apps/fenjue-mobile/lib/paired/*.dart` | 无法做跨端一致的用户提示，也无法按码统计 |
+| E7 | **重放保护与注释不符（已修复，2026-12-20）**。此前中继只校验 auth 的时间戳窗口，不记录 nonce；用测试证实同一条 auth（同 nonce、同签名）重放被接受，重放者拿到 `auth_ack` 并顶掉原连接 | 修复前：`handleAuth` 仅比较 `msg.Timestamp` 与当前时间，`nonce` 在全文件只出现在结构体与签名载荷两处。**修复后**：中继在内存里记录每台设备已用的 nonce，保留 `authWindow`（5 分钟）加余量；验签通过后才记录，重复即拒。测试 `TestAuthReplayWithSameNonceIsRejected` 及四条护栏（合法重登仍顶替、记录按设备隔离、伪造签名不消耗 nonce、过期记录被淘汰），另有两个冒烟脚本与真实 WebSocket 重放端到端 5/5 | **已修复，未部署**（部署到中枢殿需用户确认）。修复前的影响面：桌面默认中继地址是明文 `ws://` 经 80 端口 nginx 转发（§7），且[自建中继 TLS 文档](../../docs/mobile/self-hosted-relay-tls.md)写明「旧桌面 WS 入口保持兼容」，链路上的 auth 可被截获重放；手机端强制 WSS 不受影响。修复是纯服务端的，两端客户端无需改动（它们本来就每次生成 16 字节随机 nonce 并签进载荷）。**残余风险**：nonce 记录不落盘，中继重启后清空——但时间戳窗口把可重放范围限制在签发后 5 分钟内，重启窗口内的重放风险可接受，如实记录 |
+
+### 10.3 分类维度（提案）
+
+每个错误用一组正交属性描述，而不是把语义塞进一个字符串。属性由**产生者**填写，消费者按属性决策，不再解析文案。
+
+| 属性 | 取值 | 决定什么 |
+|---|---|---|
+| `source` | `local` / `relay` / `peer` / `runtime` | 错误是谁判定的；`peer` 与 `relay` 的断言可信度不同 |
+| `stage` | `dial` / `auth` / `pair` / `approve` / `stream-open` / `stream` / `session` / `workspace` | 在哪一步失败；决定是否换路（LAN ↔ 中继） |
+| `class` | `transient`（重试有意义）/ `permanent`（重试结果恒定）/ `incompatible`（版本或产品不匹配）/ `unauthenticated`（对方未证明身份） | 是否重试、是否退避、是否阻断、是否提示升级 |
+| `retryable` | 布尔，由 `class` 推导 | 重连循环的准入 |
+| `action` | `wait` / `re-pair` / `upgrade` / `re-enter-code` / `none` | 给用户的下一步；UI 文案按它选，不按码翻 |
+| `detail` | 自由文本，仅供日志 | 不进 UI |
+
+**`class` 的判定规则**（草案）：
+
+- `unauthenticated`：签名无效、身份不符、公钥不匹配、重放。**未认证的关闭不得据此吊销或永久锁死设备**（方案 §4 原文），只限频。
+- `incompatible`：产品不符、协议版本低于本地下限、缺必需能力、旧手机缺签名角色。**可信的不兼容才进入长期阻断**；中继单方回的 `AUTH_FAILED` 不算可信，需带可验证原因。
+- `permanent`：目标不在配对目录、目标是自己、已撤销、码无效、码已过期且已确认过期。
+- `transient`：对端离线、网络不可达、握手超时、中继未配置 / 离线 / 断开、被顶替、限频。
+
+### 10.4 迁移约束（提案）
+
+1. **产生者只发结构化错误，消费者只读属性。** 新增错误一律带 `source / stage / class / action`；现有的 `Error.message` 字符串在过渡期保留，作为 `detail`。
+2. **中继的码拆到一码一义。** 至少把 `AUTH_FAILED` 拆成 `superseded` / `roleRequired` / `badSignature` / `staleConnection` / `authFailed`；`PROTOCOL` 同理。拆分须与 v3 的新入口一并设计（方案 §6「中继先提供并行的新入口」），旧入口的码不动。
+3. **三端共用一份码表。** 与[黄金样例](../../packages/shared/test/fixtures/paired-devices-contract-vectors.json)同样的做法：码表是单一事实来源，三端各自的合同测试断言「本端产生的每个错误都在表里、表里本端会遇到的每个错误都有处理」。 Dart 侧要先有测试入口（当前 `apps/fenjue-mobile/test` 不存在）。
+4. **UI 按 `action` 选文案。** E1 与 E2 一起解决：桌面不再把原始码塞进提示，手机不再折叠原因。
+5. **不在本草案里做的事**：不修 D1–D11 中的任何一项（它们各自单独立项）；不改 E7 涉及的重放保护；不新增权限相关错误（本期不做细分权限）。
+
+## 11. 连接代次与授权代次（草案，2026-12-20）
+
+> 状态：**现行语义盘点 + 缺口 + 提案，未实施**。承接[焚诀四端互联架构重构方案 §8.3](../../documents/方案设计/焚诀四端互联架构重构方案.md) 施工前准备里「冻结连接与授权代次的规格」一项。本节只记录与提案，不改任何代码。现行语义由 [fault_boundary_test.go](../../services/device-relay/fault_boundary_test.go) 的 `TestGeneration*` 钉住。
+
+### 11.1 现行语义
+
+**协议里没有任何显式的代次字段。** 配对申请、设备记录、中继消息、会话握手里都找不到 `generation` / `epoch` / `grantId` / `revokedAt`。方案 §2 要求的「连接代次隔离迟到回调，授权代次隔离旧许可」在现行实现里分别由两套隐含机制承担，而且只有连接代次是健全的。
+
+| 层 | 现行机制 | 语义 | 是否健全 |
+|---|---|---|---|
+| 中继的连接代次 | `online[设备\|角色]` 存的是 `*device` **指针**；流用 `st.A` / `st.B` 持有创建它的连接 | 同设备同角色重登换一个新 `device`，旧指针在所有判定里自然失效：旧连接不能开流、不能发帧、不能关流，旧连接的迟到断开不碰新代际的流 | 是 |
+| 桌面注册表的连接代次 | `transitionEpoch` 计数器 + `closePhase`（`none` / `recovering` / `terminal`） | 每次状态转换加一，用来丢弃过期的异步结果 | 是；但配对连接在「恢复中」时 `connectSource` 立即失败而非等待（§8.4 D10） |
+| 授权（配对关系） | 中继 `state.Pairs` 里的一个布尔值；两端本地一份设备记录 | **没有代次**。撤销 = 删布尔值 + 删记录；重新配对 = 再写一次。无法区分「新授权」与「迟到的旧声明」 | **否**，见 §11.2 |
+| 授权的时间戳 | 设备记录里的 `pairedAt` | 只是展示用的配对时间，不参与任何判定 | 不适用 |
+
+**中继侧已由测试钉住的行为**（`TestGeneration*`，6 个）：
+
+| 测试 | 钉住的现行行为 |
+|---|---|
+| `StaleConnectionCannotFrameOrCloseReplacementStream` | 旧连接的 frame 与 close 都碰不到新代际的流 |
+| `StreamIsOwnedByCreatingConnection` | 流属于创建它的连接；该连接被顶替并断开时流关闭、对端收到 `stream-close` |
+| `RevokedPairIsReestablishedByTwoLatePairSyncs` | 撤销后双方各发一次 `pair-sync`，配对关系被重新登记 |
+| `RevokedPairSurvivesSingleLatePairSync` | 只有一方声明时不恢复；但该侧声明**驻留** |
+| `OfflineRevokedDeviceReconnectsWithSingleClaim` | 离线被撤销的设备重连并声明，不会自行恢复；撤销清掉两个方向的声明 |
+| `RepairAfterRevokeRequiresNewApproval` | 重新走配对申请并批准，配对关系恢复（唯一的合法恢复路径） |
+
+### 11.2 已查实的缺口
+
+| 编号 | 缺口 | 依据 | 真实风险 |
+|---|---|---|---|
+| G1 | **撤销不留痕**。`handleRevoke` 删除 `Pairs` 与两侧声明后，中继不再记得这对设备曾被撤销。此后双方只要各发一次 `pair-sync`，配对关系即恢复，不经任何批准 | `handlePairSync` 只看此刻两侧是否都声明；`TestGenerationRevokedPairIsReestablishedByTwoLatePairSyncs` | 到达该状态需要**两端本地都还留着对方的配对记录**。撤销是双向删除的（对端在线时收 `revoked` 消息后删本地记录），所以正常流程走不到。需要一端没收到撤销（离线）且另一端也因故仍留有记录。属**没有护栏**，不是日常会触发的缺陷 |
+| G2 | **单侧声明会驻留**。一方迟到声明后，这条声明一直留在中继，等对端将来任意一次声明即配成 | `TestGenerationRevokedPairSurvivesSingleLatePairSync` 断言 `pairClaims` 保留 | 与 G1 同源。驻留没有过期时间，中继重启才会清空：`state` 结构只有 `Devices` / `Pairs` / `RelayCodes`，`saveLocked` 只编码 `s.state`，`pairClaims` 从不落盘 |
+| G3 | **撤销与重配无法区分**。设备记录只有一个 `pairedAt`，撤销后重新配对得到一条与之前无法区分的记录；入站撤销按设备 ID 找到记录就删，不核对这条记录是不是签发撤销时的那一条。迟到的撤销通知（对端离线期间签发）到达时会把**新**的配对删掉 | [handleIncomingRevoke](../../packages/desktop/src/shared/paired-devices/pairingClient.ts)：验签、校验时间戳，按 `deviceId` 找记录后 `store.remove`；中继路径的 `revoked` 消息同样不带代次 | **两条路径都有 5 分钟时间窗口**（LAN 直连在 `handleIncomingRevoke` 第 263 行，`Math.abs(now - timestamp) > 5 分钟` 即拒），旧撤销须在签发后 5 分钟内被处理才生效，窗口外自动失效，所以实际风险低。5 分钟内「撤销 → 重新配对获批 → 旧通知才到」可以发生（对端短暂离线再上线）。本条为**读代码所得，桌面侧无自动化测试**；中继侧对 `revoked` 消息的处理有 `TestRevokeNotifiesEveryTargetRoleBeforeStreamClose` 覆盖顺序，不覆盖代次 |
+| G4 | **「已撤销」不落盘**。中继的撤销只删内存与状态文件里的 `Pairs`，不留任何记录；中继重启后连「曾被撤销」都没有 | `state` 结构只有 `Devices` / `Pairs` / `RelayCodes` | 与 G1 同源：重启后迟到声明同样能恢复。`loadState` 只恢复 `Devices` / `Pairs` / `RelayCodes`，其余从空开始 |
+| G5 | **桌面端没有授权状态**。`pairedDeviceRecordSchema` 没有 `revoked` / `generation` 字段；撤销就是删记录 | [contract.ts](../../packages/shared/src/paired-devices/contract.ts) | 方案 §3「撤销先持久化本地失效记录，阻止新请求」在现行实现里不存在。撤销后对端立刻重新发起配对会再次弹出审批——这是仅剩的护栏 |
+
+### 11.3 提案
+
+**连接代次（connection generation）**
+
+现行中继的指针身份语义是健全的，问题在于它是**隐含**的：桌面注册表用自己的 `transitionEpoch`，中继用指针，两端对不上，也没有任何信息随消息传递。提案：
+
+- 每条经认证的连接由**目标端**（acceptor / 中继）分配一个单调递增的 `connectionGeneration`，在会话握手与中继 `auth_ack` 里回给发起方。
+- 此后该连接上的所有消息（开流、配对控制、撤销、指令）都携带 `{deviceId, connectionGeneration}`。接收方丢弃代次不匹配的消息——**等价于**现在中继的指针比较，但显式、可记录、可跨进程。
+- 桌面注册表的 `transitionEpoch` 是**本地**实现细节，不上线格式。接入时以 `connectionGeneration` 为准重新映射。
+- 连接代次**只**隔离迟到回调，不授予任何权限：新代次不能继承旧代次的流、审批或租约（与现行 `stream` 按连接持有一致）。
+
+**授权代次（grant generation）**
+
+这是现行实现完全缺失的部分。提案：
+
+- 配对记录增加 `grantGeneration`（正整数）与 `revokedAt`（可选）。`grantGeneration` 由**批准方**在批准时分配，取值 = 该设备上一条记录的 `grantGeneration + 1`；首次配对为 1。
+- 撤销**不再删记录**，而是写入 `{revokedAt, revokedBy}` 并保留 `grantGeneration`。设备目录成为授权的账本：能回答「这台设备上一次被撤销是何时、第几代」。
+- 撤销通知携带被撤销的 `grantGeneration`。接收方只在本地记录的代次**等于**该值时执行撤销；小于则说明本地已经是更新的授权，忽略；大于说明通知超前，记录并待对账。
+- 配对申请携带 `previousGrantGeneration`（发起方视角的本地上一次授权代次，首次为 0）。批准方据此决定新代次，并在回执里带回。**双端各自持久化后才生效**，与方案 §8.3 的配对事务时序图一致。
+- `pair-sync` 声明携带 `grantGeneration`。中继只在两侧声明**同一代次**时登记配对关系，且拒绝代次小于它记录过的该设备对的最大已撤销代次。这一条直接关闭 G1 / G2 / G4。
+- 方案 §3「禁止 A 经 B 自动取得 C 的配对权限」由代次的作用域保证：`grantGeneration` 是**每一对设备**独立的计数，不跨设备。
+
+**与 v3 协议的关系**：两个代次字段进入 §4 所说的「认证覆盖完整协商结果、双方身份和新鲜挑战」——即代次必须被签名覆盖，不能像 `productId` 那样成为不受保护的自述（见[黄金样例](../../packages/shared/test/fixtures/paired-devices-contract-vectors.json) `_knownBoundaries`）。
+
+### 11.4 与现行行为的衔接
+
+| 现行 | 提案 | 迁移 |
+|---|---|---|
+| 撤销 = 删记录 | 撤销 = 写 `revokedAt`，记录保留 | 存量记录没有 `grantGeneration`，按 1 处理且视为未撤销；首次撤销时补写 |
+| `pair-sync` 不带代次 | 带代次，且中继拒绝已撤销代次 | 旧端发的不带代次，中继按 v1 规则处理（与现行一致），不给 v3 待遇；方案 §4「禁止向旧帧硬加字段」 |
+| 迟到撤销靠 5 分钟窗口 | 靠代次比对，窗口保留作为第二道防线 | 无需迁移 |
+| `pairedAt` 仅展示 | 保留，仅展示 | 无变化 |
+
+**不在本草案里做的事**：不实现上述任何一项；不修 G1–G5；代次字段的线格式与签名载荷的改动属于 v3 协议设计（方案 §4），须与配对事务（§8.3 时序图）一并评审。
+
+### 11.5 测试入口
+
+本节与 §10、§8.2 的现行行为由以下测试钉住，运行方式（在 `services/device-relay` 下）：
+
+```
+mise x go@1.27.4 -- go test -count=1 -race main.go main_test.go contract_vectors_test.go fault_boundary_test.go
+```
+
+共 30 个顶层测试、10 个子测试。
+
+| 文件 | 内容 |
+|---|---|
+| `main_test.go` | 原有 9 个：撤销顺序、连接换代、角色隔离、多流 |
+| `contract_vectors_test.go` | 跨语言黄金样例（与 TypeScript 读同一份文件），3 个 |
+| `fault_boundary_test.go` | §8.2 五行故障边界（含对照）7 个 + auth 重放保护（D12 修复）5 个 + §11 代次语义 6 个 |
+
+中继没有 `go.mod`，测试文件须逐个列在命令里；新增测试文件时同步更新本节与[变更记录](../../documents/变更记录.md)。`gofmt -l` 与 `go vet` 对同一组文件运行。
