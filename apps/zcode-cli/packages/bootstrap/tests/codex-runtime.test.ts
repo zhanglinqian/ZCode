@@ -1,7 +1,11 @@
-import { mkdtemp, mkdir, writeFile, chmod, rm } from "node:fs/promises";
+import { readdir, stat, mkdtemp, mkdir, writeFile, chmod, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import {
+  downloadCodexArchive,
+  verifyCodexArchiveMetadata,
+} from "../src/codex-engine/runtime-archive.js";
 import { resolveCodexRuntime, codexProcessEnv } from "../src/codex-engine/runtime.js";
 
 describe("bundled Codex selection", () => {
@@ -54,4 +58,89 @@ describe("bundled Codex selection", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+});
+
+describe("Codex runtime archive", () => {
+  // 官方 npm 0.179.0 的公开签名样本，不依赖本机架构。
+  const version = "0.179.0-darwin-arm64";
+  const metadata = {
+    name: "@openai/codex",
+    version,
+    os: ["darwin"],
+    cpu: ["arm64"],
+    dist: {
+      tarball: `https://registry.npmjs.org/@openai/codex/-/codex-${version}.tgz`,
+      integrity:
+        "sha512-JOzMa/uSwC1HH4qnyNtWF9Mr5cwjF1ZEyC+JlahIja13aBw8K1rEKdSJhYSUddG2aprUwlaIPHAtjs8QSQjnMg==",
+      signatures: [
+        {
+          keyid: "SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U",
+          sig: "MEUCIEmuUdRsO64w4WIUJlzVeaFi+SL4DcL2Mz4cou6OMbkmAiEArWksUTdzflvrRGcuBwZJVSsX7LOWyY3ukGfta16zFuM=",
+        },
+      ],
+    },
+  };
+
+  it("binds the signature to the exact package, target, URL and digest", () => {
+    const verify = (value: unknown) =>
+      verifyCodexArchiveMetadata(value, "0.179.0", "darwin", "arm64");
+    expect(verify(metadata).integrity).toBe(metadata.dist.integrity);
+    for (const change of [
+      { cpu: ["x64"] },
+      { version: "0.180.0-darwin-arm64" },
+      { name: "other" },
+      { dist: { ...metadata.dist, tarball: "https://example.org/file" } },
+      { dist: { ...metadata.dist, integrity: metadata.dist.integrity.replace("JOz", "AOz") } },
+      { dist: { ...metadata.dist, signatures: [] } },
+    ])
+      expect(() => verify({ ...metadata, ...change })).toThrow();
+  });
+
+  it.each(["broken", "interrupted"])("discards a %s download", async (mode) => {
+    const root = await mkdtemp(join(tmpdir(), "codex-download-"));
+    const request = vi.fn().mockResolvedValueOnce(Response.json(metadata));
+    if (mode === "broken") request.mockResolvedValueOnce(new Response("broken"));
+    else {
+      let sent = false;
+      request.mockResolvedValueOnce(
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              if (sent) return controller.error(new Error("interrupted"));
+              sent = true;
+              controller.enqueue(new Uint8Array([1, 2, 3]));
+            },
+          }),
+        ),
+      );
+    }
+    vi.stubGlobal("fetch", request);
+    try {
+      await expect(
+        downloadCodexArchive("0.179.0", root, { platform: "darwin", arch: "arm64" }),
+      ).rejects.toThrow(mode === "broken" ? /integrity/ : /interrupted/);
+      expect(request).toHaveBeenLastCalledWith(
+        metadata.dist.tarball,
+        expect.objectContaining({ redirect: "error" }),
+      );
+      expect(await readdir(root)).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+      await rm(root, { recursive: true });
+    }
+  });
+
+  it.runIf(process.env.FENJUE_TEST_CODEX_DOWNLOAD === "1")(
+    "downloads a signed platform archive",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "codex-live-"));
+      try {
+        const path = await downloadCodexArchive("0.179.0", root);
+        expect((await stat(path)).size).toBeGreaterThan(0);
+      } finally {
+        await rm(root, { recursive: true });
+      }
+    },
+    190000,
+  );
 });
