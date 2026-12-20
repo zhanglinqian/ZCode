@@ -53,6 +53,12 @@ export type PairedDeviceClientRole = z.infer<
 >;
 
 /** 控制端本地持久化的一个已配对设备。公钥是后续认证的唯一依据。 */
+/**
+ * 一条已建立连接的承载：局域网直连或经中枢殿中继。只描述「这条连接实际走的路」，
+ * 由发起/接入方在建连成功时给出，用于设备列表的展示投影；不进设备记录，不从地址推测。
+ */
+export type PairedDeviceTransport = "lan" | "relay";
+
 export const pairedDeviceRecordSchema = z.object({
   deviceId: pairedDeviceIdSchema,
   displayName: z.string().trim().min(1).max(80),

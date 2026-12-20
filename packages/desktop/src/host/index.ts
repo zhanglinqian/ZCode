@@ -216,7 +216,10 @@ import {
   connectPairedDevice,
   isPermanentPairedDeviceConnectError,
 } from "./pairedDeviceConnection.js";
-import { parsePairedDeviceServerTarget } from "@zcode/shared/paired-devices";
+import {
+  parsePairedDeviceServerTarget,
+  type PairedDeviceTransport,
+} from "@zcode/shared/paired-devices";
 import {
   exposeWindowHostAttachmentServices,
   createWindowHostTerminalOwners,
@@ -284,6 +287,10 @@ interface HostRemoteConnectionCapabilities {
     signal?: AbortSignal;
   }) => Promise<void>;
 }
+
+// 配对设备当前这条物理连接的承载，按远程项目主机 ID 索引。只供 readConnectionStates 做展示投影
+// （docs/paired-devices §7.1「连接方式的展示」）：连接建立时记入、断开即删除，不落盘。
+const pairedConnectionTransport = new Map<string, PairedDeviceTransport>();
 
 let activeRemoteMediaRequests = 0;
 const hostRemoteMediaRequestLimiter = {
@@ -2202,6 +2209,7 @@ async function createWindowRemoteConnectionHandle(params: {
           const connected = await connectPairedDevice(pairedTarget, {
             signal: params.signal,
             onClose: () => {
+              pairedConnectionTransport.delete(remoteProjectHostIdForTarget(pairedTarget, undefined));
               pairedConnected = false;
               projectSubscription?.dispose();
               projectSubscription = undefined;
@@ -2224,6 +2232,12 @@ async function createWindowRemoteConnectionHandle(params: {
             throw new Error("远程连接已取消");
           }
           pairedConnected = true;
+          // 承载只挂在当前这条物理连接上：断开即清除，重连成功后按新连接重记。
+          if (connected.transport)
+            pairedConnectionTransport.set(
+              remoteProjectHostIdForTarget(pairedTarget, undefined),
+              connected.transport,
+            );
           return connected;
         };
 
@@ -4771,18 +4785,26 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
                       | "upgradeTarget"
                       | "errorCode"
                       | "canUpdateServer"
+                      | "transport"
                     >
                   >();
                   for (const state of windowRemoteConnectionRegistry.listConnections()) {
                     if (state.target.kind !== "server") continue;
-                    result.set(remoteProjectHostIdForTarget(state.target, state.sourceServerId), {
-                      connectionStatus:
-                        state.state === "online"
-                          ? "online"
-                          : state.state === "connecting"
-                            ? "connecting"
-                            : "offline",
-                    });
+                    {
+                      const hostId = remoteProjectHostIdForTarget(state.target, state.sourceServerId);
+                      result.set(hostId, {
+                        connectionStatus:
+                          state.state === "online"
+                            ? "online"
+                            : state.state === "connecting"
+                              ? "connecting"
+                              : "offline",
+                        // 配对连接的承载只在在线时投影：断开后不留下「离线却有传输方式」。
+                        ...(state.state === "online" && pairedConnectionTransport.has(hostId)
+                          ? { transport: pairedConnectionTransport.get(hostId) }
+                          : {}),
+                      });
+                    }
                   }
                   if (!sourceServerDirectory || !sourceServerConnectionManager) return result;
                   const snapshot = await sourceServerDirectory.snapshot();

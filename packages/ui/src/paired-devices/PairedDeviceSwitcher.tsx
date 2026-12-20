@@ -24,12 +24,14 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu.js";
 import { DevicePlatformIcon } from "@/components/mobile-ui/DevicePlatformIcon.js";
+import { PairedDeviceTransportIcon } from "./PairedDeviceTransportIcon.js";
 import { SidebarNativeTooltip } from "@/ControlHintTooltip.js";
 import { useOptionalPlatform } from "@/hooks/usePlatform.js";
 import { useBaseWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import {
   usePairedDeviceSwitcherStore,
+  onlineTransportsByHost,
   PAIRED_DEVICE_STATUS_DOT_CLASS,
   type PairedDeviceConnectionStatus,
   type SelectedDeviceId,
@@ -39,7 +41,10 @@ import {
   pairedDeviceTarget,
 } from "@/paired-devices/index.js";
 import { logger } from "@/logger.js";
-import { parsePairedDeviceServerTarget } from "@zcode/shared/paired-devices";
+import {
+  parsePairedDeviceServerTarget,
+  type PairedDeviceTransport,
+} from "@zcode/shared/paired-devices";
 import {
   useProjectDeviceTaskCounts,
   type DeviceTaskCounts,
@@ -123,6 +128,9 @@ export function PairedDeviceSwitcher() {
   );
   const statusByDevice = usePairedDeviceSwitcherStore(
     (state) => state.connectionStatus,
+  );
+  const transportByDevice = usePairedDeviceSwitcherStore(
+    (state) => state.transportByDevice,
   );
   const openSettingsTab = useTabStore((state) => state.openSettingsTab);
   const taskCountsByHost = useProjectDeviceTaskCounts();
@@ -216,13 +224,18 @@ export function PairedDeviceSwitcher() {
         .readDirectory()
         .catch(() => directory);
       const next: Record<string, PairedDeviceConnectionStatus> = {};
+      const transports: Record<string, PairedDeviceTransport> = {};
+      // 承载只随在线连接显示：离线/连接中的设备不留下上一次的传输方式。
+      const online = onlineTransportsByHost(refreshed.hosts);
       for (const device of hostDevices) {
         const host = refreshed.hosts.find(
           (item) => item.id === pairedDeviceHostId(device),
         );
         next[device.deviceId] = host?.connectionStatus ?? "offline";
+        const transport = online[pairedDeviceHostId(device)];
+        if (transport) transports[device.deviceId] = transport;
       }
-      if (isCurrent()) setStoreDevices(hostDevices, next);
+      if (isCurrent()) setStoreDevices(hostDevices, next, transports);
     },
     [platform, services, setStoreDevices],
   );
@@ -343,12 +356,14 @@ export function PairedDeviceSwitcher() {
               {devices.map((device) => {
                 const status: PairedDeviceConnectionStatus =
                   statusByDevice[device.deviceId] ?? "offline";
+                const transport = transportByDevice[device.deviceId];
                 return (
                   <DropdownMenuRadioItem
                     key={device.deviceId}
                     value={device.deviceId}
                     data-testid={TID_PAIRED_DEVICE_SWITCHER_ITEM}
                     data-connection-status={status}
+                    data-transport={transport}
                   >
                     <DevicePlatformIcon
                       platform={device.platform}
@@ -364,6 +379,14 @@ export function PairedDeviceSwitcher() {
                           : undefined
                       }
                     />
+                    {transport ? (
+                      <PairedDeviceTransportIcon
+                        transport={transport}
+                        label={intl.formatMessage({
+                          id: `pairedDevices.transport.${transport}`,
+                        })}
+                      />
+                    ) : null}
                     <span
                       aria-hidden="true"
                       className={`size-2 shrink-0 rounded-full ${PAIRED_DEVICE_STATUS_DOT_CLASS[status]}`}

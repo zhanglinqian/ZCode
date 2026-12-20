@@ -3671,6 +3671,8 @@ const enUS: Record<string, string> = {
   "pairedDevices.status.online": "Connected",
   "pairedDevices.status.connecting": "Connecting…",
   "pairedDevices.status.offline": "Not connected, retrying automatically",
+  "pairedDevices.transport.lan": "Direct LAN connection",
+  "pairedDevices.transport.relay": "Via relay",
   "pairedDevices.status.notConnected": "Not connected",
   "webRemoteControl.trigger": "Mobile remote control",
   "webRemoteControl.triggerStatus.idle": "Remote control is off",

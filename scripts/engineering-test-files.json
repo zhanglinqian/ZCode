@@ -78,6 +78,7 @@
   "packages/desktop/test/e2eSshRemoteReleaseAssets.test.ts",
   "packages/desktop/test/e2eStartupCredentials.test.ts",
   "packages/desktop/test/liveBigmodelProfileFixture.test.ts",
+  "packages/desktop/test/pairedDeviceTransportProjection.test.ts",
   "packages/desktop/test/sourceServerUpdateDisconnectFixture.test.ts",
   "packages/desktop/test/e2eToolFullAccess.test.ts",
   "packages/desktop/test/e2eUICoverageCollector.test.ts",

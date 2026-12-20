@@ -21,6 +21,7 @@ import {
   isDeviceSessionRejectedError,
   parsePairedDeviceServerTarget,
   type PairedDeviceId,
+  type PairedDeviceTransport,
 } from "@zcode/shared/paired-devices";
 import type { ServerRemoteConnection } from "./serverRemoteConnection.js";
 import { registerPairedTransport } from "./paired-wsl/index.js";
@@ -184,6 +185,14 @@ const isFlowControl = (
  * （serverInfo + services），使服务集合、registry 与 attachment 装配沿用同一条路径。
  * serverInfo 在本地合成：对端是桌面 Host，没有 Core 的 /api/server-info。
  */
+/** 把成功分支的承载标在连接上，供设备列表展示（docs/paired-devices §7.1「连接方式的展示」）。 */
+function withTransport(
+  connection: ServerRemoteConnection,
+  transport: PairedDeviceTransport,
+): ServerRemoteConnection {
+  return { ...connection, transport };
+}
+
 export async function connectPairedDevice(
   target: ServerConnectOptions,
   options: { signal?: AbortSignal; onClose?: () => void } = {},
@@ -415,8 +424,9 @@ export async function connectPairedDevice(
     }
     if (lan) {
       try {
-        return await settleWithin(openSession(lan), LAN_HANDSHAKE_TIMEOUT_MS, () =>
-          lan?.destroy(),
+        return withTransport(
+          await settleWithin(openSession(lan), LAN_HANDSHAKE_TIMEOUT_MS, () => lan?.destroy()),
+          "lan",
         );
       } catch (error) {
         // 目标端的明确拒绝不换路：对端可达、已经说了「不」，经中继到的是同一台设备、同一个拒绝。
@@ -430,5 +440,5 @@ export async function connectPairedDevice(
   const relay = await getHostRelayClient().catch(() => undefined);
   // 中继未配置：沿用原本的行为，把局域网一侧的原因报给调用方。
   if (!relay) throw lanError ?? new Error("paired-device.relay.notConfigured");
-  return openSession(await relay.openStream(paired.deviceId));
+  return withTransport(await openSession(await relay.openStream(paired.deviceId)), "relay");
 }

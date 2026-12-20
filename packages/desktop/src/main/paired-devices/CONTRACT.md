@@ -24,4 +24,5 @@
 - `packages/desktop/src/main/index.ts`：构造配对服务（注入 logger、主窗口 Host 的定位方式与手机 v2 会话回调），调用 `mount()`，在 `will-quit` 调用 `dispose()`。
 - 手机 v2 入站会话依赖入口的手机会话管理，留在入口实现并经 `onMobileSession` 注入；本模块不持有它。
 - `packages/desktop/src/host/index.ts` 的 `AttachServicePort`：scope `{kind:"paired-device"}` 的唯一消费点。
+- 出站连接的承载（`lan` / `relay`）由 `packages/desktop/src/host/pairedDeviceConnection.ts` 在成功分支带出（`ServerRemoteConnection.transport`），只用于设备列表的展示投影（docs/paired-devices §7.1「连接方式的展示」）；本模块的入站 `transport` 仍只进 `peer attached` 日志，不上界面。
 - `@zcode/shared/paired-devices`：wire schema 的唯一来源，本模块不自行定义消息形状（会话 hello、拒绝帧、配对帧、中继消息都在那里）。「目标端错误 → 可回传的拒绝原因」的映射（`helloRejectReasonForError`）也在那里，按错误码整串相等匹配；本模块只负责在 `fail()` 里调用它。

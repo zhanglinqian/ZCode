@@ -3400,6 +3400,8 @@ const zhCN: Record<string, string> = {
   "pairedDevices.status.online": "已连接",
   "pairedDevices.status.connecting": "连接中…",
   "pairedDevices.status.offline": "未连接，会自动重试",
+  "pairedDevices.transport.lan": "局域网直连",
+  "pairedDevices.transport.relay": "经中继",
   "pairedDevices.status.notConnected": "未连接",
   "webRemoteControl.trigger": "移动端远程控制",
   "webRemoteControl.triggerStatus.idle": "远程控制未开启",

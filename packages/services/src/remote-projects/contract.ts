@@ -18,6 +18,8 @@ export interface RemoteProjectHost {
   position: number;
   /** 连接管理器的当前只读投影，不落 SQLite。 */
   connectionStatus?: "online" | "connecting" | "offline";
+  /** 配对设备出站连接当前使用的承载（局域网 / 中继）；与 connectionStatus 同为实时只读投影，不落库。 */
+  transport?: "lan" | "relay";
   lastConnectionStatus?: string;
   /** `needs-upgrade` 时需要更新的一端，详情入口与设置页设备卡共用它决定操作名。 */
   upgradeTarget?: "controller" | "server";

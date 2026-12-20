@@ -109,6 +109,7 @@ export function createRemoteProjectService(options: {
         | "upgradeTarget"
         | "errorCode"
         | "canUpdateServer"
+        | "transport"
       >
     >
   >;
@@ -143,6 +144,7 @@ export function createRemoteProjectService(options: {
               hosts: result.hosts.map((host) => ({
                 ...host,
                 connectionStatus: states.get(host.id)?.connectionStatus ?? "offline",
+                transport: states.get(host.id)?.transport,
                 // 连接管理器是当前错误的唯一来源；恢复后不能显示旧持久错误。
                 lastConnectionError: states.get(host.id)?.lastConnectionError,
                 lastConnectionStatus: states.get(host.id)?.lastConnectionStatus,

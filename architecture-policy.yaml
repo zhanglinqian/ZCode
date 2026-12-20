@@ -2896,6 +2896,11 @@ exceptions:
     paths:
       - packages/desktop/src/main/fenjueUpdateSignature.ts
     reason: Fen Jue 更新包验签的「签名地址解析」纯函数（docs/desktop/fen-jue-product-identity.md「验签规则」）——签名地址改为取清单显式声明的 fenjueSigUrl、解析不出即拒绝安装，修复两次「客户端按扩展名/清单顺序拿错 .sig」的事故（2026-11-28 win32、2026-12-08 linux）；无 Electron 依赖、不持有状态，验签与安装仍由受管的 autoUpdater 与 macSelfUpdate 承担。
+  - id: paired-device-transport-icon
+    rule: unmanaged-new-file
+    paths:
+      - packages/ui/src/paired-devices/PairedDeviceTransportIcon.tsx
+    reason: 设备切换器里标明配对连接走的是局域网还是中继的自绘图标（docs/paired-devices/README.md §7.1「连接方式的展示」）——只接收 transport 与文案、无状态无副作用；数据仍由受管的切换器 store 从远程项目目录投影。
   - id: fenjue-mobile-session-endpoints-new-file
     rule: unmanaged-new-file
     paths:

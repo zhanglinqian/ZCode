@@ -359,6 +359,13 @@ A.main（配对/入站）     A.host ── stream ── B.main
 - **已知边界**：手机开着 Clash 一类 VPN 时能否发现，取决于系统实现，需真机确认；不能发现时回落到「中继 + 地址通告」。targetSdk 升到 37（Android 17）时本地网络访问受限，届时需补 `ACCESS_LOCAL_NETWORK` 或系统选择器流程。
 - **Dart 侧**：`lan_discovery.dart` 校验并转换事件；`PairingPage` 按配对记录过滤后调 `PairedDeviceStore.refreshLanCandidates`，候选顺序没变化时不落盘。
 
+### 连接方式的展示（设备列表的局域网 / 中继图标，2026-12-20）
+
+- **语义**：只在一台设备**当前有连接**时标明这条连接走的是局域网（`lan`）还是中继（`relay`）；没有连接不显示，不根据地址或候选推测。它是「方式」不是「状态」，不用成功/警告色。
+- **桌面端**：设备切换器里的设备都是本机主动连出去的，绿点表示这条出站连接在线。`connectPairedDevice` 在成功时带出 `transport`（`@zcode/shared/paired-devices` 的 `PairedDeviceTransport`），Host 把它记在当前这条物理连接上，`readConnectionStates` 只在 `online` 时投影到远程项目目录主机条目的 `transport` 字段。该字段与 `connectionStatus` 一样是实时只读投影，**不落盘、不是连接实例的第二所有者**；连接换代时更新，断开后不再带出。入站连接（别的设备连进本机）的传输方式不上这个列表。
+- **图标**：两个成对的自绘图形，`size-3.5`、中性色。**局域网直连**——两个设备节点一条直线相连；**经中继**——同样两个节点，中间多一个中转节点、折线相连，节点上方两道短弧。桌面端悬停显示文字（`pairedDevices.transport.lan` / `pairedDevices.transport.relay`）。
+- **手机端**：见 `docs/mobile/flutter-android-implementation.md`「连接方式的展示」。
+
 ### 局域网发现的接口与生命周期
 
 - Main 的 LAN discovery manager 唯一持有广播/浏览实例与候选地址投影；Renderer 只订阅并读取。

@@ -10,6 +10,7 @@ import {
   type IServerChannel,
 } from "@zcode/rpc";
 import type { IServiceAccessor } from "@zcode/services";
+import type { PairedDeviceTransport } from "@zcode/shared/paired-devices";
 import {
   ZCODE_RPC_HOST_CAPABILITY_HEADER,
   TOPIC_RESOURCE_RELAY_CHANNEL,
@@ -36,6 +37,8 @@ export interface ServerRemoteConnection {
   serverInfo: ServerRemoteInfo;
   services: IServiceAccessor;
   dispose(): void;
+  /** 配对设备连接实际使用的承载（局域网 / 中继）；Source Server 连接不带。 */
+  transport?: PairedDeviceTransport;
 }
 
 export interface ServerRemoteConnectionOptions {

@@ -4,6 +4,7 @@ import 'dart:developer' as developer;
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'local_web_assets.dart';
+import 'transport_icon.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import '../paired/device_identity.dart';
 import '../paired/lan_dial.dart';
@@ -22,6 +23,10 @@ class RemoteSessionPage extends StatefulWidget {
 
   /// 目标端通告了当前的局域网可达地址（已认证会话内）。实现方只更新该记录的地址字段。
   final Future<void> Function(List<LanEndpoint> endpoints)? onEndpoints;
+
+  /// 本次会话实际使用的承载：局域网候选拨号成功是 [DeviceTransport.lan]，回落中继是
+  /// [DeviceTransport.relay]。只在通道建立后调用一次，供设备列表展示。
+  final void Function(DeviceTransport transport)? onTransport;
   const RemoteSessionPage({
     super.key,
     required this.identity,
@@ -29,6 +34,7 @@ class RemoteSessionPage extends StatefulWidget {
     required this.endpoint,
     required this.onRevoked,
     this.onEndpoints,
+    this.onTransport,
   });
   @override
   State<RemoteSessionPage> createState() => _RemoteSessionPageState();
@@ -196,6 +202,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
         peerId: widget.peer['deviceId'] as String,
         peerPublicKey: widget.peer['publicKey'] as String,
       );
+      final usedLan = channel != null;
       if (channel == null) {
         final relay = await RelayTransport.connect(
           endpoint: widget.endpoint,
@@ -231,6 +238,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
         return;
       }
       _channel = channel;
+      widget.onTransport?.call(sessionTransport(usedLan: usedLan));
       var closedNotified = false;
       void notifyClosed() {
         if (_revoked || closedNotified) return;

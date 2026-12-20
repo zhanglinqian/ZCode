@@ -11,6 +11,7 @@ import 'paired/lan_discovery.dart';
 import 'paired/lan_pairing.dart';
 import 'paired/relay_transport.dart';
 import 'remote/session_page.dart';
+import 'remote/transport_icon.dart';
 import 'remote/scan_page.dart';
 import 'update/controller.dart';
 import 'update/page.dart';
@@ -49,6 +50,9 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
   final _discovery = LanDiscovery();
   StreamSubscription<DiscoveredDevice>? _discoverySubscription;
   bool _foreground = true;
+  // 最近一次会话实际使用的承载（会话页回调），只在内存里，不写进设备记录。
+  final _transports = <String, DeviceTransport>{};
+  String? _activeSessionDeviceId;
   final _identities = DeviceIdentityStore(_storage);
   final _devices = PairedDeviceStore(_storage);
   final _endpoint = Uri.parse(mobileRelayUrl);
@@ -216,12 +220,18 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       await _savePreferences();
       final identity = await _identities.load();
       if (!mounted) return;
+      final deviceId = record['deviceId'] as String;
+      setState(() => _activeSessionDeviceId = deviceId);
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => RemoteSessionPage(
             identity: identity,
             peer: record,
             endpoint: _endpoint,
+            // 会话页建连后报告本次走的通道；离开会话后保留并变淡，表示「上一次连接」。
+            onTransport: (transport) {
+              if (mounted) setState(() => _transports[deviceId] = transport);
+            },
             // 目标端在已认证会话里通告当前局域网地址；只刷新该记录的地址字段。
             onEndpoints: (endpoints) => _devices.refreshLanCandidates(
               record['deviceId'] as String,
@@ -236,6 +246,8 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       );
     } catch (_) {
       if (mounted) setState(() => _status = '无法打开设备，请检查设备安全存储');
+    } finally {
+      if (mounted) setState(() => _activeSessionDeviceId = null);
     }
   }
 
@@ -335,7 +347,19 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
             onTap: (_busy || _loading) ? null : () => _open(record),
             leading: const Icon(Icons.computer),
             title: Text(record['displayName'] as String),
-            subtitle: Text(record['platform'] as String),
+            subtitle: Text(switch (_transports[record['deviceId']]) {
+              final transport? =>
+                '${record['platform']} · ${deviceTransportLabel(transport)}',
+              null => record['platform'] as String,
+            }),
+            // 承载只反映最近一次会话实际走的通道；会话进行中正常显示，否则变淡。
+            trailing: switch (_transports[record['deviceId']]) {
+              final transport? => Opacity(
+                opacity: _activeSessionDeviceId == record['deviceId'] ? 1 : 0.5,
+                child: TransportIcon(transport),
+              ),
+              null => null,
+            },
           ),
       ],
     ),
