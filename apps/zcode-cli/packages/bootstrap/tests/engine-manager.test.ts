@@ -64,3 +64,9 @@ it("reports missing and damaged DSH selections without activating an unapproved 
     await rm(root,{recursive:true,force:true});
   }
 });
+
+it("rejects unverified Node without executing it", async () => {
+  const { verifiedNode } = await import("../src/codex-engine/dsh-manager.js");
+  expect(await verifiedNode(import.meta.filename)).toBe(false);
+  expect(await verifiedNode(join(tmpdir(), "absent-node-26"))).toBe(false);
+});

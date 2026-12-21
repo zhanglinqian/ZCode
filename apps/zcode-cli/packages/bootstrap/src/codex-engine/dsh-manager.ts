@@ -1,4 +1,7 @@
 import { resolveZCodeDataRootDir } from "@zcode/shared/node";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { homedir } from "node:os";
 import { execFile } from "node:child_process";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
@@ -83,13 +86,42 @@ export function createDshManager(root: string, node: string, exclusiveRemoval?: 
   });
 }
 
+// 仅识别经发行清单核对的 26.15.1 官方归档内的原始可执行文件。
+const hashes = new Map([
+  ["darwin-arm64","7bc30ef77e903a8c55b5a37593066215598f18069d0f054d4b90db5011749470"],
+  ["linux-x64","6ed25b3b5f44fc7cc4802bd4e71535b0a55a0b693f4d60c7f134b0ee06042a33"],
+  ["win32-x64","b1ace379282a421fdd144e7b4b6870bec23daba268f8919e3405b307d7c5500e"],
+]);
+
+export async function verifiedNode(path:string) {
+  const expected = hashes.get(process.platform+"-"+process.arch);
+  if (!expected || !isAbsolute(path)) return false;
+  try {
+    const hash=createHash("sha256");
+    for await (const chunk of createReadStream(path)) hash.update(chunk);
+    return hash.digest("hex")===expected;
+  } catch {
+    return false;
+  }
+}
+
+function miseNode() {
+  const base = process.env.MISE_DATA_DIR || (process.platform === "win32"
+    ? join(process.env.LOCALAPPDATA || join(homedir(),"AppData","Local"),"mise")
+    : join(homedir(),".local","share","mise"));
+  return join(base,"installs","node","26.15.1",process.platform==="win32"?"node.exe":"bin/node");
+}
+
 export function desktopDsh(
   root = join(resolveZCodeDataRootDir(process.env), "dsh-runtimes", process.platform + "-" + process.arch),
-  node = process.env.FENJUE_DSH_NODE?.trim() || (process.versions.electron ? "" : process.execPath),
+  override = process.env.FENJUE_DSH_NODE?.trim(),
 ) {
+  const cli = !process.versions.electron && compatibleNode(process.version);
+  const node = override || (cli ? process.execPath : miseNode());
+  const verify = !override && !cli;
   const manager = isAbsolute(node) ? createDshManager(root, node) : undefined;
   async function ready() {
-    if (!manager) return false;
+    if (!manager || (verify && !(await verifiedNode(node)))) return false;
     try {
       const { stdout } = await promisify(execFile)(node, ["--version"], {
         env: { SystemRoot: process.env.SystemRoot }, windowsHide: true, timeout: 10000,
