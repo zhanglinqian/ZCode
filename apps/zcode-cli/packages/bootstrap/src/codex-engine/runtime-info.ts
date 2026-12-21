@@ -22,11 +22,9 @@ export async function readCodexVersion(check: boolean, source?:Source): Promise<
   let version: string;
   let generation: number | undefined;
   let managed = false;
-  let external = false;
   try {
     const runtime = await resolveCodexRuntime();
     generation = runtime.generation;
-    external = runtime.external === true;
     managed = runtime.managed === true;
     const shell = process.platform === "win32" && /\.(cmd|bat)$/iu.test(runtime.executable);
     const { stdout } = await promisify(execFile)(shell ? `"${runtime.executable}"` : runtime.executable, ["--version"], {
@@ -38,7 +36,7 @@ export async function readCodexVersion(check: boolean, source?:Source): Promise<
   }
   const info = {
     kind: "version", version, ...(generation === undefined ? {} : {generation}),
-    source: external ? "override" : managed ? "managed" : process.env.ZCODE_CODEX_BIN?.trim() ? "override" : process.env.ZCODE_CODEX_BUNDLE_ROOT?.trim() ? "bundle" : "path",
+    source: managed ? "managed" : !process.env.ZCODE_CODEX_LICENSE_PATH?.trim() && process.env.ZCODE_CODEX_BIN?.trim() ? "override" : process.env.ZCODE_CODEX_BUNDLE_ROOT?.trim() ? "bundle" : "path",
   } as const;
   if (!check) return info;
   try {

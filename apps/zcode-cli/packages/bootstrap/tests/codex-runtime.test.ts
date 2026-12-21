@@ -311,7 +311,7 @@ it("keeps a progressing download alive beyond three minutes but stops a stalled 
 });
 
 describe("独立托管 Codex", () => {
-  it("未安装时禁止回落 PATH，保留显式覆盖", async () => {
+  it("焚诀未安装时禁止 PATH 和外部覆盖", async () => {
     const base = await mkdtemp(join(tmpdir(), "codex-empty-"));
     const env = {
       ZCODE_DATA_BASE_DIR: base,
@@ -319,9 +319,7 @@ describe("独立托管 Codex", () => {
       PATH: process.env.PATH,
     };
     await expect(resolveCodexRuntime({ env })).rejects.toThrow("not installed");
-    expect(await resolveCodexRuntime({ env: { ...env, ZCODE_CODEX_BIN: "external" } })).toEqual({
-      executable: "external",
-    });
+    await expect(resolveCodexRuntime({ env: { ...env, ZCODE_CODEX_BIN: "external" } })).rejects.toThrow("not installed");
   });
   it.runIf(process.env.FENJUE_TEST_CODEX_INSTALL === "1")(
     "无内置包首装、升级、回滚",

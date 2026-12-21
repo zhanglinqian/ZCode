@@ -32,8 +32,7 @@ const manager = createEngineManager<CodexManagementResult>({
         install &&
         source &&
         process.env.ZCODE_CODEX_LICENSE_PATH?.trim() &&
-        !process.env.ZCODE_CODEX_BUNDLE_ROOT?.trim() &&
-        !process.env.ZCODE_CODEX_BIN?.trim()
+        !process.env.ZCODE_CODEX_BUNDLE_ROOT?.trim()
       ) {
         const before = await readSelection(runtimeStore());
         if (before.generation !== generation)
@@ -133,16 +132,6 @@ export async function manageEngineSettings(
     }
     const { generation: revision, ...source } = await readSource();
     localDsh ??= (await import("./dsh-manager.js")).desktopDsh();
-    const {bindExternal,discoverExternal} = await import("./external-runtime.js");
-    const {resolveZCodeDataRootDir} = await import("@zcode/shared/node");
-    const {join} = await import("node:path");
-    const dshRoot = join(resolveZCodeDataRootDir(process.env),"dsh-runtimes",process.platform+"-"+process.arch);
-    if(params.action==="externalRuntime"){
-      if(params.engine==="codex" && process.env.ZCODE_CODEX_BIN?.trim()) return {kind:"error",reason:"unsupported"};
-      try {
-        await bindExternal(params.engine==="codex"?runtimeStore():dshRoot,params.engine,params.expected,params.directory,params.engine==="dsh" && params.directory ? await localDsh.compatibleExecutable() : undefined);
-      } catch {return {kind:"error",reason:"runtime"};}
-    }
     if (params.action === "dshInstall") {
       try {
         await localDsh.install(params.generation, params.version);
@@ -150,9 +139,9 @@ export async function manageEngineSettings(
         return { kind: "error", reason: "installFailed" };
       }
     }
-    const { current, previous, external, generation: selection } = await readSelection(runtimeStore());
+    const { current, previous, generation: selection } = await readSelection(runtimeStore());
     const managed =
-      !!process.env.ZCODE_CODEX_LICENSE_PATH?.trim() && !process.env.ZCODE_CODEX_BIN?.trim();
+      !!process.env.ZCODE_CODEX_LICENSE_PATH?.trim();
     const bundle = !!process.env.ZCODE_CODEX_BUNDLE_ROOT?.trim();
     const state = {
       kind: "settings",
@@ -160,13 +149,7 @@ export async function manageEngineSettings(
       revision,
       dsh: await localDsh.status(),
       selection,
-      external:{
-        codex:external?.directory,
-        dsh:(await readSelection(dshRoot,"dsh").catch(()=>undefined))?.external?.directory,
-        codexCandidate:(await discoverExternal("codex"))?.directory,
-        dshCandidate:(await discoverExternal("dsh"))?.directory,
-      },
-      missing: !external && managed && !bundle && !current,
+      missing: managed && !bundle && !current,
       rollback: !!current && (!!previous || bundle),
       migration: managed && bundle && !current,
     } as const;

@@ -301,3 +301,12 @@ it("Runtime 在同一会话切换 DSH 与 Codex 不串用缓存",async()=>{
     }
   }finally{await app.close?.();}
 },30000);
+
+it("DSH 使用本机数据根，拒绝工作区相对路径", async () => {
+  const { dshDataHome } = await import("../src/codex-engine/dsh-acp.js");
+  const { homedir } = await import("node:os");
+  const { join } = await import("node:path");
+  expect(dshDataHome("")).toBe(join(homedir(), ".dsh"));
+  expect(dshDataHome(join(homedir(), "custom"))).toBe(join(homedir(), "custom"));
+  expect(() => dshDataHome("./local")).toThrow();
+});

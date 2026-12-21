@@ -1985,7 +1985,7 @@ export function createConversationV4Gateway(
     getWorkspaceConfig: (workspaceId) => buildLiveWorkspaceConfigStateV4(context, workspaceId),
     getCodexModels: () => codexModelCatalog.get(),
     async manageCodex(params) {
-      if (["settings","candidate","sourceSave","sourceProbe","dshInstall","externalRuntime"].includes(params.action)) return manageEngineSettings(params);
+      if (["settings","candidate","sourceSave","sourceProbe","dshInstall"].includes(params.action)) return manageEngineSettings(params);
       if (params.action === "resetCatalog") {
         const catalog = await codexModelCatalog.reset();
         return {kind:"catalog",catalog,...codexModelCatalog.status()};

@@ -8,7 +8,14 @@ function selection(engine: "codex" | "dsh") {
     .string()
     .regex(engine === "dsh" ? /^dsh-[A-Za-z0-9]{6}$/u : /^codex-[A-Za-z0-9]{6}$/u)
     .nullable();
-  return z.object({ current: id, previous: id, external: z.object({directory:z.string(),entry:z.string(),version:z.string(),digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict().optional() }).strict();
+  // 4.2.7-a.5 的外部路径只做旧格式校验，不再用于选择或执行。
+  return z.object({
+    current: id, previous: id,
+    external: z.object({
+      directory: z.string(), entry: z.string(), version: z.string(),
+      digest: z.string().regex(/^[a-f0-9]{64}$/u),
+    }).strict().optional(),
+  }).strict().transform(({ current, previous }) => ({ current, previous }));
 }
 
 export function runtimeStore(
@@ -40,10 +47,8 @@ export async function publishSelection(
   current: string | null,
   receipt?: string,
   engine: "codex" | "dsh" = "codex",
-  external?: Awaited<ReturnType<typeof readSelection>>["external"] | null,
 ) {
-  if (before.external && external === undefined) throw Error("External runtime active");
-  const record = selection(engine).parse({current, previous:external===undefined?before.current:before.previous,...(external?{external}:{})});
+  const record = selection(engine).parse({ current, previous: before.current });
   const stage = await mkdtemp(join(root, ".selection-"));
   try {
     await writeFile(join(stage, "state.json"), JSON.stringify(record), { flag: "wx", mode: 0o600 });

@@ -1,7 +1,7 @@
 import { mkdtemp, writeFile, readFile, chmod, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSessionId, createRootTraceContext, runWithModelInvocationContext, SessionEventType, type ModelRequest } from "@zcode/contracts";
 import { createInMemorySessionEventStore, createNodeToolArtifactStore } from "@zcode/adapters";
 import { createCodexEngineModel } from "../src/codex-engine/index.js";
@@ -11,6 +11,7 @@ import { createRegistryBackedTestApp } from "./helpers/registry-backed-test-app.
 let directory: string | undefined;
 const previousBin = process.env.ZCODE_CODEX_BIN;
 afterEach(async () => {
+  vi.unstubAllEnvs();
   if (previousBin === undefined) delete process.env.ZCODE_CODEX_BIN;
   else process.env.ZCODE_CODEX_BIN = previousBin;
   if (directory)
@@ -92,6 +93,8 @@ readline.createInterface({input:process.stdin}).on('line', line => {
   if (process.platform === "win32")
     await writeFile(executable, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
   await chmod(executable, 0o755);
+  // 夹具模拟独立 CLI，避免继承焚诀打包态标记后启动真实引擎。
+  vi.stubEnv("ZCODE_CODEX_LICENSE_PATH", "");
   process.env.ZCODE_CODEX_BIN = executable;
   return createCodexEngineModel({
     workspacePath: directory,

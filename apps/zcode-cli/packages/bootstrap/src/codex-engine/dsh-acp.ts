@@ -1,13 +1,20 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { isAbsolute, join } from "node:path";
 import { resolveZCodeDataRootDir } from "@zcode/shared/node";
 import type { ModelEvent, ModelRequest, ToolCallId } from "@zcode/contracts";
 import type { CodexEngineOptions } from "./contract.js";
 import type { Rpc } from "./app-server.js";
 import { projectCodexToolOutput } from "./output.js";
 import { desktopDsh } from "./dsh-manager.js";
+
+export function dshDataHome(value = process.env.DSH_HOME) {
+  const directory = value?.trim() || join(homedir(), ".dsh");
+  if (!isAbsolute(directory)) throw Error("DSH_HOME must be absolute");
+  return directory;
+}
 
 function prompt(request: ModelRequest) {
   return request.messages.map(({ role, content }) => {
@@ -43,13 +50,14 @@ export async function* streamDsh(
     ? AbortSignal.any([controller.signal, request.abortSignal])
     : controller.signal;
   signal.throwIfAborted();
+  const dataHome = dshDataHome();
   const child = spawn(node, [entry, "acp"], {
     cwd,
     windowsHide: true,
     env: {
       HOME: home,
       USERPROFILE: home,
-      DSH_HOME: join(home, ".dsh"),
+      DSH_HOME: dataHome,
       SystemRoot: process.env.SystemRoot,
       PATH:
         process.platform === "win32" ? join(process.env.SystemRoot!, "System32") : "/usr/bin:/bin",

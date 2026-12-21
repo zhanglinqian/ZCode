@@ -23,15 +23,12 @@ describe("本机 Codex CLI 管理", () => {
     await source.waitForDisplayed();
     const dsh = $('[data-testid="dsh-engine"]');
     await dsh.waitForDisplayed();
+    expect(await $('[data-testid="external-dsh"]').isExisting()).toBe(false);
+    expect(await $('[data-testid="external-codex"]').isExisting()).toBe(false);
     expect(await dsh.getText()).toContain("DeepSeek Harness");
     expect(await dsh.getAttribute("data-state")).toBe("missing");
     const installDsh = process.env.FENJUE_E2E_DSH_INSTALL === "1";
-    const externalDsh = process.env.FENJUE_E2E_EXTERNAL_DSH;
-    if (externalDsh) {
-      await dsh.$("input").setValue(externalDsh);
-      await dsh.$('[data-testid="external-dsh"]').click();
-      await browser.waitUntil(async () => (await dsh.getAttribute("data-state")) === "installed");
-    } else if (installDsh) {
+    if (installDsh) {
       const install = dsh.$("button");
       await install.waitForEnabled({timeout:10000});
       await install.click();
@@ -156,7 +153,7 @@ describe("本机 Codex CLI 管理", () => {
     await engine.waitForEnabled({ timeout: 20000 });
     await engine.click();
     const option = $('[data-testid="execution-engine-option-dsh"]');
-    if (installDsh || externalDsh) {
+    if (installDsh) {
       await option.waitForDisplayed({timeout:10000});
       // 新增菜单项会触发布局防误点保护，等待实际保护标记解除。
       await browser.waitUntil(async () => await option.execute(el => !el.closest("[data-layout-settling]")));

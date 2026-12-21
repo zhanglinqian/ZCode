@@ -111,15 +111,11 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
       const data = await request(params);
       if (data?.kind === "settings") {
         setSettings(data);
-        if (params.action === "externalRuntime" && params.engine === "codex") {
-          await Promise.all([version.read("version"), catalog.read("resetCatalog"), account.read("account")]);
-        }
         if (params.action === "sourceSave") {
           setNotice("saved");
           await version.read("version");
         }
-      } else if (params.action === "externalRuntime") setNotice("externalError");
-      else if (data?.kind === "probe") setNotice(data.ok ? "reachable" : "probe" + data.stage);
+      } else if (data?.kind === "probe") setNotice(data.ok ? "reachable" : "probe" + data.stage);
       else setNotice(data?.kind === "error" ? data.reason : "unsupported");
     } catch {
       setNotice("registry");
@@ -127,28 +123,7 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
       setWorking(false);
     }
   }
-  const [directories, setDirectories] = useState<Partial<Record<"codex" | "dsh", string>>>({});
   const dsh = settings?.dsh;
-  function externalControl(engine: "codex" | "dsh") {
-    if (peer || !settings?.external) return null;
-    const expected = engine === "codex" ? settings.selection : dsh?.generation;
-    if (expected === undefined) return null;
-    const active = settings.external[engine];
-    const directory = directories[engine] ?? settings.external[engine === "codex" ? "codexCandidate" : "dshCandidate"] ?? "";
-    return (
-      <div className="space-y-2">
-        {active ? <p className="break-all">{t("externalActive")} · {active}</p> : (
-          <Input aria-label={t("externalDirectory")} placeholder={t("externalDirectory")}
-            value={directory} onChange={(event) => setDirectories({...directories,[engine]:event.target.value})} />
-        )}
-        <Button size="sm" variant="outline" data-testid={"external-" + engine}
-          disabled={working || dirty || !!pending || authBusy || (!active && (!directory.trim() || (engine === "dsh" && !dsh?.nodeReady)))}
-          onClick={() => void configure({action:"externalRuntime",engine,expected,directory:active ? null : directory})}>
-          {t(active ? "externalOff" : "externalOn")}
-        </Button>
-      </div>
-    );
-  }
   const missing = !runtime && settings?.missing;
   const release = runtime?.release;
   const result = catalog.result?.kind === "catalog" ? catalog.result : undefined;
@@ -253,11 +228,9 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
               {t("dshInstall")} {dsh.candidate}
             </Button>
           )}
-          {externalControl("dsh")}
         </div>
       )}
       <h3 className="text-ui-base font-semibold">Codex CLI</h3>
-      {externalControl("codex")}
       <p className="text-remote-foreground-muted">
         {t(peer ? "pairedDescription" : "description")}
       </p>
@@ -305,7 +278,7 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
         )}
         {runtime && (
           <p data-testid="codex-version">
-            {runtime.version} · {t(settings?.external?.codex ? "externalActive" : runtime.source)}
+            {runtime.version} · {t(runtime.source)}
             {runtime.version.split("+")[0]?.includes("-") && <> · {t("prerelease")}</>}
           </p>
         )}

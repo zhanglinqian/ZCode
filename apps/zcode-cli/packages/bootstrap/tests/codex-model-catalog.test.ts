@@ -7,6 +7,7 @@ import { createCodexModelCatalog } from "../src/codex-engine/model-catalog.js";
 
 const directories: string[] = [];
 afterEach(async () => {
+  vi.unstubAllEnvs();
   delete process.env.ZCODE_CODEX_BIN;
   for (const directory of directories.splice(0))
     // 与 codex-engine.test.ts 同理：Windows 上 cmd 子进程可能仍短暂占用夹具目录。
@@ -64,6 +65,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   if (process.platform === "win32")
     await writeFile(executable, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
   await chmod(executable, 0o755);
+  // 夹具模拟独立 CLI，避免继承焚诀打包态标记后启动真实引擎。
+  vi.stubEnv("ZCODE_CODEX_LICENSE_PATH", "");
   process.env.ZCODE_CODEX_BIN = executable;
   let now = 1_000_000;
   const failures: {stage: string; reason: string; elapsedMs: number}[] = [];
