@@ -21,6 +21,10 @@ describe("本机 Codex CLI 管理", () => {
     expect(await $('[data-testid="codex-target-peer"]').isExisting()).toBe(false);
     const source = $('[data-testid="engine-source"]');
     await source.waitForDisplayed();
+    const dsh = $('[data-testid="dsh-engine"]');
+    await dsh.waitForDisplayed();
+    expect(await dsh.getText()).toContain("DeepSeek Harness");
+    expect(await dsh.getAttribute("data-state")).toBe("missing");
     const original = await source.getValue();
     await source.selectByAttribute("value", "official");
     await clickTestIdByDom("engine-save");

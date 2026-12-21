@@ -104,6 +104,8 @@ export async function changeCodexRuntime(
   }
 }
 
+let localDsh: ReturnType<typeof import("./dsh-manager.js").desktopDsh> | undefined;
+
 export async function manageEngineSettings(
   params: CodexManagementParams,
 ): Promise<CodexManagementResult> {
@@ -130,6 +132,14 @@ export async function manageEngineSettings(
       }
     }
     const { generation: revision, ...source } = await readSource();
+    localDsh ??= (await import("./dsh-manager.js")).desktopDsh();
+    if (params.action === "dshInstall") {
+      try {
+        await localDsh.install(params.generation, params.version);
+      } catch {
+        return { kind: "error", reason: "installFailed" };
+      }
+    }
     const { current, previous, generation: selection } = await readSelection(runtimeStore());
     const managed =
       !!process.env.ZCODE_CODEX_LICENSE_PATH?.trim() && !process.env.ZCODE_CODEX_BIN?.trim();
@@ -138,6 +148,7 @@ export async function manageEngineSettings(
       kind: "settings",
       source,
       revision,
+      dsh: await localDsh.status(),
       selection,
       missing: managed && !bundle && !current,
       rollback: !!current && (!!previous || bundle),

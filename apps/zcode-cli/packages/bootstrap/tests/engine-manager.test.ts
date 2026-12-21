@@ -50,3 +50,17 @@ it("shares duplicate work, recovers committed receipts and rejects competing tar
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("reports missing and damaged DSH selections without activating an unapproved version", async () => {
+  const { desktopDsh } = await import("../src/codex-engine/dsh-manager.js");
+  const root = await mkdtemp(join(tmpdir(), "dsh-settings-"));
+  try {
+    const engine = desktopDsh(root, process.execPath);
+    expect(await engine.status()).toMatchObject({state:"missing", generation:0});
+    await expect(engine.install(0,"invalid")).rejects.toThrow();
+    await publishSelection(root, await readSelection(root,"dsh"), "dsh-ABC123", "install:test","dsh");
+    expect(await engine.status()).toMatchObject({state:"broken"});
+  } finally {
+    await rm(root,{recursive:true,force:true});
+  }
+});

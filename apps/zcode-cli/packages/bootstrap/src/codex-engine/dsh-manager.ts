@@ -1,3 +1,4 @@
+import { resolveZCodeDataRootDir } from "@zcode/shared/node";
 import { execFile } from "node:child_process";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
@@ -80,4 +81,41 @@ export function createDshManager(root: string, node: string, exclusiveRemoval?: 
       },
     },
   });
+}
+
+export function desktopDsh(
+  root = join(resolveZCodeDataRootDir(process.env), "dsh-runtimes", process.platform + "-" + process.arch),
+  node = process.env.FENJUE_DSH_NODE?.trim() || (process.versions.electron ? "" : process.execPath),
+) {
+  const manager = isAbsolute(node) ? createDshManager(root, node) : undefined;
+  async function ready() {
+    if (!manager) return false;
+    try {
+      const { stdout } = await promisify(execFile)(node, ["--version"], {
+        env: { SystemRoot: process.env.SystemRoot }, windowsHide: true, timeout: 10000,
+      });
+      return compatibleNode(stdout.trim());
+    } catch {
+      return false;
+    }
+  }
+  return {
+    async status() {
+      const nodeReady = await ready();
+      const base = { candidate: dshVersion, nodeReady };
+      try {
+        const {current,generation} = await readSelection(root,"dsh");
+        if (!current) return {...base,generation,state:"missing" as const};
+        const status = nodeReady && manager ? await manager.status("dsh") : undefined;
+        if (status?.active) return {...base,generation:status.generation,state:"installed" as const,version:status.active.version};
+      } catch {
+        // 损坏的选择记录不能被当作首次安装，也不能阻断 Codex 设置。
+      }
+      return {...base,generation:0,state:"broken" as const};
+    },
+    async install(generation:number,version:string) {
+      if (!manager || version !== dshVersion || !(await ready())) throw Error("DSH unavailable");
+      return manager.change("dsh",generation,"install:"+version);
+    },
+  };
 }

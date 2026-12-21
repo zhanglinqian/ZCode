@@ -145,7 +145,7 @@ export function useCodexManagement(peer?: CodexPeer) {
   const readVersion = version.read;
   const [pending, setPending] = useState<"install" | "rollback">();
   const [failure, setFailure] = useState<string>();
-  const change = async (params: Extract<CodexManagementParams, { generation: number }>) => {
+  const change = async (params: Extract<CodexManagementParams, { action: "install" | "rollback" }>) => {
     setPending(params.action);
     setFailure(undefined);
     try {

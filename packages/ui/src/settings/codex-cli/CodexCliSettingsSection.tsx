@@ -123,6 +123,7 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
       setWorking(false);
     }
   }
+  const dsh = settings?.dsh;
   const missing = !runtime && settings?.missing;
   const release = runtime?.release;
   const result = catalog.result?.kind === "catalog" ? catalog.result : undefined;
@@ -199,6 +200,33 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
             <p role="status" data-testid={notice === "saved" ? "engine-saved" : undefined}>
               {t(notice)}
             </p>
+          )}
+        </div>
+      )}
+      {!peer && settings && (
+        <div data-testid="dsh-engine" data-state={dsh?.state} className="space-y-2">
+          <h3 className="text-ui-base font-semibold">DeepSeek Harness</h3>
+          <p>
+            {!dsh
+              ? t("dshUnsupported")
+              : dsh.state === "installed"
+                ? dsh.version
+                : t(dsh.state === "missing" ? "missing" : "dshBroken")}
+          </p>
+          {dsh && !dsh.nodeReady && <p>{t("dshNode")}</p>}
+          {dsh?.state === "missing" && (
+            <Button
+              disabled={working || dirty || !dsh.nodeReady}
+              onClick={() =>
+                void configure({
+                  action: "dshInstall",
+                  generation: dsh.generation,
+                  version: dsh.candidate,
+                })
+              }
+            >
+              {t("dshInstall")} {dsh.candidate}
+            </Button>
           )}
         </div>
       )}
