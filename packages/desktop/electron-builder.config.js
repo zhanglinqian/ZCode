@@ -910,6 +910,9 @@ export default {
     }
   },
   extraResources: [
+    ...(desktopProductIdentity.flavor === "fenjue"
+      ? [{ from: resolve(import.meta.dirname, "../../scripts/licenses/codex-LICENSE"), to: "licenses/codex-LICENSE" }]
+      : []),
     {
       from: `bundled-tools/${targetPlatform.key}/codex`,
       to: "tools/codex",

@@ -1,3 +1,4 @@
+import {latestSource,readSource,type Source} from "./engine-source.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { compareSemverVersions } from "@zcode/shared";
@@ -17,7 +18,7 @@ export function compareStable(current: string, stable: string) {
   return order < 0 ? "update" : order > 0 ? "ahead" : "current";
 }
 
-export async function readCodexVersion(check: boolean): Promise<CodexManagementResult> {
+export async function readCodexVersion(check: boolean, source?:Source): Promise<CodexManagementResult> {
   let version: string;
   let generation: number | undefined;
   let managed = false;
@@ -40,15 +41,13 @@ export async function readCodexVersion(check: boolean): Promise<CodexManagementR
   if (!check) return info;
   try {
     // 完整包元数据包含所有平台的历史版本，实测约 23 MB。只读取 latest，避免下载完整历史。
-    const response = await fetch("https://registry.npmjs.org/@openai/codex/latest", {
-      signal: AbortSignal.timeout(10000), redirect: "error",
-    });
-    if (!response.ok) return { kind: "error", reason: "registry" };
+    const result=await latestSource(source??await readSource(),"@openai/codex");
+    if(result.mirrorOnly)return {kind:"error",reason:"registry"};
     const metadata = z.object({
       name: z.literal("@openai/codex"),
       version: versionSchema,
       time: z.record(z.string(), z.string()).optional(),
-    }).parse(await response.json());
+    }).parse(result.value);
     const latest = metadata.version;
     const date = metadata.time?.[latest];
     return { ...info, release: {

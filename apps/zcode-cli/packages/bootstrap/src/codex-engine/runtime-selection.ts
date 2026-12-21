@@ -36,15 +36,27 @@ export async function publishSelection(
   root: string,
   before: Awaited<ReturnType<typeof readSelection>>,
   current: string | null,
+  receipt?: string,
 ) {
   const record = selection.parse({ current, previous: before.current });
   const stage = await mkdtemp(join(root, ".selection-"));
   try {
     await writeFile(join(stage, "state.json"), JSON.stringify(record), { flag: "wx", mode: 0o600 });
+    if (receipt) await writeFile(join(stage, "receipt"), receipt, { flag: "wx", mode: 0o600 });
     // 同代写入竞争同一个非空目录，rename 不会覆盖先完成的记录，也无需回收进程锁。
     await rename(stage, join(root, "selection-" + (before.generation + 1)));
   } catch (error) {
     await rm(stage, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+export async function hasReceipt(root: string, generation: number, key: string) {
+  if ((await readSelection(root)).generation !== generation + 1) return false;
+  try {
+    return (await readFile(join(root, "selection-" + (generation + 1), "receipt"), "utf8")) === key;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
   }
 }

@@ -33,12 +33,14 @@ export async function resolveCodexRuntime(
   const override = env.ZCODE_CODEX_BIN?.trim();
   if (override) return { executable: override };
   const root = env.ZCODE_CODEX_BUNDLE_ROOT?.trim();
-  if (!root) return { executable: "codex" };
+  // 焚诀移除内置包后仍由桌面管理，不能误用系统中的同名程序。
+  if (!root && !env.ZCODE_CODEX_LICENSE_PATH?.trim()) return { executable: "codex" };
   const platform = input.platform ?? process.platform;
   const arch = input.arch ?? process.arch;
   const store = runtimeStore(env, platform, arch);
   const { current, generation } = await readSelection(store);
-  if (!current) return { ...(await resolveBundle(root, platform, arch)), generation };
+  if (!current && !root) throw new Error("Codex not installed");
+  if (!current) return { ...(await resolveBundle(root!, platform, arch)), generation };
   return {
     ...(await resolveBundle(join(store, current, "runtime"), platform, arch)),
     managed: true,

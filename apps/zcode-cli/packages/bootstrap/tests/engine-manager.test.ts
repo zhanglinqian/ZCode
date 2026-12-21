@@ -1,0 +1,52 @@
+import { expect, it } from "vitest";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createEngineManager } from "../src/codex-engine/engine-manager.js";
+import {
+  readSelection,
+  publishSelection,
+  hasReceipt,
+} from "../src/codex-engine/runtime-selection.js";
+
+it("shares duplicate work, recovers committed receipts and rejects competing targets", async () => {
+  const root = await mkdtemp(join(tmpdir(), "selection-"));
+  try {
+    await mkdir(join(root, ".selection-partial"));
+    let calls = 0;
+    const open = () =>
+      createEngineManager({
+        codex: {
+          status: () => readSelection(root),
+          committed: (generation: number, key: string) => hasReceipt(root, generation, key),
+          apply: async (generation: number, key: string) => {
+            calls++;
+            const before = await readSelection(root);
+            if (before.generation !== generation) throw Error("changed");
+            await publishSelection(root, before, "codex-Abc123", key);
+          },
+        },
+      });
+    const manager = open();
+    expect(manager.list()).toEqual(["codex"]);
+    const run = () => manager.change("codex", 0, "install:1");
+    const results = await Promise.all([run(), run()]);
+    expect(calls).toBe(1);
+    expect(results[0].generation).toBe(1);
+    expect(await open().change("codex", 0, "install:1")).toEqual(results[0]);
+    expect(calls).toBe(1);
+    await expect(open().change("codex", 0, "install:2")).rejects.toThrow("changed");
+    const peers = await Promise.all(
+      [open(), open()].map((peer) => peer.change("codex", 1, "install:2")),
+    );
+    expect(peers.map((p) => p.generation)).toEqual([2, 2]);
+    const race = await Promise.allSettled(
+      ["install:3", "rollback"].map((key) => open().change("codex", 2, key)),
+    );
+    expect(race.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+    expect((await readSelection(root)).generation).toBe(3);
+    await expect(run()).rejects.toThrow("changed");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

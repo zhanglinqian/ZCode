@@ -150,11 +150,15 @@ describe("Codex runtime archive", () => {
     vi.stubGlobal("fetch", request);
     try {
       await expect(
-        downloadCodexArchive("0.179.0", root, { platform: "darwin", arch: "arm64" }),
+        downloadCodexArchive("0.179.0", root, {
+          platform: "darwin",
+          arch: "arm64",
+          source: { mode: "official" },
+        }),
       ).rejects.toThrow(mode === "broken" ? /integrity/ : /interrupted/);
       expect(request).toHaveBeenLastCalledWith(
         metadata.dist.tarball,
-        expect.objectContaining({ redirect: "error" }),
+        expect.objectContaining({ redirect: "manual" }),
       );
       expect(await readdir(root)).toEqual([]);
     } finally {
@@ -305,3 +309,108 @@ it("keeps a progressing download alive beyond three minutes but stops a stalled 
     vi.useRealTimers();
   }
 });
+
+describe("独立托管 Codex", () => {
+  it("未安装时禁止回落 PATH，保留显式覆盖", async () => {
+    const base = await mkdtemp(join(tmpdir(), "codex-empty-"));
+    const env = {
+      ZCODE_DATA_BASE_DIR: base,
+      ZCODE_CODEX_LICENSE_PATH: "license",
+      PATH: process.env.PATH,
+    };
+    await expect(resolveCodexRuntime({ env })).rejects.toThrow("not installed");
+    expect(await resolveCodexRuntime({ env: { ...env, ZCODE_CODEX_BIN: "external" } })).toEqual({
+      executable: "external",
+    });
+  });
+  it.runIf(process.env.FENJUE_TEST_CODEX_INSTALL === "1")(
+    "无内置包首装、升级、回滚",
+    async () => {
+      const base = await mkdtemp(join(tmpdir(), "codex-managed-"));
+      const { changeCodexRuntime } = await import("../src/codex-engine/runtime-management.js");
+      const { installCodexRuntime, rollbackCodexRuntime } =
+        await import("../src/codex-engine/runtime-install.js");
+      try {
+        vi.stubEnv("ZCODE_DATA_BASE_DIR", base);
+        vi.stubEnv("CODEX_HOME", join(base, "home"));
+        vi.stubEnv("ZCODE_CODEX_BIN", "");
+        vi.stubEnv("ZCODE_CODEX_BUNDLE_ROOT", "");
+        vi.stubEnv("ZCODE_CODEX_LICENSE_PATH", join(base, "license"));
+        await mkdir(join(base, "home"));
+        vi.stubEnv("PATH", "");
+        await expect(installCodexRuntime("0.178.0", undefined, 0)).rejects.toThrow();
+        await writeFile(join(base, "license"), "invalid");
+        await expect(installCodexRuntime("0.178.0", undefined, 0)).rejects.toThrow(/license/i);
+        vi.stubEnv(
+          "ZCODE_CODEX_LICENSE_PATH",
+          join(process.cwd(), "../../../../scripts/licenses/codex-LICENSE"),
+        );
+        const request = globalThis.fetch;
+        vi.stubGlobal("fetch", (url: string, options: RequestInit) =>
+          url.endsWith("/latest")
+            ? Response.json({ name: "@openai/codex", version: "0.178.0" })
+            : request(url, options),
+        );
+        expect(
+          await changeCodexRuntime({ action: "install", version: "0.178.0", generation: 0 }),
+        ).toMatchObject({ version: "0.178.0", generation: 1 });
+        vi.stubGlobal("fetch", (url: string, options: RequestInit) =>
+          url.endsWith("/latest")
+            ? Response.json({ name: "@openai/codex", version: "0.179.0" })
+            : request(url, options),
+        );
+        const first = await resolveCodexRuntime();
+        expect(first.managed).toBe(true);
+        await expect(rollbackCodexRuntime(1)).rejects.toThrow(/previous/);
+        expect(
+          await changeCodexRuntime({ action: "install", version: "0.179.0", generation: 1 }),
+        ).toMatchObject({ version: "0.179.0", generation: 2 });
+        await rollbackCodexRuntime(2);
+        expect(await resolveCodexRuntime()).toEqual({ ...first, generation: 3 });
+      } finally {
+        vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
+        await rm(base, { recursive: true, force: true });
+      }
+    },
+    600000,
+  );
+});
+
+it.runIf(process.env.FENJUE_TEST_CODEX_INSTALL === "1")(
+  "仅允许旧内置预发布版同版迁移",
+  async () => {
+    const { codexManagementParamsSchema } = await import("@zcode/shared/zcode-protocol-v4");
+    const { changeCodexRuntime } = await import("../src/codex-engine/runtime-management.js");
+    const base = await mkdtemp(join(tmpdir(), "codex-migrate-"));
+    const params = { action: "install", generation: 0, version: "0.171.0-alpha.13.2" } as const;
+    try {
+      expect(codexManagementParamsSchema.safeParse(params).success).toBe(true);
+      expect(
+        codexManagementParamsSchema.safeParse({ ...params, version: "0.171.0-alpha.13.3" }).success,
+      ).toBe(false);
+      vi.stubEnv("ZCODE_DATA_BASE_DIR", base);
+      vi.stubEnv("CODEX_HOME", base);
+      vi.stubEnv("ZCODE_CODEX_BIN", "");
+      vi.stubEnv(
+        "ZCODE_CODEX_LICENSE_PATH",
+        join(process.cwd(), "../../../../scripts/licenses/codex-LICENSE"),
+      );
+      expect(await changeCodexRuntime(params)).toMatchObject({
+        kind: "version",
+        source: "managed",
+        version: params.version,
+      });
+      vi.stubEnv("ZCODE_CODEX_BUNDLE_ROOT", "");
+      expect((await resolveCodexRuntime()).managed).toBe(true);
+      expect(await changeCodexRuntime({ ...params, generation: 1 })).toEqual({
+        kind: "error",
+        reason: "changed",
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(base, { recursive: true, force: true });
+    }
+  },
+  300000,
+);

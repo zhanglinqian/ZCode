@@ -114,7 +114,7 @@ export const codexManagementParamsSchema = z.union([
   z.object({
     action: z.enum(["version", "check", "catalog", "refresh"]),
   }).strict(),
-  z.object({ action: z.literal("install"), generation, version: z.string().regex(/^\d+\.\d+\.\d+$/u) }).strict(),
+  z.object({ action: z.literal("install"), generation, version: z.union([z.string().regex(/^\d+\.\d+\.\d+$/u), z.literal("0.171.0-alpha.13.2")]) }).strict(),
   z.object({ action: z.literal("rollback"), generation }).strict(),
 ]);
 export type CodexManagementParams = z.infer<typeof codexManagementParamsSchema>;

@@ -635,7 +635,13 @@ export function buildHostProcessEnv(hostProcessLocalEnv: Record<string, string>)
     // inheritedEnv 从 .env 通用变量补齐 ZCode/ZAI 链接，未覆盖时统一使用线上默认值。
     ZCODE_ENV,
     // 内置目录由目标端 Main 所有；不能根据 workspace 或手机请求选择可执行文件。
-    ZCODE_CODEX_BUNDLE_ROOT: bundledCodexRoot,
+    ZCODE_CODEX_BUNDLE_ROOT:
+      isFenJuePackagedRuntime && (!bundledCodexRoot || !existsSync(bundledCodexRoot))
+        ? ""
+        : bundledCodexRoot,
+    ...(isFenJuePackagedRuntime
+      ? { ZCODE_CODEX_LICENSE_PATH: join(process.resourcesPath, "licenses", "codex-LICENSE") }
+      : {}),
     // Preview 与生产版共享任务、配置和凭据，但不同版本的 Helper 不能互相覆盖或触发降级保护。
     // 只隔离 computer-use 下的运行组件，不改写 ZCODE_HOME / ZCODE_DATA_BASE_DIR 业务数据根。
     // Fen Jue 用自己的变体：它连业务数据根都独立，Helper 更不能与正式版共用安装目录。

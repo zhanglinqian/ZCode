@@ -1,17 +1,8 @@
+import type { Source } from "./engine-source.js";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, createReadStream } from "node:fs";
-import {
-  chmod,
-  copyFile,
-  mkdir,
-  readdir,
-  readFile,
-  rename,
-  rm,
-  unlink,
-  writeFile,
-} from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { chmod, mkdir, readdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
@@ -70,7 +61,7 @@ async function inventory(root: string) {
   return files;
 }
 
-async function unpack(archive: string, bundle: string, version: string) {
+async function unpack(archive: string, license: Buffer, version: string) {
   const stage = dirname(archive);
   const target = process.platform + "-" + process.arch;
   const options = {
@@ -102,7 +93,7 @@ async function unpack(archive: string, bundle: string, version: string) {
         : "unknown-linux-musl";
   const root = join(stage, "runtime");
   await rename(join(pkg, "vendor", cpu + "-" + system), root);
-  await copyFile(join(bundle, "LICENSE"), join(root, "LICENSE"), constants.COPYFILE_EXCL);
+  await writeFile(join(root, "LICENSE"), license, { flag: "wx" });
   const entry = process.platform === "win32" ? "bin/codex.exe" : "bin/codex";
   if (process.platform !== "win32") {
     await chmod(join(root, entry), 0o755);
@@ -121,7 +112,11 @@ async function unpack(archive: string, bundle: string, version: string) {
 
 function desktopBundle() {
   const bundle = process.env.ZCODE_CODEX_BUNDLE_ROOT?.trim();
-  if (!bundle || process.env.ZCODE_CODEX_BIN?.trim()) throw new Error("Desktop bundle required");
+  if (
+    (!bundle && !process.env.ZCODE_CODEX_LICENSE_PATH?.trim()) ||
+    process.env.ZCODE_CODEX_BIN?.trim()
+  )
+    throw new Error("Desktop management required");
   return bundle;
 }
 
@@ -160,38 +155,51 @@ export async function installCodexRuntime(
   version: string,
   signal?: AbortSignal,
   expected?: number,
+  receipt?: string,
+  source?: Source,
 ) {
   const bundle = desktopBundle();
-  await resolveBundle(bundle);
+  const standalone = process.env.ZCODE_CODEX_LICENSE_PATH?.trim();
+  if (!standalone) await resolveBundle(bundle!);
+  const license = await readFile(standalone || join(bundle!, "LICENSE"));
+  // npm 平台归档不含许可。只接受已逐版对照官方标签的独立许可文本。
+  if (
+    standalone &&
+    (!["0.171.0-alpha.13.2", "0.178.0", "0.179.0"].includes(version) ||
+      createHash("sha256").update(license).digest("hex") !==
+        "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc")
+  )
+    throw new Error("Unverified Codex license");
   const store = runtimeStore();
   await mkdir(store, { recursive: true, mode: 0o700 });
   const before = await readSelection(store);
   if (expected !== undefined && before.generation !== expected)
     throw new Error("Stale Codex selection");
-  const archive = await downloadCodexArchive(version, store, { signal });
+  const archive = await downloadCodexArchive(version, store, { signal, source });
   const stage = dirname(archive);
   try {
-    const root = await unpack(archive, bundle, version);
+    const root = await unpack(archive, license, version);
     signal?.throwIfAborted();
     await probe(root);
     signal?.throwIfAborted();
-    await publishSelection(store, before, basename(stage));
+    await publishSelection(store, before, basename(stage), receipt);
   } catch (error) {
     await rm(stage, { recursive: true, force: true });
     throw error;
   }
 }
 
-export async function rollbackCodexRuntime(expected?: number) {
+export async function rollbackCodexRuntime(expected?: number, receipt?: string) {
   const bundle = desktopBundle();
   const store = runtimeStore();
   const before = await readSelection(store);
   if (expected !== undefined && before.generation !== expected)
     throw new Error("Stale Codex selection");
-  if (!before.generation) throw new Error("No previous Codex runtime");
+  if (!before.generation || (!before.previous && !bundle))
+    throw new Error("No previous Codex runtime");
   await probe(
-    before.previous ? join(store, before.previous, "runtime") : bundle,
+    before.previous ? join(store, before.previous, "runtime") : bundle!,
     before.previous !== null,
   );
-  await publishSelection(store, before, before.previous);
+  await publishSelection(store, before, before.previous, receipt);
 }
