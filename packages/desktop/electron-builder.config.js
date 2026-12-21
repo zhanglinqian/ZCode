@@ -28,6 +28,7 @@ import { buildAttachmentFileAssociations } from "./scripts/attachment-file-assoc
 import {
   resolveDesktopArtifactSuffix,
   resolveDesktopProductIdentity,
+  shouldBundleCodex,
 } from "./scripts/desktop-product-identity.mjs";
 import { createWindowsPowerShellSecurityArgs } from "./scripts/powershell-command.mjs";
 import { writeWindowsUpdatePublisher } from "./scripts/windows-update-publisher.mjs";
@@ -69,6 +70,7 @@ const desktopProductIdentity = resolveDesktopProductIdentity({
   ...process.env,
   ZCODE_ENV: builtinProviderConfig.environment,
 });
+const bundleCodex = shouldBundleCodex(desktopProductIdentity.flavor);
 const nativeSearchReleasePlan = resolveNativeSearchReleasePlan({
   platform: targetPlatform.os,
   arch: targetPlatform.arch,
@@ -730,14 +732,16 @@ export default {
     `node_modules/node-pty/prebuilds/${targetPlatform.key}/**`,
   ],
   beforePack: async (context) => {
-    const codexLock = requireFromConfig("../../scripts/codex-runtime-lock.json");
-    await verifyCodexBundle(
-      resolve(desktopPackageRoot, "bundled-tools", targetPlatform.key, "codex"),
-      {
-        version: codexLock.version,
-        target: targetPlatform.key,
-      },
-    );
+    if (bundleCodex) {
+      const codexLock = requireFromConfig("../../scripts/codex-runtime-lock.json");
+      await verifyCodexBundle(
+        resolve(desktopPackageRoot, "bundled-tools", targetPlatform.key, "codex"),
+        {
+          version: codexLock.version,
+          target: targetPlatform.key,
+        },
+      );
+    }
     runTimedSync("beforePack:restoreTargetNodePtyPrebuild", () =>
       restoreTargetNodePtyPrebuild({ desktopPackageRoot, targetPlatform }),
     );
@@ -792,6 +796,13 @@ export default {
     await stageElectronNotices(extractedLicenseRoot, resources, framework.version);
   },
   afterPack: async (context) => {
+    if (!bundleCodex) {
+      const resources = resolvePackagedResourcesDir(context);
+      if (existsSync(join(resources, "tools/codex"))) throw new Error("Unexpected bundled Codex");
+      const license = await readFile(join(resources, "licenses/codex-LICENSE"));
+      const expected = await readFile(resolve(import.meta.dirname, "../../scripts/licenses/codex-LICENSE"));
+      if (!license.equals(expected)) throw new Error("Invalid packaged Codex license");
+    }
     const actualWindowsTarget =
       context.electronPlatformName === "win32"
         ? resolveElectronBuilderWindowsTarget({
@@ -841,16 +852,18 @@ export default {
         context,
         actualWindowsTarget.arch,
       );
-      // Codex 的沙箱、代码执行等辅助程序同样随包签名，不能只签主入口。
-      const codexManifest = JSON.parse(
-        await readFile(
-          resolve(context.appOutDir, "resources/tools/codex/codex-runtime.json"),
-          "utf8",
-        ),
-      );
-      for (const file of codexManifest.files) {
-        if (/\.(exe|dll)$/iu.test(file.path))
-          signWindowsHelper(context, `tools/codex/${file.path}`);
+      if (bundleCodex) {
+        // Codex 的沙箱、代码执行等辅助程序同样随包签名，不能只签主入口。
+        const codexManifest = JSON.parse(
+          await readFile(
+            resolve(context.appOutDir, "resources/tools/codex/codex-runtime.json"),
+            "utf8",
+          ),
+        );
+        for (const file of codexManifest.files) {
+          if (/\.(exe|dll)$/iu.test(file.path))
+            signWindowsHelper(context, `tools/codex/${file.path}`);
+        }
       }
       signWindowsHelper(context, "tools/runtime-host/zcode-runtime-host.exe");
       signWindowsHelper(context, "tools/runtime-host/zcode-installer-process-helper.exe");
@@ -876,15 +889,17 @@ export default {
   },
   afterSign: async (context) => {
     if (context.electronPlatformName === "win32") {
-      const codexManifest = JSON.parse(
-        await readFile(
-          resolve(context.appOutDir, "resources/tools/codex/codex-runtime.json"),
-          "utf8",
-        ),
-      );
-      for (const file of codexManifest.files) {
-        if (/\.(exe|dll)$/iu.test(file.path))
-          assertSignedWindowsHelper(context, `tools/codex/${file.path}`);
+      if (bundleCodex) {
+        const codexManifest = JSON.parse(
+          await readFile(
+            resolve(context.appOutDir, "resources/tools/codex/codex-runtime.json"),
+            "utf8",
+          ),
+        );
+        for (const file of codexManifest.files) {
+          if (/\.(exe|dll)$/iu.test(file.path))
+            assertSignedWindowsHelper(context, `tools/codex/${file.path}`);
+        }
       }
       assertSignedWindowsHelper(context, "tools/runtime-host/zcode-runtime-host.exe");
       assertSignedWindowsHelper(context, "tools/runtime-host/zcode-installer-process-helper.exe");
@@ -913,11 +928,9 @@ export default {
     ...(desktopProductIdentity.flavor === "fenjue"
       ? [{ from: resolve(import.meta.dirname, "../../scripts/licenses/codex-LICENSE"), to: "licenses/codex-LICENSE" }]
       : []),
-    {
-      from: `bundled-tools/${targetPlatform.key}/codex`,
-      to: "tools/codex",
-      filter: ["**/*"],
-    },
+    ...(bundleCodex
+      ? [{ from: `bundled-tools/${targetPlatform.key}/codex`, to: "tools/codex", filter: ["**/*"] }]
+      : []),
     ...(targetPlatform.os === "win32"
       ? [
           {

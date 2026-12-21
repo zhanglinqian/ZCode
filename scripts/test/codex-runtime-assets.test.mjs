@@ -134,3 +134,11 @@ test("Windows target preserves native exe layout; unsupported platforms fail clo
     await rm(f.root, { recursive: true, force: true });
   }
 });
+
+test("仅焚诀候选构建排除内置 Codex",async()=>{
+ const {shouldBundleCodex}=await import("../../packages/desktop/scripts/desktop-product-identity.mjs");
+ for(const flavor of ["preview","production","fenjue"]){
+   assert.equal(shouldBundleCodex(flavor,{}),true);
+   assert.equal(shouldBundleCodex(flavor,{ZCODE_FENJUE_EXTERNAL_ENGINES:"1"}),flavor!=="fenjue");
+ }
+});

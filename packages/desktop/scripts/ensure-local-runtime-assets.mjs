@@ -10,6 +10,7 @@ import {
 } from "../../../scripts/native-search-tools-config.mjs";
 import { verifyBuiltNativeSearchTools } from "../../../scripts/native-search-tools-verify.mjs";
 import { runCommand } from "../../../scripts/spawn-command.mjs";
+import { resolveDesktopProductIdentity, shouldBundleCodex } from "./desktop-product-identity.mjs";
 import { getTargetPlatform } from "./target-platform.mjs";
 
 import { prepareCodexRuntime } from "../../../scripts/prepare-codex-runtime.mjs";
@@ -75,7 +76,9 @@ function isNativeSearchReady() {
 }
 
 // 开发态和正式包使用同一份固定版本，避免新 checkout 依赖全局 Codex。
-await prepareCodexRuntime({ platform: target.os, arch: target.arch });
+if (shouldBundleCodex(resolveDesktopProductIdentity().flavor)) {
+  await prepareCodexRuntime({ platform: target.os, arch: target.arch });
+}
 
 const REQUIRED_LOCAL_RUNTIME_ASSETS = [
   ...(target.os === "win32"

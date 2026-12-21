@@ -154,3 +154,8 @@ export function resolveWindowsAppUserModelIdForFlavor(flavor, runtime = { isPack
 export function resolveWindowsAppUserModelId(env = process.env, runtime = { isPackaged: true }) {
   return resolveWindowsAppUserModelIdForFlavor(resolveDesktopProductFlavor(env), runtime);
 }
+
+// 三端验收前保留过渡构建；上游产品始终沿用内置资源。
+export function shouldBundleCodex(flavor, env = process.env) {
+  return flavor !== "fenjue" || env.ZCODE_FENJUE_EXTERNAL_ENGINES !== "1";
+}
