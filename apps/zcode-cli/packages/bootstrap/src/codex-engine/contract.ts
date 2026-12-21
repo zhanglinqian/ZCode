@@ -9,6 +9,7 @@ import type {
   PermissionResolvedPayload,
 } from "@zcode/contracts";
 export interface CodexEngineOptions {
+  codexCatalog?: Pick<import("./model-catalog.js").CodexModelCatalogReader, "peek" | "get" | "status">;
   workspacePath: string;
   modelId: string;
   reasoningEffort?: Extract<import("@zcode/shared/model-selection").ExecutionEngineSelection, { kind: "codex" }>["reasoningEffort"];

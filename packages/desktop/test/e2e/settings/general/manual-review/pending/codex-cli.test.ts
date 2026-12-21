@@ -17,6 +17,26 @@ describe("本机 Codex CLI 管理", () => {
     await prepareV4ConversationE2E({ skipProvider: true });
     await clickTestIdByDom(TID_TASK_SETTINGS_BUTTON);
     await clickTestIdByDom(testId(TID_SETTINGS_SECTION_NAV, "codexCli"));
+    expect(await $('[data-testid="codex-target-local"]').getAttribute("aria-pressed")).toBe("true");
+    expect(await $('[data-testid="codex-target-peer"]').isExisting()).toBe(false);
+    const account = $('[data-testid="codex-account"]');
+    await browser.waitUntil(async () => (await account.getAttribute("data-auth")) === "none", {
+      timeout: 30000,
+    });
+    await $('[data-testid="codex-login"]').waitForEnabled();
+    const external = await browser.electron.mock("shell", "openExternal");
+    try {
+      await external.mockResolvedValue(undefined);
+      await clickTestIdByDom("codex-login");
+      const cancel = $('[data-testid="codex-account"] [role="status"] button');
+      await cancel.waitForDisplayed({ timeout: 20000 });
+      await cancel.click();
+      await $('[data-testid="codex-login"]').waitForEnabled({ timeout: 30000 });
+      expect(await account.getAttribute("data-auth")).toBe("none");
+      expect(await $('[data-testid="codex-account"] [role="alert"]').isExisting()).toBe(false);
+    } finally {
+      await external.mockRestore();
+    }
     const version = $('[data-testid="codex-version"]');
     await browser.waitUntil(async () => /\d+\.\d+\.\d+/.test(await version.getText()), {
       timeout: 30000,
@@ -68,6 +88,24 @@ describe("本机 Codex CLI 管理", () => {
     }
     const list = $('[data-testid="codex-models"]');
     await list.waitForDisplayed({ timeout: 30000 });
+    const hiddenId = await $("[data-codex-model]").getAttribute("data-codex-model");
+    if (!hiddenId) throw new Error("Missing official Codex model");
+    const custom = "fixture-custom-codex";
+    const input = $('[data-testid="codex-custom-id"]');
+    await input.setValue(custom);
+    await clickTestIdByDom("codex-add");
+    const row = $(`[data-codex-model="${custom}"]`);
+    await row.waitForExist();
+    await input.setValue(custom);
+    expect(await $('[data-testid="codex-add"]').isEnabled()).toBe(false);
+    await input.clearValue();
+    await clickTestIdByDom("codex-default-" + custom);
+    await clickTestIdByDom("codex-hide-" + custom);
+    expect(await row.getAttribute("data-hidden")).toBe("true");
+    expect(await row.getAttribute("data-default")).toBe("false");
+    await clickTestIdByDom("codex-hide-" + custom);
+    await clickTestIdByDom("codex-default-" + custom);
+    await clickTestIdByDom("codex-hide-" + hiddenId);
     const before = await list.getAttribute("data-fetched");
     await clickTestIdByDom("codex-refresh");
     await browser.waitUntil(
@@ -76,11 +114,13 @@ describe("本机 Codex CLI 管理", () => {
     );
     const ids = await browser.execute(() =>
       Array.from(
-        document.querySelectorAll("[data-codex-model]"),
+        document.querySelectorAll('[data-codex-model][data-hidden="false"]'),
         (row) => row.getAttribute("data-codex-model")!,
       ),
     );
-    expect(ids.length).toBeGreaterThan(0);
+    expect(ids).toContain(custom);
+    expect(ids).not.toContain(hiddenId);
+    expect(ids.length).toBeGreaterThan(1);
     await clickTestIdByDom(TID_SETTINGS_BACK_BUTTON);
     const engine = $('[data-testid="execution-engine-select"]');
     await engine.waitForEnabled({ timeout: 20000 });
@@ -88,6 +128,7 @@ describe("本机 Codex CLI 管理", () => {
     await $('[data-testid="execution-engine-option-codex"]').click();
     const picker = $('[data-testid="execution-engine-model"]');
     await picker.waitForEnabled({ timeout: 20000 });
+    expect(await picker.getText()).toContain(custom);
     await picker.click();
     const items = ids.map((id) => testId(TID_CHAT_MODEL_SELECT_ITEM, id));
     await browser.waitUntil(
@@ -103,5 +144,20 @@ describe("本机 Codex CLI 管理", () => {
         }, items),
       { timeout: 15000 },
     );
+    const hiddenItem = testId(TID_CHAT_MODEL_SELECT_ITEM, hiddenId);
+    expect(
+      await $(`[data-testid="composer-model-panel"] [data-testid="${hiddenItem}"]`).isExisting(),
+    ).toBe(false);
+    await browser.keys("Escape");
+    await clickTestIdByDom(TID_TASK_SETTINGS_BUTTON);
+    await clickTestIdByDom(testId(TID_SETTINGS_SECTION_NAV, "codexCli"));
+    await row.waitForExist();
+    await clickTestIdByDom("codex-hide-" + hiddenId);
+    await clickTestIdByDom("codex-reset-default");
+    await clickTestIdByDom("codex-remove-" + custom);
+    await row.waitForExist({ reverse: true });
+    await clickTestIdByDom(TID_SETTINGS_BACK_BUTTON);
+    await picker.waitForDisplayed();
+    expect(await picker.getText()).toContain(custom);
   });
 });

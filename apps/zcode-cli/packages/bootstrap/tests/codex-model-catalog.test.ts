@@ -214,3 +214,24 @@ it("reads the override without networking and reports registry failure independe
     fetch.mockRestore();
   }
 });
+
+it("discards stale models after account reset even when credential metadata is unchanged", async () => {
+  const previous = process.env.CODEX_HOME;
+  const home = await mkdtemp(join(tmpdir(), "codex-account-reset-"));
+  directories.push(home);
+  process.env.CODEX_HOME = home;
+  try {
+    await writeFile(join(home, "auth.json"), "fixture");
+    const f = await fixture("ok", "fail");
+    expect((await f.catalog.get())?.source).toBe("live");
+    await writeFile(join(home, "offline"), "offline");
+    const pending = f.catalog.refresh();
+    const reset = f.catalog.reset();
+    expect(await pending).not.toBeNull();
+    expect(await reset).toBeNull();
+    expect(f.catalog.peek()).toBeNull();
+  } finally {
+    if (previous === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previous;
+  }
+});

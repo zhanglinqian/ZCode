@@ -85,6 +85,7 @@ export async function createWorkspaceZCodeApp(
   const readReplyLanguage = options.readReplyLanguage ?? createReplyLanguageReader(context);
   return context.deps.createZCodeApp({
     ...options,
+    codexCatalog: context.codexCatalog,
     // Hook Trust 等对外字段用会话所属 workspace 的 key；受管 worktree 会话 = 项目 key。
     workspaceKey: workspace.workspaceKey,
     onOffPeakLifecycleEvent: (event) =>

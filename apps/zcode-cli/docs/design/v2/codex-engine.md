@@ -119,7 +119,7 @@ Codex 工具完成 → adapter 保存完整 artifact → 有界结果事件 → 
 
 现象：Codex 引擎下模型只写一句「我准备做 X」就结束，任务没有推进；另有正常跑完的命令在会话里显示为「工具执行被中断」。
 
-原因一：显式思考强度为 low 时，gpt-6-luna 常只输出计划、不调用工具，Codex 随即按正常完成结束回合（近两天 low 档 179 轮中 98 轮无工具调用；同一历史重放 low 0/8、medium 3/3 调用工具）。适配器把 low 提升为 medium 传入 `turn/start.effort`，其余档位原样传递，缺省仍不传。
+原因一：显式思考强度为 low 时，gpt-6-luna 常只输出计划、不调用工具，Codex 随即按正常完成结束回合（近两天 low 档 179 轮中 98 轮无工具调用；同一历史重放 low 0/8、medium 3/3 调用工具）。当时的适配器把 low 提升为 medium 传入 `turn/start.effort`，其余档位原样传递，缺省仍不传。
 
 原因二：Codex 可能把工具条目的 `item/completed` 排在 `turn/completed` 之后（实测晚约 50 ms），适配器收到终态即结束并关闭副本，结果丢失。现在终态后对已开始未结算的条目最多再等一秒。
 
@@ -129,7 +129,7 @@ Codex 工具完成 → adapter 保存完整 artifact → 有界结果事件 → 
 Codex turn/completed(completed) → 收齐已开始条目的完成事件（≤1s）→ text_end → finish(stop)
 ```
 
-验收：`packages/bootstrap/tests/codex-engine.test.ts` 覆盖档位映射、终态后到达的完成事件、永不完成的条目仍能结束。界面仍显示用户选的 low，实际按 medium 执行。
+验收：`packages/bootstrap/tests/codex-engine.test.ts` 覆盖档位映射、终态后到达的完成事件、永不完成的条目仍能结束。旧版显示 low、提交 medium 的行为已由下文「思考强度与模型目录」替代。
 
 ### 切回原生模型
 
@@ -173,3 +173,56 @@ downloadCodexArchive 仅准备本机稳定版候选。只允许官方 npm 固定
 下载在连续 60 秒无数据或总计 30 分钟时中止，CLI 写请求预算 35 分钟。验收覆盖慢速持续传输、停滞、过期请求、本机升级回滚、远端拒绝。
 
 官方归档优先使用 Range，单段 2 MiB，最多四段并发。首段返回 200 时只走原整包流，206 时逐段核对 Content-Range、总大小和字节数，按序计算整包摘要。拒绝错段、截断及中途回退 200。只在验签、整包校验及运行时探测都通过后切换。
+
+### 桌面本机模型偏好
+
+本机设置通过 useCodexModelPreferences 持有独立于 CLI 目录的自定义 ID、隐藏集合与可选默认 ID。同一桌面用户配置共享，不随 Codex 账号切换。SessionPane 只在本机桌面合并候选，远端和 Web 沿用原选择规则。官方同名项优先，自定义 ID 不声明能力或可用性。显式会话和草稿选择始终优先且保留原档位信息。无选择时使用可见默认项，再取可见的 gpt-6.1-sol、首个可见项。禁止手动隐藏最后一项，目录变化后全隐藏时阻止新切入，仍允许切回原生。恢复默认只清除默认覆盖。验收见管理方案 §4.4。
+
+### 本机 Codex 账号
+
+仅沿用本机桌面 manageCodex 权限。Host 将账号命令固定路由到本窗口管理 CLI，避免项目切换丢失授权。Codex 独占凭据，account.ts 持有一次短期 app-server 登录流程。只展示认证方式、ChatGPT 邮箱与 planType，未知套餐不推断。仅在未登录时允许浏览器登录，切换账号先退出再登录。退出影响共享该 Codex 配置的客户端，界面须确认。无订阅交易或密钥录入。
+
+```mermaid
+sequenceDiagram
+  participant UI as 本机设置
+  participant CLI as 管理 CLI
+  participant A as Codex app-server
+  UI->>CLI: account / login
+  CLI->>A: account/read / account/login/start
+  CLI-->>UI: 账号摘要或官方授权链接及操作 ID
+  UI->>UI: 系统浏览器授权
+  UI->>CLI: loginStatus 或 cancelLogin（匹配操作 ID）
+  A-->>CLI: account/login/completed
+  UI->>CLI: 重新查询账号，刷新本机模型
+  UI-->>UI: 其他窗口仅接收失效信号
+```
+
+关闭页面取消未完成登录，最长等待五分钟，失败不重放写入。退出使用 account/logout，重新查询确认。登录及退出后丢弃旧身份目录再请求。验收覆盖未登录、取消、错 ID、异常链接、登录成功、套餐变化、退出和旧运行时失败。禁止把凭据、授权链接或账号信息写入日志或广播。
+
+桌面 Main 的外链失败日志对官方认证域仅记录固定错误，不保留查询串或可能回显链接的系统错误。用包含模拟 state 的链接与异常验证。
+
+### 思考强度与模型目录（替代上文 low 提升规则）
+
+普通会话和目标验证共用适配器。会话选择是显式档位的唯一来源。未选时省略 effort，保留 Codex 配置优先级，目录默认仅用于展示。显式选择按原值提交，包含 low。新鲜实时目录确认该模型不支持时在启动回合前报错，不改写持久选择。目录未知、过期或仅有本地回退时交由 Codex 校验，不推断自定义模型能力。仍不开放 persistent。
+
+Bridge 持有原目录，server-types 和 workspace-model-runtime 经 App 选项向执行器注入只读接口。缓存模型每次读取 optionSpecs 都使用当前可见目录。无已知档位时用内部 default 表示继承，不作为可提交值或界面候选。验收对照多档、无选择、目录变更、旧档位、未知模型和已有工具历史的实际 turn/start 请求。
+
+### 配对桌面管理
+
+设置默认选本机。仅列出已有配对桌面工作区连接，按设备 ID 选择，连接移除后保留离线目标，同设备重新注册只重读。控制端与目标端 Host 分别核对逻辑会话的配对目标和握手确认的 localDeviceId。仅 desktop-continuous 的 Task 专用方法 managePairedCodex(deviceId, params) 可转发版本、检查、目录、同步、安装和回滚。目标端复用 manageCodex 严格参数、版本代次和稳定版校验。账号、偏好、Agent 旁路、手机和普通远端均不开放。断线或撤销后不重放，不保证取消已受理的安装。旧端缺少方法时提示不支持，绝不改走本机。
+
+验收覆盖不同版本、错设备、非法参数、重复提交、断开、重新绑定、撤销、旧端和本机回归。切换目标后旧结果不得覆盖新视图。
+
+```mermaid
+sequenceDiagram
+  participant UI as 设置
+  participant H as 控制端 Host
+  participant T as 目标 Host
+  participant C as 目标 CLI
+  UI->>H: 指定设备与已绑定工作区服务
+  H->>T: 校验连接目标后转发专用 Task 请求
+  T->>C: 核对本机身份和操作范围后调用既有管理入口
+  C-->>T: 返回目标端版本或目录
+  T-->>H: 原路返回
+  H-->>UI: 仅当前连接视图消费
+```

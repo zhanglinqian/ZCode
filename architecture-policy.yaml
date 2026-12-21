@@ -2878,7 +2878,8 @@ exceptions:
     paths:
       - packages/ui/src/settings/codex-cli/CodexCliSettingsSection.tsx
       - packages/ui/src/hooks/useCodexManagement.ts
-    reason: 焚诀 Codex CLI 管理方案第一阶段。本机设置分区及只读服务 Hook，目录仍由 CLI 持有。
+      - packages/ui/src/hooks/useCodexModelPreferences.ts
+    reason: 焚诀 Codex CLI 管理方案。本机设置分区、管理服务 Hook 和桌面模型偏好，官方目录仍由 CLI 持有。
   - id: fenjue-model-relay-settings-new-files
     rule: unmanaged-new-file
     paths:

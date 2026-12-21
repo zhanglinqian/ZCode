@@ -40,6 +40,7 @@ export interface CodexModelCatalogOptions {
 
 export interface CodexModelCatalogReader {
   /** 主动读取跳过 TTL，仍合并正在进行的查询。 */
+  reset(): Promise<CodexModelCatalog | null>;
   refresh(): Promise<CodexModelCatalog | null>;
   status(): { stale: boolean; failure?: "timeout" | "unavailable" | "changed" };
   peek(): CodexModelCatalog | null;
@@ -235,6 +236,13 @@ export function createCodexModelCatalog(options: CodexModelCatalogOptions = {}):
   return {
     peek: () => now() < refreshAfter ? cached : null,
     get: () => load(false),
+    async reset() {
+      // 账号可能只存在系统钥匙串。等待旧查询结束，再清空旧身份缓存，防止失败时沿用旧目录。
+      await inFlight;
+      cached = null;
+      scope = undefined;
+      return load(true);
+    },
     refresh: () => load(true),
     status: () => ({ stale, failure }),
   };

@@ -1,3 +1,4 @@
+import { codexManagementParamsSchema } from "@zcode/shared/zcode-protocol-v4";
 import { ServiceChannels } from "@zcode/shared";
 import { ProxyChannel, type IChannelServer } from "@zcode/rpc";
 import type { ServiceDescriptor } from "./descriptors.js";
@@ -7,6 +8,7 @@ export interface ServiceExposurePolicy {
   readonly allowedChannels?: ReadonlySet<string>;
   /** 仅本机 Desktop MessagePort 的发布点可显式开启；网络/远端发布默认拒绝。 */
   readonly codexManagement?: "local-desktop";
+  readonly pairedCodex?: { side: "relay" | "target"; deviceId: string };
   readonly credentialStoreRecovery?: "local-desktop";
 }
 
@@ -53,16 +55,35 @@ export class ServiceCollection {
             )
           : selected;
       const channel = ProxyChannel.fromService(exposed);
-      // Task 与 Agent 都能路由管理命令。只允许本机桌面连接，避免配对端借任一路径写入。
-      if (
-        exposurePolicy?.codexManagement !== "local-desktop" &&
-        (channelName === ServiceChannels.ZCodeTask || channelName === ServiceChannels.ZCodeAgent)
-      ) {
+      if (channelName === ServiceChannels.ZCodeTask || channelName === ServiceChannels.ZCodeAgent) {
         const call = channel.call;
-        channel.call = (ctx, command, args) =>
-          command === "manageCodex"
-            ? Promise.reject(new Error("Local desktop required"))
-            : call(ctx, command, args);
+        const peer = exposurePolicy?.pairedCodex;
+        channel.call = (ctx, command, args) => {
+          if (command === "managePairedCodex") {
+            const request =
+              Array.isArray(args) && args.length === 2
+                ? codexManagementParamsSchema.safeParse(args[1])
+                : undefined;
+            if (
+              channelName !== ServiceChannels.ZCodeTask ||
+              !peer?.deviceId ||
+              !Array.isArray(args) ||
+              args[0] !== peer.deviceId ||
+              !request?.success ||
+              !["version", "check", "catalog", "refresh", "install", "rollback"].includes(
+                request.data.action,
+              )
+            )
+              return Promise.reject(new Error("Paired Codex request denied"));
+            // 仅目标端转换为本机调用，旧端不认识专用方法时禁止重试本机入口。
+            return peer.side === "target"
+              ? call(ctx, "manageCodex", [request.data])
+              : call(ctx, command, [peer.deviceId, request.data]);
+          }
+          if (command === "manageCodex" && exposurePolicy?.codexManagement !== "local-desktop")
+            return Promise.reject(new Error("Local desktop required"));
+          return call(ctx, command, args);
+        };
       }
       server.registerChannel(channelName, channel);
     }

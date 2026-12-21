@@ -107,7 +107,10 @@ export function parseWorkspaceConfigTopic(topic: string): string | null {
 
 // 管理信息单独查询，避免旧接收方拒绝带扩展字段的严格模型条目。
 const generation = z.number().int().nonnegative().safe();
+const loginId = z.string().min(1).max(256);
 export const codexManagementParamsSchema = z.union([
+  z.object({action:z.enum(["account","login","logout","resetCatalog"])}).strict(),
+  z.object({action:z.enum(["loginStatus","cancelLogin"]),loginId}).strict(),
   z.object({
     action: z.enum(["version", "check", "catalog", "refresh"]),
   }).strict(),
@@ -116,6 +119,10 @@ export const codexManagementParamsSchema = z.union([
 ]);
 export type CodexManagementParams = z.infer<typeof codexManagementParamsSchema>;
 export const codexManagementResultSchema = z.discriminatedUnion("kind", [
+  z.object({kind:z.literal("account"),auth:z.enum(["none","chatgpt","apiKey","amazonBedrock","gcp"]),email:z.string().optional(),plan:z.string().optional()}).strict(),
+  z.object({kind:z.literal("login"),loginId,url:z.string().url()}).strict(),
+  z.object({kind:z.literal("waiting")}).strict(),
+  z.object({kind:z.literal("canceled")}).strict(),
   z.object({
     kind: z.literal("version"),
     version: z.string().min(1),
@@ -134,6 +141,6 @@ export const codexManagementResultSchema = z.discriminatedUnion("kind", [
     stale: z.boolean(),
     failure: z.enum(["timeout", "unavailable", "changed"]).optional(),
   }).strict(),
-  z.object({ kind: z.literal("error"), reason: z.enum(["runtime", "registry", "unsupported", "changed", "installFailed", "rollbackFailed"]) }).strict(),
+  z.object({ kind: z.literal("error"), reason: z.enum(["runtime", "registry", "unsupported", "changed", "installFailed", "rollbackFailed", "accountFailed"]) }).strict(),
 ]);
 export type CodexManagementResult = z.infer<typeof codexManagementResultSchema>;

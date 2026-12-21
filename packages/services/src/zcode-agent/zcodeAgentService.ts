@@ -5147,13 +5147,18 @@ export function createZCodeAgentService(
     },
 
     async manageCodex(params) {
-      const { client } = await resolveLocalManagementCarrier();
+      const account = ["account", "login", "logout", "loginStatus", "cancelLogin"].includes(params.action);
+      const client = account ? await getPluginManagementClient() : (await resolveLocalManagementCarrier()).client;
       const query = (target: ZCodeProtocolClient) =>
         target.request(V4_METHODS.codexManagement, params, codexManagementResultSchema,
           params.action === "install" || params.action === "rollback" ? {timeoutMs: 35 * 60_000} : undefined);
-      if (params.action !== "refresh") return query(client);
+      if (params.action !== "refresh" && params.action !== "resetCatalog") return query(client);
       // 各项目可能有独立 CLI。只通知已启动的本机实例，不能为刷新唤醒远端项目。
       const peers = new Set<ZCodeProtocolClient>();
+      if (params.action === "resetCatalog") {
+        const manager = await getPluginManagementClient();
+        if (manager !== client) peers.add(manager);
+      }
       for (const active of activeClientsByWorkspaceKey.values()) {
         if (active.client !== client && isLocalActiveWorkspaceClient(active.workspace) &&
             isReusableActiveClientEntry(active.workspace, active)) peers.add(active.client);

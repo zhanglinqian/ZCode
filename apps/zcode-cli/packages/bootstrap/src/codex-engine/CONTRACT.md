@@ -22,7 +22,7 @@ Desktop supplies ZCODE_CODEX_BUNDLE_ROOT for its pinned, licensed runtime. Missi
 
 同一回合内按消息 ID 核对流式正文，完成事件补发尚未输出的后缀。进度消息不消耗最终消息的输出机会。
 
-显式 reasoningEffort 低于 medium 时按 medium 传入。2026-12-08 实测：gpt-6-luna 在 low 档常只写一句计划、不调用工具就结束回合（近两天 179 轮中 98 轮；同一历史重放 low 0/8 调用工具，medium 3/3）。档位缺省仍不传，继承 Codex 默认配置。
+显式 reasoningEffort 原样提交。新鲜实时目录明确不支持时拒绝执行，保留原选择。optionSpecs 动态读取同一目录，能力未知时仅以内部 default 表示继承。2026-12-08 实测：gpt-6-luna 在 low 档常只写一句计划、不调用工具就结束回合（近两天 179 轮中 98 轮；同一历史重放 low 0/8 调用工具，medium 3/3）。档位缺省仍不传，继承 Codex 默认配置。
 
 Codex 可能把工具条目的完成事件排在 turn/completed 之后。收到终态后，已开始但未结算的条目最多再等一秒的完成事件；超时仍无结果的条目沿用"结果未到达"的既有语义。取消、失败和中断的回合不等待。
 

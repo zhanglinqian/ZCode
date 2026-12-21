@@ -99,6 +99,15 @@ async function* stream(
     getCurrentModelInvocationContext()?.modelCall?.operation === "goal_completion_verification";
   const history = await createCodexHistory(request, options);
   request.abortSignal?.throwIfAborted();
+  const { codexCatalog, reasoningEffort } = options;
+  if (reasoningEffort && codexCatalog) {
+    // 旧会话的档位可能已下架。只用当前实时目录拒绝，离线回退不能证明模型不支持。
+    const catalog = await codexCatalog.get();
+    request.abortSignal?.throwIfAborted();
+    const levels = catalog?.models.find((entry) => entry.id === options.modelId)?.reasoningEfforts;
+    if (catalog?.source === "live" && !codexCatalog.status().stale && levels && !levels.includes(reasoningEffort))
+      throw new Error(`Codex 模型 ${options.modelId} 不支持思考强度 ${reasoningEffort}，请重新选择档位。`);
+  }
   const runtime = await resolveCodexRuntime();
   request.abortSignal?.throwIfAborted();
   const server = new AppServer(options.workspacePath, runtime);
@@ -139,10 +148,7 @@ async function* stream(
       threadId,
       input: history.input,
       // UI 的档位属于引擎选择；不传时让 Codex 使用自身配置，避免伪造默认强度。
-      // low 档实测会让模型只写计划就结束回合，因此最低按 medium 传（见 CONTRACT）。
-      ...(options.reasoningEffort
-        ? { effort: options.reasoningEffort === "low" ? "medium" : options.reasoningEffort }
-        : {}),
+      ...(reasoningEffort ? { effort: reasoningEffort } : {}),
     });
     if (!started.turn?.id) throw new Error("Codex did not start a turn");
     turnId = started.turn.id;
@@ -298,7 +304,12 @@ export function createCodexEngineModel(options: CodexEngineOptions): Model {
       supportsMidConversationSystem: true,
     },
     optionSpecs: {
-      reasoningLevel: { values: ["low", "medium", "high"], map: "{}" },
+      // Runtime 会复用模型实例，不能在构造时固化尚未加载或已过期的目录。
+      get reasoningLevel() {
+        const entry = options.codexCatalog?.peek()?.models.find((item) => item.id === options.modelId);
+        const levels = entry?.reasoningEfforts;
+        return { values: levels?.length ? [...new Set(levels)] : ["default"], map: "{}" };
+      },
       maxOutputTokens: { max: 32768, map: "{}" },
     },
     options: {},
@@ -336,5 +347,6 @@ export type {
   CodexModelCatalogReader,
 } from "./model-catalog.js";
 
+export { createCodexAccount } from "./account.js";
 export { changeCodexRuntime } from "./runtime-management.js";
 export { readCodexVersion } from "./runtime-info.js";

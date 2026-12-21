@@ -186,7 +186,7 @@ fenjue-release -endpoint https://10.9.0.1:8443 ... -state <state 目录> \
 `-expected` 必须在 promote 前现取公网清单摘要（`curl -s <清单 URL> | openssl dgst -sha256`），
 不得沿用上一次的值；Windows/Linux 的 state 清单（`<platform>-<ver>.json/.sig`）在
 seal 后从构建机取回 Mac。
-**Linux 清单用 `--prefer deb`（2026-12-09 起）**：≤4.0.37 的 Linux 客户端固定取「清单里第一个
+**Linux 清单只含 deb（2026-12-20 起）**；在那之前用 `--prefer deb`（2026-12-09 起）把 deb 排到最前：≤4.0.37 的 Linux 客户端固定取「清单里第一个
 后缀匹配条目」的 `.sig` 去验任何实际下载的包；已安装用户用的是 deb，所以发布脚本把 deb 条目
 排到 `files` 最前并把顶层 `path` 指向它，旧客户端才能升级。新客户端按扩展名选包，不受顺序影响。
 本地门禁打印的 `[legacy]` 报告必须逐条看：出现「验签会失败（需手动安装一次）」就说明还有旧客户端
@@ -218,7 +218,19 @@ ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 ZCODE_DESKTOP_DIST_DIR=dist-fenjue 
 注意：**历史版本目录与 blockmap 永不删除**——差分下载要把新文件 URL 里的版本号
 替换成旧版本号去拉旧 blockmap（`Provider.getBlockMapFiles`），删了就静默回退整包。
 
-Linux 侧构建（deb 全量 + AppImage 差分；rpm/pacman 打包存在但通常不发布、不进更新清单）：
+Linux 侧构建（**只发 deb**；2026-12-20 起 AppImage 不再打包、不进更新清单。rpm/pacman 打包存在但通常不发布）：
+
+> **只发 deb（2026-12-20 决定）**。Linux 安装包的大头是固定内容：内置 Codex 运行时约 424 MB、
+> 第三方依赖约 295 MB；解包 1.2 GB，deb 约 300 MB、AppImage 约 400 MB，每次发版要上传 736 MB。
+> 用户决定移除 AppImage，上传量降到约 300 MB。
+> - **已装 AppImage 的用户收不到更新**：客户端按安装类型硬选扩展名（`manifestUpdateProvider.ts`
+>   的 `getLinuxUpdateExtensions`，AppImage 只认 `.appimage`），清单里没有该条目就永远检查不到新版本，
+>   也不会自动换成 deb。要回到可更新状态，只能手动安装一次 deb。
+> - **历史版本目录里的 AppImage 保留**：按「历史版本目录不得删除」，已发布的 `.AppImage` 与其
+>   `.sig` 不删； ≤4.0.37 的旧客户端固定取「清单第一个后缀匹配条目」的签名，已安装用户用的是 deb，
+>   清单只含 deb 后这条路径不再有歧义。
+> - **构建命令**：`bundle.mjs` 的打包阶段在 WSL 上必在 rpm 退出（无 `rpmbuild`），出包要单独调
+>   electron-builder 且目标只给 `deb`（目标必须在 `--x64` 之前）。把这段写进脚本、不要每次手敲。
 
 ```powershell
 # 从 Windows 进入指定主仓库
@@ -231,13 +243,19 @@ Windows 对应路径为 `\\wsl.localhost\Ubuntu\home\zhang\project\github\ZCode`
 git rev-parse --show-toplevel HEAD
 git status -sb
 ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 pnpm bundle:desktop -- --dry-run linux x64
-# 沿用发布环境的 CDN_DOMAIN；无 rpmbuild/bsdtar 时给 electron-builder
-# 追加目标 `AppImage deb`，避免 bundle.mjs 的打包阶段中途失败
+# 沿用发布环境的 CDN_DOMAIN。WSL 无 rpmbuild：bundle.mjs 一定在 rpm 退出，
+# 编译产物已在 out/，随后单独调 electron-builder，目标只给 deb（只发 deb，2026-12-20 起）
 version=$(node -p 'require("./package.json").version')
-ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 ZCODE_DESKTOP_DIST_DIR="$PWD/build/fenjue-releases/$version/linux-build" \
+export ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 \
+  ZCODE_DESKTOP_DIST_DIR="$PWD/build/fenjue-releases/$version/linux-build" \
   ZCODE_FENJUE_UPDATE_MANIFEST_URL=http://47.93.185.158/current/linux-x64/latest-linux.yml \
-  pnpm bundle:desktop -- linux x64
+  CDN_DOMAIN=http://47.93.185.158
+pnpm bundle:desktop -- linux x64            # 预期在 rpm 退出，退出码非 0
+cd packages/desktop && pnpm exec electron-builder --config electron-builder.config.js --linux deb --x64
 ```
+
+打包后核对：输出目录只有 `.deb`、`latest-linux.yml` 只含一个 deb 条目。`build/release/fenjue-release-nix.sh`
+按清单条目工作，清单只有 deb 时只拷、只签、只传 deb，脚本本身不需要改。
 
 Linux 的信任边界与 mac/win 相同：Ed25519 公钥编进客户端，`.sig` 是发布来源唯一锚；
 deb 的安装提权由客户端安装前授权弹窗（`confirmLinuxPackageAuthorization`）把关，

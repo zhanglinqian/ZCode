@@ -184,7 +184,10 @@ describe("Codex execution protocol", () => {
 
   it.each([
     [undefined, undefined],
-    ["low", "medium"],
+    ["none", "none"],
+    ["minimal", "minimal"],
+    ["low", "low"],
+    ["high", "high"],
     ["medium", "medium"],
     ["xhigh", "xhigh"],
     ["max", "max"],
@@ -196,6 +199,48 @@ describe("Codex execution protocol", () => {
     if (sent) expect(params.effort).toBe(sent);
     else expect(params).not.toHaveProperty("effort");
   });
+  it("reads refreshed levels on the same engine and rejects an unsupported saved effort before turn/start", async () => {
+    const entry: import("@zcode/shared/zcode-protocol-v4").CodexModelCatalog["models"][number] = {
+      id: "synthetic",
+      reasoningEfforts: ["low", "medium", "max", "ultra"],
+    };
+    const catalog = { source: "live" as const, fetchedAt: 1, models: [entry] };
+    const model = await fixture(false, false, {
+      reasoningEffort: "ultra",
+      codexCatalog: { peek: () => catalog, get: async () => catalog, status: () => ({ stale: false }) },
+    });
+    expect(model.optionSpecs.reasoningLevel.values).toEqual(entry.reasoningEfforts);
+    entry.reasoningEfforts = ["low", "medium", "max"];
+    expect(model.optionSpecs.reasoningLevel.values).toEqual(entry.reasoningEfforts);
+    await expect(async () => {
+      for await (const _event of model.streamText(request)) { /* consume */ }
+    }).rejects.toThrow(/ultra/);
+    await expect(readFile(join(directory!, "turn.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.each(["local", "stale", "unknown"] as const)("delegates %s capability checks to Codex", async (source) => {
+    const catalog = {
+      source: source === "local" ? "local" as const : "live" as const,
+      fetchedAt: 1,
+      models: [{ id: source === "unknown" ? "other" : "synthetic", reasoningEfforts: ["medium" as const] }],
+    };
+    const model = await fixture(false, false, {
+      reasoningEffort: "low",
+      codexCatalog: { peek: () => catalog, get: async () => catalog, status: () => ({ stale: source === "stale" }) },
+    });
+    for await (const _event of model.streamText(request)) { /* consume */ }
+    expect(JSON.parse(await readFile(join(directory!, "turn.json"), "utf8")).effort).toBe("low");
+  });
+
+  it("replays tool history with explicit Luna low and preserves the selected effort", async () => {
+    const model = await fixture(false, false, { modelId: "gpt-6-luna", reasoningEffort: "low" });
+    expect(model.optionSpecs.reasoningLevel.values).toEqual(["default"]);
+    const events = [];
+    for await (const event of model.streamText(request)) events.push(event);
+    expect(JSON.parse(await readFile(join(directory!, "turn.json"), "utf8")).effort).toBe("low");
+    expect(events.some(event => event.type === "provider_tool_result")).toBe(true);
+  });
+
   it("settles a tool whose completion event arrives after turn/completed", async () => {
     const model = await fixture(false, false, {}, undefined, undefined, false, false, undefined, false, "late");
     const events = [];

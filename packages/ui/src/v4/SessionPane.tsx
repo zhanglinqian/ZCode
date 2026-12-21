@@ -4,6 +4,7 @@ import { thoughtLevelLabelId } from "@/chat-input-toolbar/thoughtLevelLabels.js"
 import { parseModelPickerValue } from "@/lib/zcodeSessionProjection.js";
 import { completeNewModelSelection } from "@zcode/provider";
 import { useSubagents } from "@/hooks/useSubagents.js";
+import { useCodexModelPreferences } from "@/hooks/useCodexModelPreferences.js";
 import { useWorkspaceCodexModels } from "@/hooks/useZCodeConfig.js";
 import { ToolPresentationCapabilitiesProvider } from "@/ToolCallBlocks/presentationCapabilities.js";
 import { V4_PRIMARY_PANE_ID } from "@/v4/paneLayoutStore.js";
@@ -5444,16 +5445,22 @@ export function SessionPane({
   engineOwnerRef.current = engineOwnerKey;
   const currentEngine = sessionId ? snapshot?.config.executionEngine : draftConfig.executionEngine;
   // 展示只读权威投影，避免切换失败时短暂显示未生效的模型。
-  const codexModelId = currentEngine?.kind === "codex" ? currentEngine.modelId : "gpt-6.1-sol";
   const codexModelCatalog = useWorkspaceCodexModels(workspacePath, workspaceIdentity);
+  const { visible, defaultId } = useCodexModelPreferences(
+    codexModelCatalog,
+    isDesktop &&
+      !remoteSessionId &&
+      !isRemoteWorkspaceIdentity(workspaceIdentity?.trim() || workspacePath),
+  );
+  const codexModelId = currentEngine?.kind === "codex" ? currentEngine.modelId : (defaultId ?? "");
   const codexModelOptions = useMemo(() => {
     // 目录只是候选；会话当前在用的 ID 必须始终可选，老会话不因换控件丢配置。
     const labels = new Map<string, string>();
-    for (const model of codexModelCatalog?.models ?? [])
+    for (const model of visible)
       labels.set(model.id, model.displayName ?? model.id);
     if (!labels.has(codexModelId)) labels.set(codexModelId, codexModelId);
     return [...labels];
-  }, [codexModelCatalog, codexModelId]);
+  }, [visible, codexModelId]);
   const codexModel = codexModelCatalog?.models.find((model) => model.id === codexModelId);
   const codexEffort = currentEngine?.kind === "codex" ? currentEngine.reasoningEffort : undefined;
   // 未指定时 Codex 配置可能覆盖目录默认档位，界面不能把目录默认值冒充实际选择。
@@ -6972,6 +6979,7 @@ export function SessionPane({
               !runtimeReady ||
               !remoteAvailable ||
               isRunning ||
+              (!defaultId && currentEngine?.kind !== "codex") ||
               engineFlightsRef.current.has(engineOwnerKey)
             }
             nativeLabel={intl.formatMessage({ id: "chat.engine.native" })}

@@ -1,25 +1,34 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { isProxyMethodNotFoundError } from "@zcode/rpc";
+import { parsePairedDeviceServerTarget } from "@zcode/shared/paired-devices";
+import { codexManagementResultSchema } from "@zcode/shared/zcode-protocol-v4";
+import { remoteAgentServiceGeneration } from "@/lib/remoteAgentServiceGeneration.js";
+import {
+  useRemoteWorkspaceSessionStore,
+  type RemoteWorkspaceSession,
+} from "@/store/remoteWorkspaceSessionStore.js";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CodexManagementParams, CodexManagementResult } from "@zcode/shared/zcode-protocol-v4";
+import { usePlatform } from "@/hooks/usePlatform.js";
 import { logger } from "@/logger.js";
 import { useBaseWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
 
-type Action = "version" | "check" | "catalog" | "refresh";
+type Action = "version" | "check" | "catalog" | "refresh" | "account" | "resetCatalog";
 type Result = CodexManagementResult;
 const channelName = "fenjue-codex-catalog-refresh";
 
 // 窗口之间只发送失效信号。各自从本机 Host 重读，不跨窗口传播目录或身份。
-const listeners = new Set<() => void>();
+const listeners = new Set<(reset: boolean) => void>();
 export function useCodexRefreshListener(desktop: boolean) {
   const { zcodeTaskService, broadcastService } = useBaseWorkspaceServices();
   useEffect(() => {
     if (!desktop) return;
-    const receiver = broadcastService.onMessage(({ channel }) => {
+    const receiver = broadcastService.onMessage(({ channel, payload }) => {
       if (channel !== channelName) return;
       if (listeners.size) {
-        for (const listener of listeners) listener();
+        for (const listener of listeners) listener(payload === "account");
       } else {
         void zcodeTaskService
-          .manageCodex?.({ action: "refresh" })
+          .manageCodex?.({ action: payload === "account" ? "resetCatalog" : "refresh" })
           .catch(() => logger.warn("[codex] 刷新本机窗口目录失败"));
       }
     });
@@ -27,8 +36,37 @@ export function useCodexRefreshListener(desktop: boolean) {
   }, [desktop, zcodeTaskService, broadcastService]);
 }
 
-function useQuery(initial: "version" | "catalog") {
-  const { zcodeTaskService, broadcastService } = useBaseWorkspaceServices();
+export interface CodexPeer {
+  deviceId: string;
+  label: string;
+  key: string;
+  session: RemoteWorkspaceSession;
+}
+
+export function useCodexTargets() {
+  const sessions = useRemoteWorkspaceSessionStore((state) => state.sessionsById);
+  return useMemo(() => {
+    const peers = new Map<string, CodexPeer>();
+    for (const session of Object.values(sessions)) {
+      const { target } = session;
+      if (target?.kind !== "server") continue;
+      const id = parsePairedDeviceServerTarget(target)?.deviceId;
+      if (!id || peers.has(id)) continue;
+      peers.set(id, {
+        deviceId: id,
+        label: target.name?.trim() ? target.name.trim() + " · " + id.slice(-8) : id,
+        key: id + ":" + remoteAgentServiceGeneration(session.services.zcodeAgentService),
+        session,
+      });
+    }
+    return peers;
+  }, [sessions]);
+}
+
+type Request = (params: CodexManagementParams) => Promise<Result | undefined>;
+
+function useQuery(initial: "version" | "catalog" | "account", request: Request, remote: boolean) {
+  const { broadcastService } = useBaseWorkspaceServices();
   const generation = useRef({ ticket: 0 }).current;
   const [result, setResult] = useState<Result>();
   const [error, setError] = useState<string>();
@@ -39,7 +77,7 @@ function useQuery(initial: "version" | "catalog") {
       setBusy(true);
       setError(undefined);
       try {
-        const data = await zcodeTaskService.manageCodex?.({ action });
+        const data = await request({ action });
         if (ticket !== generation.ticket) return;
         if (!data || data.kind === "error") {
           if (action !== "check") setResult(undefined);
@@ -47,7 +85,7 @@ function useQuery(initial: "version" | "catalog") {
           return;
         }
         setResult(data);
-        if (notify) {
+        if (notify && !remote) {
           await broadcastService.send({ channel: channelName, payload: null }).catch(() => {
             if (ticket === generation.ticket) setError("broadcast");
           });
@@ -61,21 +99,48 @@ function useQuery(initial: "version" | "catalog") {
         if (ticket === generation.ticket) setBusy(false);
       }
     },
-    [zcodeTaskService, broadcastService, generation],
+    [request, remote, broadcastService, generation],
   );
   useEffect(() => {
+    if (remote && initial === "account") return;
     void read(initial);
     return () => {
       generation.ticket++;
     };
-  }, [initial, read, generation]);
+  }, [initial, read, generation, remote]);
   return { result, error, busy, read };
 }
 
-export function useCodexManagement() {
-  const version = useQuery("version");
-  const catalog = useQuery("catalog");
+export function useCodexManagement(peer?: CodexPeer) {
   const { zcodeTaskService, broadcastService } = useBaseWorkspaceServices();
+  const session = peer?.session;
+  const deviceId = peer?.deviceId;
+  const remote = !!peer;
+  const request = useCallback<Request>(
+    async (params) => {
+      if (!session) return zcodeTaskService.manageCodex?.(params);
+      if (
+        !deviceId ||
+        useRemoteWorkspaceSessionStore.getState().sessionsById[session.sessionId] !== session
+      )
+        throw new Error("Disconnected Codex target");
+      try {
+        const result = await session.services.zcodeTaskService.managePairedCodex?.(
+          deviceId,
+          params,
+        );
+        return result && codexManagementResultSchema.parse(result);
+      } catch (error) {
+        if (isProxyMethodNotFoundError(error, "managePairedCodex")) return undefined;
+        throw error;
+      }
+    },
+    [session, deviceId, zcodeTaskService],
+  );
+  const account = useQuery("account", request, remote);
+  const readAccount = account.read;
+  const version = useQuery("version", request, remote);
+  const catalog = useQuery("catalog", request, remote);
   const refresh = catalog.read;
   const readVersion = version.read;
   const [pending, setPending] = useState<"install" | "rollback">();
@@ -84,7 +149,7 @@ export function useCodexManagement() {
     setPending(params.action);
     setFailure(undefined);
     try {
-      const result = await zcodeTaskService.manageCodex?.(params);
+      const result = await request(params);
       if (result?.kind !== "version") {
         setFailure(result?.kind === "error" ? result.reason : "unsupported");
         if (result?.kind === "error" && result.reason === "changed") await readVersion("version");
@@ -94,9 +159,10 @@ export function useCodexManagement() {
       await Promise.all([
         readVersion("version"),
         refresh("refresh"),
-        broadcastService
-          .send({ channel: channelName, payload: null })
-          .catch(() => setFailure("broadcast")),
+        !remote &&
+          broadcastService
+            .send({ channel: channelName, payload: null })
+            .catch(() => setFailure("broadcast")),
       ]);
     } catch {
       setFailure("unavailable");
@@ -106,14 +172,84 @@ export function useCodexManagement() {
     }
   };
   useEffect(() => {
-    const listener = () => {
+    if (remote) return;
+    const listener = (reset: boolean) => {
+      void readAccount("account");
       void readVersion("version");
-      void refresh("refresh");
+      void refresh(reset ? "resetCatalog" : "refresh");
     };
     listeners.add(listener);
     return () => {
       listeners.delete(listener);
     };
-  }, [refresh, readVersion]);
-  return { version, catalog, change, pending, failure };
+  }, [refresh, readVersion, readAccount, remote]);
+  const platform = usePlatform();
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState(false);
+  const [waiting, setWaiting] = useState(false);
+  const flow = useRef<{ cancel: boolean } | null>(null);
+  useEffect(
+    () => () => {
+      if (flow.current) flow.current.cancel = true;
+    },
+    [],
+  );
+  const authenticate = async (action: "login" | "logout") => {
+    if (remote || flow.current) return;
+    const operation = { cancel: false };
+    flow.current = operation;
+    setAuthError(false);
+    setAuthBusy(true);
+    let loginId: string | undefined;
+    const send = (params: CodexManagementParams) => zcodeTaskService.manageCodex?.(params);
+    try {
+      let result = await send({ action });
+      if (result?.kind === "login") {
+        loginId = result.loginId;
+        if (!operation.cancel) {
+          platform.openExternal(result.url);
+          setWaiting(true);
+        }
+        do {
+          if (!operation.cancel) await new Promise((resolve) => setTimeout(resolve, 1000));
+          result = await send({
+            action: operation.cancel ? "cancelLogin" : "loginStatus",
+            loginId,
+          });
+        } while (result?.kind === "waiting");
+      }
+      if (result?.kind !== "account" && result?.kind !== "canceled") throw new Error();
+      loginId = undefined;
+    } catch {
+      setAuthError(true);
+      if (loginId) await send({ action: "cancelLogin", loginId })?.catch(() => {});
+    } finally {
+      setWaiting(false);
+      await Promise.all([
+        readAccount("account"),
+        refresh("resetCatalog"),
+        broadcastService
+          .send({ channel: channelName, payload: "account" })
+          .catch(() => setFailure("broadcast")),
+      ]);
+      flow.current = null;
+      setAuthBusy(false);
+    }
+  };
+  const cancel = () => {
+    if (flow.current) flow.current.cancel = true;
+  };
+  return {
+    version,
+    catalog,
+    change,
+    pending,
+    failure,
+    account,
+    authenticate,
+    authBusy,
+    authError,
+    waiting,
+    cancel,
+  };
 }

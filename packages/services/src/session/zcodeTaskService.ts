@@ -656,6 +656,11 @@ export interface IZCodeTaskService {
     limit?: number;
   }): Promise<ZCodeModelTrajectory>;
 
+  managePairedCodex?(
+    deviceId: string,
+    params: import("@zcode/shared/zcode-protocol-v4").CodexManagementParams,
+  ): Promise<import("@zcode/shared/zcode-protocol-v4").CodexManagementResult>;
+
   manageCodex?(
     params: import("@zcode/shared/zcode-protocol-v4").CodexManagementParams,
   ): Promise<import("@zcode/shared/zcode-protocol-v4").CodexManagementResult>;

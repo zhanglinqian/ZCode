@@ -2090,7 +2090,7 @@ describe("v4 冷恢复（集成：真 sqlite + server + binder）", () => {
     };
   }
 
-  it("撤下原生 Provider 后冷启动，V4 更新 Codex 配置并使用新配置续聊", async () => {
+  it.each(["high", "low"])("撤下原生 Provider 后冷启动，V4 更新 Codex 配置并使用新配置续聊（%s）", async (effort) => {
     const dbPath = join(tempRoot, "sessions.db");
     const requestPath = join(tempRoot, "codex-requests.jsonl");
     const script = join(tempRoot, "codex.cjs");
@@ -2098,7 +2098,7 @@ describe("v4 冷恢复（集成：真 sqlite + server + binder）", () => {
     const prompt = "CX06 冷启动后继续 Codex";
     const answer = "CX06_CODEX_COLD_CONTINUED";
     const codex = { kind: "codex", modelId: "gpt-fixture", reasoningEffort: "medium" };
-    const updatedCodex = { kind: "codex", modelId: "gpt-fixture-updated", reasoningEffort: "high" };
+    const updatedCodex = { kind: "codex", modelId: "gpt-fixture-updated", reasoningEffort: effort };
     const originalSelection = {
       providerId: "glm",
       modelId: "glm-4.6",
@@ -2158,7 +2158,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params } = JSON.parse(line);
   if (id === undefined) return;
   appendFileSync(${JSON.stringify(requestPath)}, JSON.stringify({ method, params }) + "\\n");
-  if (method === "thread/start") send({ id, result: { thread: { id: "cold-thread" } } });
+  if (method === "model/list") send({ id, result: { nextCursor: null, data: [{
+    id: "gpt-fixture-updated", defaultReasoningEffort: "medium",
+    supportedReasoningEfforts: ["low", "medium", "high"].map(reasoningEffort => ({ reasoningEffort })),
+  }] } });
+  else if (method === "thread/start") send({ id, result: { thread: { id: "cold-thread" } } });
   else if (method === "turn/start") {
     send({ id, result: { turn: { id: "cold-turn" } } });
     send({ method: "item/agentMessage/delta", params: { itemId: "answer", delta: ${JSON.stringify(answer)} } });
