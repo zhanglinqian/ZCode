@@ -1,4 +1,3 @@
-import { resolveZCodeDataRootDir } from "@zcode/shared/node";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { homedir } from "node:os";
@@ -10,7 +9,7 @@ import { z } from "zod";
 import { createEngineManager } from "./engine-manager.js";
 import { dshVersion, stageDsh } from "./dsh-install.js";
 import { compatibleNode } from "./dsh-release.js";
-import { hasReceipt, publishSelection, readSelection } from "./runtime-selection.js";
+import { hasReceipt, publishSelection, readSelection, runtimeStore } from "./runtime-selection.js";
 
 const activation = z
   .object({
@@ -70,7 +69,7 @@ export function createDshManager(root: string, node: string, exclusiveRemoval?: 
           return publishSelection(root, before, before.previous, key, "dsh");
         }
         if (key !== "install:" + dshVersion || before.current) throw Error("No approved upgrade");
-        await mkdir(root, { recursive: true });
+        await mkdir(root, { recursive: true, mode: 0o700 });
         const candidate = await stageDsh(node, root);
         const record = activation.parse({
           version: candidate.version,
@@ -113,7 +112,7 @@ function miseNode() {
 }
 
 export function desktopDsh(
-  root = join(resolveZCodeDataRootDir(process.env), "dsh-runtimes", process.platform + "-" + process.arch),
+  root = runtimeStore(process.env, process.platform, process.arch, "dsh"),
   override = process.env.FENJUE_DSH_NODE?.trim(),
 ) {
   const cli = !process.versions.electron && compatibleNode(process.version);

@@ -1,5 +1,5 @@
-import { join } from "node:path";
-import { mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { resolveZCodeDataRootDir } from "@zcode/shared/node";
 import { z } from "zod";
 
@@ -22,11 +22,62 @@ export function runtimeStore(
   env = process.env,
   platform = process.platform,
   arch: string = process.arch,
+  engine: "codex" | "dsh" = "codex",
 ) {
-  return join(resolveZCodeDataRootDir(env), "codex-runtimes", platform + "-" + arch);
+  const tools = env.ZCODE_FENJUE_TOOLS_ROOT;
+  const target = platform + "-" + arch;
+  if (platform === "darwin" && tools && env.ZCODE_CODEX_LICENSE_PATH?.trim()) {
+    if (!isAbsolute(tools)) throw Error("Invalid Fen Jue Tools directory");
+    return join(tools, engine === "codex" ? "codex" : "deepseek-harness", target);
+  }
+  return join(resolveZCodeDataRootDir(env), engine + "-runtimes", target);
 }
 
-export async function readSelection(root: string, engine: "codex" | "dsh" = "codex") {
+type Engine = "codex" | "dsh";
+
+async function migrateStore(root: string, engine: Engine, tools: string) {
+  for (const dir of [tools, dirname(root), root]) {
+    const info = await lstat(dir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (info && (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o022)))
+      throw Error("Unsafe Fen Jue Tools directory");
+  }
+  const existing = await loadSelection(root, engine);
+  if (existing.generation) return existing;
+  const legacy = join(resolveZCodeDataRootDir(process.env), engine + "-runtimes", "darwin-" + process.arch);
+  const before = await loadSelection(legacy, engine);
+  if (!before.generation) return existing;
+  await mkdir(dirname(root), { recursive: true, mode: 0o700 });
+  const stage = await mkdtemp(join(dirname(root), ".migration-"));
+  try {
+    for (const name of new Set([before.current, before.previous, "selection-" + before.generation])) {
+      if (!name) continue;
+      const source = join(legacy, name);
+      if (!(await lstat(source)).isDirectory()) throw Error("Invalid legacy runtime");
+      await cp(source, join(stage, name), { recursive: true, verbatimSymlinks: true });
+    }
+    // 同一台机器多个窗口可能同时迁移，只接受已完整发布的选择。
+    await rename(stage, root).catch(async (error: NodeJS.ErrnoException) => {
+      if (!["EEXIST", "ENOTEMPTY"].includes(error.code ?? "") ||
+          !(await loadSelection(root, engine)).generation) throw error;
+    });
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
+}
+
+export async function readSelection(root: string, engine: Engine = "codex") {
+  const tools = process.env.ZCODE_FENJUE_TOOLS_ROOT;
+  if (tools && process.platform === "darwin" && process.env.ZCODE_CODEX_LICENSE_PATH?.trim() &&
+      root === runtimeStore(process.env, process.platform, process.arch, engine)) {
+    const existing = await migrateStore(root, engine, tools);
+    if (existing) return existing;
+  }
+  return loadSelection(root, engine);
+}
+
+async function loadSelection(root: string, engine: Engine) {
   let generation = 0;
   try {
     for (const name of await readdir(root)) {

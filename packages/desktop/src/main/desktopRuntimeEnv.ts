@@ -635,6 +635,10 @@ export function buildHostProcessEnv(hostProcessLocalEnv: Record<string, string>)
     // inheritedEnv 从 .env 通用变量补齐 ZCode/ZAI 链接，未覆盖时统一使用线上默认值。
     ZCODE_ENV,
     // 内置目录由目标端 Main 所有；不能根据 workspace 或手机请求选择可执行文件。
+    ZCODE_FENJUE_TOOLS_ROOT:
+      isFenJuePackagedRuntime && process.platform === "darwin"
+        ? resolve(process.resourcesPath, "../../..", "Fen Jue Tools")
+        : "",
     ZCODE_CODEX_BUNDLE_ROOT:
       isFenJuePackagedRuntime && (!bundledCodexRoot || !existsSync(bundledCodexRoot))
         ? ""

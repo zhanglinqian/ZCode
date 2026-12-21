@@ -82,3 +82,32 @@ it("旧外部绑定保留受管选择和代次，不解析外部入口", async (
     expect(await readSelection(root, engine)).toEqual({ current, previous: null, generation: 3 });
   }
 });
+
+it.runIf(process.platform === "darwin")("应用同级工具目录迁移旧选择，保留回滚和原件", async () => {
+  const { runtimeStore } = await import("../src/codex-engine/runtime-selection.js");
+  const { vi } = await import("vitest");
+  const base = await mkdtemp(join(tmpdir(), "tools-"));
+  try {
+    vi.stubEnv("ZCODE_DATA_BASE_DIR", base);
+    vi.stubEnv("ZCODE_FENJUE_TOOLS_ROOT", "");
+    vi.stubEnv("ZCODE_CODEX_LICENSE_PATH", join(base, "license"));
+    for (const engine of ["codex", "dsh"] as const) {
+      vi.stubEnv("ZCODE_FENJUE_TOOLS_ROOT", "");
+      const old = runtimeStore(process.env, "darwin", process.arch, engine);
+      for (const suffix of ["ABC123","XYZ789"]) {
+        const id = engine + "-" + suffix;
+        await mkdir(join(old,id),{recursive:true});
+        await publishSelection(old,await readSelection(old,engine),id,undefined,engine);
+      }
+      const tools = join(base,"Fen Jue Tools");
+      vi.stubEnv("ZCODE_FENJUE_TOOLS_ROOT",tools);
+      const root = runtimeStore(process.env,"darwin",process.arch,engine);
+      expect(root).toBe(join(tools,engine==="codex"?"codex":"deepseek-harness","darwin-"+process.arch));
+      const before = await readSelection(old,engine);
+      expect(await Promise.all([readSelection(root,engine),readSelection(root,engine)])).toEqual([before,before]);
+      await publishSelection(root,before,before.previous,undefined,engine);
+      expect((await readSelection(root,engine)).generation).toBe(3);
+      expect(await readSelection(old,engine)).toEqual(before);
+    }
+  } finally { vi.unstubAllEnvs(); }
+});
