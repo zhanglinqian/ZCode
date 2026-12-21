@@ -4424,6 +4424,7 @@ const enUS: Record<string, string> = {
   "settings.codex.dshBroken": "Unable to verify the installed version",
   "settings.codex.dshNode": "Requires standalone Node.js ^24.22.3 or >=26.13.1.",
   "settings.codex.dshInstall": "Install prerelease",
+  "settings.codex.overview": "Manage engine installations, versions and download sources.",
   "settings.codex.nativeEngine": "Built in",
   "settings.codex.downloadSource": "Download source",
   "settings.codex.sourceauto": "Automatic (mirror first)",

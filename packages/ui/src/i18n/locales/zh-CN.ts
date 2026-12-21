@@ -4107,6 +4107,7 @@ const zhCN: Record<string, string> = {
   "settings.codex.dshBroken": "无法验证已安装版本",
   "settings.codex.dshNode": "需要兼容的独立 Node.js（24.22.3 至 24.x 或 ≥26.13.1）。",
   "settings.codex.dshInstall": "安装预发布版",
+  "settings.codex.overview": "管理执行引擎的安装、版本和下载源。",
   "settings.codex.nativeEngine": "内置",
   "settings.codex.downloadSource": "下载源",
   "settings.codex.sourceauto": "自动（国内镜像优先）",

@@ -21,19 +21,24 @@ describe("本机 Codex CLI 管理", () => {
     expect(await $('[data-testid="codex-target-peer"]').isExisting()).toBe(false);
     const source = $('[data-testid="engine-source"]');
     await source.waitForDisplayed();
+    await clickTestIdByDom("engine-native");
+    await $('[data-testid="native-detail"]').waitForDisplayed();
+    await clickTestIdByDom("engine-dsh");
     const dsh = $('[data-testid="dsh-engine"]');
     await dsh.waitForDisplayed();
     expect(await $('[data-testid="external-dsh"]').isExisting()).toBe(false);
     expect(await $('[data-testid="external-codex"]').isExisting()).toBe(false);
-    expect(await dsh.getText()).toContain("DeepSeek Harness");
+    expect(await $('[data-testid="engine-dsh"]').getText()).toContain("DeepSeek Harness");
     expect(await dsh.getAttribute("data-state")).toBe("missing");
     const installDsh = process.env.FENJUE_E2E_DSH_INSTALL === "1";
     if (installDsh) {
       const install = dsh.$("button");
       await install.waitForEnabled({timeout:10000});
       await install.click();
+      await dsh.$('[role="status"]').waitForDisplayed();
       await browser.waitUntil(async () => (await dsh.getAttribute("data-state")) === "installed", {timeout:180000,interval:1000});
     }
+    await clickTestIdByDom("engine-codex");
     const original = await source.getValue();
     await source.selectByAttribute("value", "official");
     await clickTestIdByDom("engine-save");
