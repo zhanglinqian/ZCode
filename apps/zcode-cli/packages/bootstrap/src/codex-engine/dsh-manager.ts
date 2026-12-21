@@ -59,7 +59,7 @@ export function createDshManager(root: string, node: string, exclusiveRemoval?: 
       committed: (generation, key) => hasReceipt(root, generation, key, "dsh"),
       async apply(generation, key) {
         const before = await readSelection(root, "dsh");
-        if (before.generation !== generation) throw Error("Stale generation");
+        if (before.external || before.generation !== generation) throw Error("Stale generation");
         if (key === "uninstall") {
           if (!before.current || !exclusiveRemoval) throw Error("Exclusive removal required");
           return exclusiveRemoval(() => publishSelection(root, before, null, key, "dsh"));
@@ -132,11 +132,24 @@ export function desktopDsh(
     }
   }
   return {
+    async compatibleExecutable() {
+      if (!(await ready())) throw Error("Compatible Node required");
+      return node;
+    },
     async status() {
       const nodeReady = await ready();
       const base = { candidate: dshVersion, nodeReady };
       try {
-        const {current,generation} = await readSelection(root,"dsh");
+        const {current,generation,external} = await readSelection(root,"dsh");
+        if(external){
+          try {
+            if(nodeReady) {
+              await (await import("./external-runtime.js")).verifyExternal("dsh",external);
+              return {...base,generation,state:"installed" as const,version:external.version};
+            }
+          } catch { /* 外部入口变化时保留代次，允许解除绑定。 */ }
+          return {...base,generation,state:"broken" as const};
+        }
         if (!current) return {...base,generation,state:"missing" as const};
         const status = nodeReady && manager ? await manager.status("dsh") : undefined;
         if (status?.active) return {...base,generation:status.generation,state:"installed" as const,version:status.active.version};
@@ -147,6 +160,8 @@ export function desktopDsh(
     },
     async runtime() {
       if (!manager || !(await ready())) throw Error("DeepSeek Harness requires compatible Node.js");
+      const {external} = await readSelection(root,"dsh");
+      if(external) return {node,entry:(await (await import("./external-runtime.js")).verifyExternal("dsh",external)).entry};
       const {active} = await manager.status("dsh");
       if (!active) throw Error("DeepSeek Harness is not installed");
       return {node,entry:active.entry};

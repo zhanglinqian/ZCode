@@ -70,3 +70,54 @@ it("rejects unverified Node without executing it", async () => {
   expect(await verifiedNode(import.meta.filename)).toBe(false);
   expect(await verifiedNode(join(tmpdir(), "absent-node-26"))).toBe(false);
 });
+
+it("外部选择保留受管历史，拒绝过期请求和入口变动", async () => {
+  const {bindExternal, verifyExternal} = await import("../src/codex-engine/external-runtime.js");
+  const {writeFile} = await import("node:fs/promises");
+  const root = await mkdtemp(join(tmpdir(),"external-"));
+  const pkg = join(root,"node_modules/@deepseek-ai/dsh");
+  await mkdir(join(pkg,"lib"),{recursive:true});
+  const entry = join(pkg,"lib/bin.js");
+  await writeFile(entry,'process.stdout.write("0.3.0-rc.4")');
+  await writeFile(join(pkg,"package.json"),JSON.stringify({name:"@deepseek-ai/dsh",version:"0.3.0-rc.4"}));
+  await publishSelection(root,await readSelection(root,"dsh"),"dsh-ABC123",undefined,"dsh");
+  await bindExternal(root,"dsh",1,root,process.execPath);
+  const active = await readSelection(root,"dsh");
+  expect(active.current).toBe("dsh-ABC123");
+  await expect(bindExternal(root,"dsh",1,null)).rejects.toThrow();
+  await writeFile(entry,"// changed");
+  await expect(verifyExternal("dsh",active.external!)).rejects.toThrow();
+  await bindExternal(root,"dsh",2,null);
+  expect((await readSelection(root,"dsh")).external).toBeUndefined();
+});
+
+it.runIf(process.platform === "darwin" && process.arch === "arm64")(
+  "Codex 外部 npm 平台包只在显式绑定后使用，撤销后恢复原解析规则",
+  async () => {
+    const { bindExternal } = await import("../src/codex-engine/external-runtime.js");
+    const { resolveCodexRuntime } = await import("../src/codex-engine/runtime.js");
+    const { runtimeStore } = await import("../src/codex-engine/runtime-selection.js");
+    const { writeFile, realpath } = await import("node:fs/promises");
+    const base = await mkdtemp(join(tmpdir(), "codex-external-"));
+    const env = { ZCODE_DATA_BASE_DIR: base, ZCODE_CODEX_LICENSE_PATH: join(base, "LICENSE") };
+    const root = runtimeStore(env);
+    const pkg = join(base, "node_modules/@openai/codex");
+    const vendor = join(pkg, "node_modules/@openai/codex-darwin-arm64");
+    const bin = join(vendor, "vendor/aarch64-apple-darwin/bin");
+    await mkdir(bin, { recursive: true });
+    const manifest = (version: string) => JSON.stringify({ name: "@openai/codex", version });
+    await writeFile(join(pkg, "package.json"), manifest("0.144.6"));
+    await expect(bindExternal(root, "codex", 0, base)).rejects.toThrow("Unsupported Codex");
+    await writeFile(join(pkg, "package.json"), manifest("0.179.0"));
+    await writeFile(join(vendor, "package.json"), manifest("0.179.0-darwin-arm64"));
+    const executable = join(bin, "codex");
+    await writeFile(executable, "#!/bin/sh\necho codex-cli 0.179.0\n", { mode: 0o700 });
+    await expect(resolveCodexRuntime({ env })).rejects.toThrow("not installed");
+    await bindExternal(root, "codex", 0, pkg);
+    expect(await resolveCodexRuntime({ env })).toMatchObject({
+      external: true, executable: await realpath(executable),
+    });
+    await bindExternal(root, "codex", 1, null);
+    await expect(resolveCodexRuntime({ env })).rejects.toThrow("not installed");
+  },
+);

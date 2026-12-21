@@ -173,6 +173,7 @@ export async function installCodexRuntime(
   const store = runtimeStore();
   await mkdir(store, { recursive: true, mode: 0o700 });
   const before = await readSelection(store);
+  if (before.external) throw Error("External runtime active");
   if (expected !== undefined && before.generation !== expected)
     throw new Error("Stale Codex selection");
   const archive = await downloadCodexArchive(version, store, { signal, source });
@@ -193,6 +194,7 @@ export async function rollbackCodexRuntime(expected?: number, receipt?: string) 
   const bundle = desktopBundle();
   const store = runtimeStore();
   const before = await readSelection(store);
+  if (before.external) throw Error("External runtime active");
   if (expected !== undefined && before.generation !== expected)
     throw new Error("Stale Codex selection");
   if (!before.generation || (!before.previous && !bundle))

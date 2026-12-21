@@ -20,3 +20,12 @@ it.runIf(process.env.FENJUE_TEST_DSH_REOPEN === "1")("独立进程重新读取�
     kind:"settings",dsh:{state:"installed",generation:1,version:"0.3.0-rc.4",nodeReady:true}
   });
 });
+
+it.runIf(process.env.FENJUE_TEST_EXTERNAL_DSH)("通过管理桥绑定已有 npm 安装", async () => {
+  const before = await manageEngineSettings({action:"settings"});
+  expect(before).toMatchObject({kind:"settings",dsh:{generation:0,state:"missing"}});
+  const result = codexManagementResultSchema.parse(await manageEngineSettings({
+    action:"externalRuntime",engine:"dsh",expected:0,directory:process.env.FENJUE_TEST_EXTERNAL_DSH!,
+  }));
+  expect(result).toMatchObject({kind:"settings",dsh:{generation:1,state:"installed"}});
+});

@@ -113,6 +113,7 @@ const engineSource = z.union([
   z.object({mode:z.literal("custom"),url:z.string().max(2048)}).strict(),
 ]);
 export const codexManagementParamsSchema = z.union([
+  z.object({action:z.literal("externalRuntime"),engine:z.enum(["codex","dsh"]),expected:generation,directory:z.string().min(1).max(4096).nullable()}).strict(),
   z.object({action:z.literal("dshInstall"),generation,version:z.string().min(1).max(64)}).strict(),
   z.object({action:z.enum(["settings","candidate"])}).strict(),
   z.object({action:z.literal("sourceSave"),expected:generation,source:engineSource}).strict(),
@@ -127,7 +128,7 @@ export const codexManagementParamsSchema = z.union([
 ]);
 export type CodexManagementParams = z.infer<typeof codexManagementParamsSchema>;
 export const codexManagementResultSchema = z.discriminatedUnion("kind", [
-  z.object({kind:z.literal("settings"),dsh:z.object({state:z.enum(["missing","installed","broken"]),generation,candidate:z.string(),nodeReady:z.boolean(),version:z.string().optional()}).strict().optional(),source:engineSource,revision:generation,selection:generation,missing:z.boolean(),rollback:z.boolean(),migration:z.boolean(),candidate:z.string().optional(),mirrorOnly:z.boolean().optional()}).strict(),
+  z.object({kind:z.literal("settings"),external:z.object({codex:z.string().optional(),dsh:z.string().optional(),codexCandidate:z.string().optional(),dshCandidate:z.string().optional()}).strict().optional(),dsh:z.object({state:z.enum(["missing","installed","broken"]),generation,candidate:z.string(),nodeReady:z.boolean(),version:z.string().optional()}).strict().optional(),source:engineSource,revision:generation,selection:generation,missing:z.boolean(),rollback:z.boolean(),migration:z.boolean(),candidate:z.string().optional(),mirrorOnly:z.boolean().optional()}).strict(),
   z.object({kind:z.literal("probe"),ok:z.boolean(),stage:z.enum(["network","package","signature","archive"])}).strict(),
   z.object({kind:z.literal("account"),auth:z.enum(["none","chatgpt","apiKey","amazonBedrock","gcp"]),email:z.string().optional(),plan:z.string().optional()}).strict(),
   z.object({kind:z.literal("login"),loginId,url:z.string().url()}).strict(),

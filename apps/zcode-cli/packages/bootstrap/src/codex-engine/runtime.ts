@@ -27,6 +27,7 @@ export async function resolveCodexRuntime(
   executable: string;
   additionalPath?: string;
   managed?: boolean;
+  external?: boolean;
   generation?: number;
 }> {
   const env = input.env ?? process.env;
@@ -38,7 +39,11 @@ export async function resolveCodexRuntime(
   const platform = input.platform ?? process.platform;
   const arch = input.arch ?? process.arch;
   const store = runtimeStore(env, platform, arch);
-  const { current, generation } = await readSelection(store);
+  const { current, generation, external } = await readSelection(store);
+  if (external) {
+    const {entry} = await (await import("./external-runtime.js")).verifyExternal("codex",external);
+    return { executable:entry, external:true, additionalPath:resolve(entry,"../../codex-path") };
+  }
   if (!current && !root) throw new Error("Codex not installed");
   if (!current) return { ...(await resolveBundle(root!, platform, arch)), generation };
   return {
