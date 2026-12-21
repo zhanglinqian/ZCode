@@ -348,5 +348,5 @@ export type {
 } from "./model-catalog.js";
 
 export { createCodexAccount } from "./account.js";
-export { changeCodexRuntime } from "./runtime-management.js";
+export { changeCodexRuntime, manageEngineSettings } from "./runtime-management.js";
 export { readCodexVersion } from "./runtime-info.js";

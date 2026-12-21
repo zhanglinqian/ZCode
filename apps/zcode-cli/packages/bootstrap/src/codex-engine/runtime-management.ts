@@ -1,4 +1,5 @@
-import { latestSource, readSource } from "./engine-source.js";
+import { probeCodexSource } from "./runtime-archive.js";
+import { latestSource, readSource, saveSource } from "./engine-source.js";
 import type { CodexManagementParams, CodexManagementResult } from "@zcode/shared/zcode-protocol-v4";
 import { readCodexVersion } from "./runtime-info.js";
 import { installCodexRuntime, rollbackCodexRuntime } from "./runtime-install.js";
@@ -100,5 +101,62 @@ export async function changeCodexRuntime(
       kind: "error",
       reason: params.action === "install" ? "installFailed" : "rollbackFailed",
     };
+  }
+}
+
+export async function manageEngineSettings(
+  params: CodexManagementParams,
+): Promise<CodexManagementResult> {
+  try {
+    if (params.action === "sourceProbe") {
+      const { ok, stage } = await probeCodexSource(params.source, "0.179.0");
+      if (
+        stage === "network" ||
+        stage === "package" ||
+        stage === "signature" ||
+        stage === "archive"
+      )
+        return { kind: "probe", ok, stage };
+      return { kind: "error", reason: "registry" };
+    }
+    if (params.action === "sourceSave") {
+      try {
+        await saveSource(params.source, params.expected);
+      } catch {
+        return {
+          kind: "error",
+          reason: (await readSource()).generation !== params.expected ? "changed" : "registry",
+        };
+      }
+    }
+    const { generation: revision, ...source } = await readSource();
+    const { current, previous, generation: selection } = await readSelection(runtimeStore());
+    const managed =
+      !!process.env.ZCODE_CODEX_LICENSE_PATH?.trim() && !process.env.ZCODE_CODEX_BIN?.trim();
+    const bundle = !!process.env.ZCODE_CODEX_BUNDLE_ROOT?.trim();
+    const state = {
+      kind: "settings",
+      source,
+      revision,
+      selection,
+      missing: managed && !bundle && !current,
+      rollback: !!current && (!!previous || bundle),
+      migration: managed && bundle && !current,
+    } as const;
+    if (params.action !== "candidate") return state;
+    const { value, mirrorOnly } = await latestSource(source, "@openai/codex");
+    if (
+      !value ||
+      typeof value !== "object" ||
+      !("name" in value) ||
+      value.name !== "@openai/codex" ||
+      !("version" in value) ||
+      typeof value.version !== "string" ||
+      !["0.178.0", "0.179.0"].includes(value.version)
+    )
+      return { kind: "error", reason: "registry" };
+    return { ...state, candidate: value.version, mirrorOnly };
+  } catch {
+    return { kind: "error", reason: "registry" };
   }
 }

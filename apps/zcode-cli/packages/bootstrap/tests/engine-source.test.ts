@@ -85,3 +85,23 @@ it("does not retry a cancelled operation", async () => {
   ).rejects.toThrow();
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+it("按本机管理协议保存配置并拒绝旧代次", async () => {
+  const { manageEngineSettings } = await import("../src/codex-engine/runtime-management.js");
+  const root = await mkdtemp(join(tmpdir(), "settings-"));
+  vi.stubEnv("ZCODE_DATA_BASE_DIR", root);
+  try {
+    expect(
+      await manageEngineSettings({
+        action: "sourceSave",
+        expected: 0,
+        source: { mode: "official" },
+      }),
+    ).toMatchObject({ kind: "settings", source: { mode: "official" }, revision: 1 });
+    expect(
+      await manageEngineSettings({ action: "sourceSave", expected: 0, source: { mode: "auto" } }),
+    ).toEqual({ kind: "error", reason: "changed" });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

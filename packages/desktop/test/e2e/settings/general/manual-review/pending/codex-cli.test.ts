@@ -19,6 +19,20 @@ describe("本机 Codex CLI 管理", () => {
     await clickTestIdByDom(testId(TID_SETTINGS_SECTION_NAV, "codexCli"));
     expect(await $('[data-testid="codex-target-local"]').getAttribute("aria-pressed")).toBe("true");
     expect(await $('[data-testid="codex-target-peer"]').isExisting()).toBe(false);
+    const source = $('[data-testid="engine-source"]');
+    await source.waitForDisplayed();
+    const original = await source.getValue();
+    await source.selectByAttribute("value", "official");
+    await clickTestIdByDom("engine-save");
+    await $('[data-testid="engine-saved"]').waitForDisplayed();
+    await clickTestIdByDom(TID_SETTINGS_BACK_BUTTON);
+    await clickTestIdByDom(TID_TASK_SETTINGS_BUTTON);
+    await clickTestIdByDom(testId(TID_SETTINGS_SECTION_NAV, "codexCli"));
+    await source.waitForDisplayed();
+    expect(await source.getValue()).toBe("official");
+    await source.selectByAttribute("value", original);
+    await clickTestIdByDom("engine-save");
+    await $('[data-testid="engine-saved"]').waitForDisplayed();
     const account = $('[data-testid="codex-account"]');
     await browser.waitUntil(async () => (await account.getAttribute("data-auth")) === "none", {
       timeout: 30000,

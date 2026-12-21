@@ -240,6 +240,7 @@ export function useCodexManagement(peer?: CodexPeer) {
     if (flow.current) flow.current.cancel = true;
   };
   return {
+    request,
     version,
     catalog,
     change,

@@ -1,4 +1,5 @@
-import { useState } from "react";
+import type { CodexManagementParams, CodexManagementResult } from "@zcode/shared/zcode-protocol-v4";
+import { useState, useEffect } from "react";
 import { Input } from "@/components/ui/input.js";
 import { useCodexModelPreferences } from "@/hooks/useCodexModelPreferences.js";
 import { Button } from "@/components/ui/button.js";
@@ -55,6 +56,7 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
   const { intl } = useZCodeIntl();
   const t = (key: string) => intl.formatMessage({ id: `settings.codex.${key}` });
   const {
+    request,
     version,
     catalog,
     change,
@@ -70,6 +72,58 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
   const identity = account.result?.kind === "account" ? account.result : undefined;
   const [confirmLogout, setConfirmLogout] = useState(false);
   const runtime = version.result?.kind === "version" ? version.result : undefined;
+  type Settings = Extract<CodexManagementResult, { kind: "settings" }>;
+  const [settings, setSettings] = useState<Settings>();
+  const [mode, setMode] = useState<Settings["source"]["mode"]>("auto");
+  const [url, setUrl] = useState("");
+  const [notice, setNotice] = useState("");
+  const [working, setWorking] = useState(false);
+  useEffect(() => {
+    if (peer) return;
+    let active = true;
+    void request({ action: "settings" })
+      .then((data) => {
+        if (!active) return;
+        if (data?.kind !== "settings") {
+          setNotice("unsupported");
+          return;
+        }
+        setSettings(data);
+        setMode(data.source.mode);
+        setUrl(data.source.mode === "custom" ? data.source.url : "");
+      })
+      .catch(() => {
+        if (active) setNotice("unsupported");
+      });
+    return () => {
+      active = false;
+    };
+  }, [peer, request, runtime?.generation]);
+  const draft = mode === "custom" ? ({ mode, url: url.trim() } as const) : { mode };
+  const dirty =
+    settings &&
+    (mode !== settings.source.mode ||
+      (settings.source.mode === "custom" && url.trim() !== settings.source.url));
+  async function configure(params: CodexManagementParams) {
+    setWorking(true);
+    setNotice("");
+    try {
+      const data = await request(params);
+      if (data?.kind === "settings") {
+        setSettings(data);
+        if (params.action === "sourceSave") {
+          setNotice("saved");
+          await version.read("version");
+        }
+      } else if (data?.kind === "probe") setNotice(data.ok ? "reachable" : "probe" + data.stage);
+      else setNotice(data?.kind === "error" ? data.reason : "unsupported");
+    } catch {
+      setNotice("registry");
+    } finally {
+      setWorking(false);
+    }
+  }
+  const missing = !runtime && settings?.missing;
   const release = runtime?.release;
   const result = catalog.result?.kind === "catalog" ? catalog.result : undefined;
   const list = result?.catalog;
@@ -81,6 +135,74 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
   const failure = catalog.error ?? result?.failure;
   return (
     <div className="space-y-6">
+      {!peer && (
+        <div className="space-y-3">
+          <p>ZCode CLI · {t("nativeEngine")}</p>
+          {settings && (
+            <fieldset
+              disabled={working || !!pending || version.busy}
+              className="space-y-2 rounded-xl border border-border p-4"
+            >
+              <legend>{t("downloadSource")}</legend>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label={t("downloadSource")}
+                  className="rounded-md border border-border bg-background px-2 py-1"
+                  data-testid="engine-source"
+                  value={mode}
+                  onChange={(e) => {
+                    setMode(e.target.value as typeof mode);
+                    setNotice("");
+                  }}
+                >
+                  {(["auto", "mirror", "official", "custom"] as const).map((x) => (
+                    <option key={x} value={x}>
+                      {t("source" + x)}
+                    </option>
+                  ))}
+                </select>
+                {mode === "custom" && (
+                  <Input
+                    aria-label={t("sourcecustom")}
+                    value={url}
+                    placeholder="https://registry.example.org/npm/"
+                    onChange={(e) => {
+                      setUrl(e.target.value);
+                      setNotice("");
+                    }}
+                  />
+                )}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void configure({ action: "sourceProbe", source: draft })}
+                >
+                  {t("probe")}
+                </Button>
+                <Button
+                  size="sm"
+                  data-testid="engine-save"
+                  onClick={() =>
+                    void configure({
+                      action: "sourceSave",
+                      source: draft,
+                      expected: settings.revision,
+                    })
+                  }
+                >
+                  {t("saveSource")}
+                </Button>
+              </div>
+            </fieldset>
+          )}
+          {notice && (
+            <p role="status" data-testid={notice === "saved" ? "engine-saved" : undefined}>
+              {t(notice)}
+            </p>
+          )}
+        </div>
+      )}
+      <h3 className="text-ui-base font-semibold">Codex CLI</h3>
       <p className="text-remote-foreground-muted">
         {t(peer ? "pairedDescription" : "description")}
       </p>
@@ -91,12 +213,41 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
             data-testid="codex-check"
             variant="outline"
             size="sm"
-            disabled={version.busy || !!pending || authBusy}
-            onClick={() => void version.read("check")}
+            disabled={version.busy || !!pending || authBusy || working || dirty}
+            onClick={() =>
+              missing ? void configure({ action: "candidate" }) : void version.read("check")
+            }
           >
             {t(version.busy ? "loading" : "check")}
           </Button>
         </div>
+        {missing && settings && (
+          <div className="space-y-2">
+            <p>
+              {t("missing")} {settings.candidate}
+            </p>
+            {settings.mirrorOnly ? (
+              <p>{t("mirrorOnly")}</p>
+            ) : (
+              settings.candidate && (
+                <Button
+                  size="sm"
+                  disabled={dirty || working || !!pending}
+                  onClick={() =>
+                    void change({
+                      action: "install",
+                      generation: settings.selection,
+                      version: settings.candidate!,
+                    })
+                  }
+                >
+                  {t("install")} {settings.candidate}
+                </Button>
+              )
+            )}
+            {pending && <p role="status">{t("installing")}</p>}
+          </div>
+        )}
         {runtime && (
           <p data-testid="codex-version">
             {runtime.version} · {t(runtime.source)}
@@ -124,7 +275,7 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
               <Button
                 size="sm"
                 data-testid="codex-install"
-                disabled={!!pending || authBusy || version.busy}
+                disabled={!!pending || authBusy || version.busy || working || dirty}
                 onClick={() =>
                   void change({
                     action: "install",
@@ -136,12 +287,30 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
                 {t(runtime.source === "managed" ? "upgrade" : "install")}
               </Button>
             )}
-            {runtime.source === "managed" && (
+            {settings?.migration &&
+              runtime.source === "bundle" &&
+              runtime.version === "0.171.0-alpha.13.2" && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={dirty || working || !!pending || authBusy || version.busy}
+                  onClick={() =>
+                    void change({
+                      action: "install",
+                      generation: runtime.generation!,
+                      version: runtime.version,
+                    })
+                  }
+                >
+                  {t("migrate")} {runtime.version}
+                </Button>
+              )}
+            {runtime.source === "managed" && (peer || settings?.rollback) && (
               <Button
                 size="sm"
                 variant="outline"
                 data-testid="codex-rollback"
-                disabled={!!pending || authBusy || version.busy}
+                disabled={!!pending || authBusy || version.busy || working || dirty}
                 onClick={() => void change({ action: "rollback", generation: runtime.generation! })}
               >
                 {t("rollback")}
@@ -153,213 +322,224 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
           </div>
         )}
         {changeError && <p role="alert">{t(changeError)}</p>}
-        {version.error && <p role="alert">{t(version.error)}</p>}
-        <p className="text-remote-foreground-muted">{t("bundled")}</p>
+        {!missing && version.error && <p role="alert">{t(version.error)}</p>}
+        {runtime?.source === "bundle" && (
+          <p className="text-remote-foreground-muted">{t("bundled")}</p>
+        )}
       </section>
-      {!peer && (
-        <section
-          className="space-y-3 rounded-xl border border-border p-4"
-          data-testid="codex-account"
-          data-auth={identity?.auth}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-ui-base font-medium">{t("account")}</h3>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={account.busy || authBusy || !!pending}
-              onClick={() => {
-                setConfirmLogout(false);
-                void account.read("account");
-              }}
+      {!missing && (
+        <>
+          {!peer && (
+            <section
+              className="space-y-3 rounded-xl border border-border p-4"
+              data-testid="codex-account"
+              data-auth={identity?.auth}
             >
-              {t(account.busy ? "loading" : "reloadAccount")}
-            </Button>
-          </div>
-          {identity && (
-            <p className="break-all">
-              {identity.auth === "none"
-                ? t("none")
-                : identity.auth === "chatgpt"
-                  ? "ChatGPT"
-                  : identity.auth === "apiKey"
-                    ? "API Key"
-                    : identity.auth}{" "}
-              {identity.email}
-            </p>
-          )}
-          {identity?.auth === "chatgpt" && (
-            <p>
-              {t("plan")} {identity.plan === "unknown" ? t("unknown") : identity.plan}
-            </p>
-          )}
-          {waiting ? (
-            <div className="flex items-center gap-2" role="status">
-              {t("waiting")}
-              <Button size="sm" variant="outline" onClick={cancel}>
-                {t("cancel")}
-              </Button>
-            </div>
-          ) : identity?.auth === "none" ? (
-            <Button
-              size="sm"
-              data-testid="codex-login"
-              disabled={authBusy || account.busy || !!pending}
-              onClick={() => void authenticate("login")}
-            >
-              {t("login")}
-            </Button>
-          ) : (
-            identity && (
-              <div className="flex flex-wrap items-center gap-2">
-                {confirmLogout && <p className="w-full">{t("logoutWarning")}</p>}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-ui-base font-medium">{t("account")}</h3>
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={authBusy || account.busy || !!pending}
+                  disabled={account.busy || authBusy || !!pending}
                   onClick={() => {
-                    if (!confirmLogout) return setConfirmLogout(true);
                     setConfirmLogout(false);
-                    void authenticate("logout");
+                    void account.read("account");
                   }}
                 >
-                  {t(confirmLogout ? "confirmLogout" : "logout")}
+                  {t(account.busy ? "loading" : "reloadAccount")}
                 </Button>
-                {confirmLogout && (
-                  <Button size="sm" variant="outline" onClick={() => setConfirmLogout(false)}>
+              </div>
+              {identity && (
+                <p className="break-all">
+                  {identity.auth === "none"
+                    ? t("none")
+                    : identity.auth === "chatgpt"
+                      ? "ChatGPT"
+                      : identity.auth === "apiKey"
+                        ? "API Key"
+                        : identity.auth}{" "}
+                  {identity.email}
+                </p>
+              )}
+              {identity?.auth === "chatgpt" && (
+                <p>
+                  {t("plan")} {identity.plan === "unknown" ? t("unknown") : identity.plan}
+                </p>
+              )}
+              {waiting ? (
+                <div className="flex items-center gap-2" role="status">
+                  {t("waiting")}
+                  <Button size="sm" variant="outline" onClick={cancel}>
                     {t("cancel")}
                   </Button>
-                )}
-              </div>
-            )
-          )}
-          {(authError || account.error) && (
-            <p role="alert">{t(account.error ?? "accountFailed")}</p>
-          )}
-        </section>
-      )}
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-ui-base font-medium">
-            {t("models")} ({prefs.visible.length}/{prefs.models.length})
-          </h3>
-          <Button
-            data-testid="codex-refresh"
-            variant="outline"
-            size="sm"
-            disabled={catalog.busy || !!pending || authBusy}
-            onClick={() => void catalog.read("refresh", true)}
-          >
-            {t(catalog.busy ? "loading" : "refresh")}
-          </Button>
-        </div>
-        {failure && <p role="alert">{t(failure)}</p>}
-        {!peer && (
-          <>
-            <p className="text-remote-foreground-muted">{t("preferences")}</p>
-            <form
-              className="flex items-center gap-2"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (!prefs.canAdd(id)) return;
-                const ok = prefs.add(id);
-                save(ok);
-                if (ok) setInput("");
-              }}
-            >
-              <Input
-                data-testid="codex-custom-id"
-                placeholder={t("customId")}
-                aria-label={t("customId")}
-                value={input}
-                onChange={(event) => setInput(event.target.value)}
-              />
-              <Button data-testid="codex-add" type="submit" size="sm" disabled={!prefs.canAdd(id)}>
-                {t("add")}
-              </Button>
-            </form>
-            {id && !prefs.canAdd(id) && <p role="alert">{t("invalidId")}</p>}
-            {saveFailed && <p role="alert">{t("saveFailed")}</p>}
-            {prefs.preferred && (
-              <div className="flex flex-wrap items-center gap-2 break-all">
-                {t("preferred")} {prefs.preferred}
+                </div>
+              ) : identity?.auth === "none" ? (
                 <Button
-                  data-testid="codex-reset-default"
-                  variant="outline"
                   size="sm"
-                  onClick={() => save(prefs.select())}
+                  data-testid="codex-login"
+                  disabled={authBusy || account.busy || !!pending}
+                  onClick={() => void authenticate("login")}
                 >
-                  {t("resetDefault")}
+                  {t("login")}
                 </Button>
-              </div>
-            )}
-          </>
-        )}
-        {list && (
-          <p className="text-remote-foreground-muted">
-            {result?.stale && <strong>{t("stale")} · </strong>}
-            {t(list.source)} · {t("fetched")} {new Date(list.fetchedAt).toLocaleString()}
-          </p>
-        )}
-        <ul
-          data-testid="codex-models"
-          data-fetched={list?.fetchedAt}
-          className="divide-y divide-border rounded-xl border border-border"
-        >
-          {prefs.models.map((model) => (
-            <li
-              data-codex-model={model.id}
-              data-hidden={prefs.hidden.has(model.id)}
-              data-default={prefs.preferred === model.id}
-              key={model.id}
-              className="space-y-1 break-words px-4 py-3"
-            >
-              <p className="font-medium">{model.displayName || model.id}</p>
-              {model.displayName && model.displayName !== model.id && <code>{model.id}</code>}
-              <p className="text-remote-foreground-muted">
-                {t("effort")} {model.reasoningEfforts?.join(" · ") || "—"}
-                {" / "}
-                {t("default")} {model.defaultReasoningEffort ?? "—"}
-              </p>
-              {!peer && (
-                <div className="flex flex-wrap items-center gap-2">
-                  {prefs.preferred === model.id
-                    ? t("preferred")
-                    : !prefs.hidden.has(model.id) && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          data-testid={`codex-default-${model.id}`}
-                          onClick={() => save(prefs.select(model.id))}
-                        >
-                          {t("setDefault")}
-                        </Button>
-                      )}
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    data-testid={`codex-hide-${model.id}`}
-                    disabled={!prefs.hidden.has(model.id) && prefs.visible.length <= 1}
-                    onClick={() => save(prefs.toggle(model.id))}
-                  >
-                    {t(prefs.hidden.has(model.id) ? "show" : "hide")}
-                  </Button>
-                  {prefs.custom.has(model.id) && (
+              ) : (
+                identity && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {confirmLogout && <p className="w-full">{t("logoutWarning")}</p>}
                     <Button
                       size="sm"
                       variant="outline"
-                      data-testid={`codex-remove-${model.id}`}
-                      onClick={() => save(prefs.remove(model.id))}
+                      disabled={authBusy || account.busy || !!pending}
+                      onClick={() => {
+                        if (!confirmLogout) return setConfirmLogout(true);
+                        setConfirmLogout(false);
+                        void authenticate("logout");
+                      }}
                     >
-                      {t("remove")}
+                      {t(confirmLogout ? "confirmLogout" : "logout")}
                     </Button>
-                  )}
-                </div>
+                    {confirmLogout && (
+                      <Button size="sm" variant="outline" onClick={() => setConfirmLogout(false)}>
+                        {t("cancel")}
+                      </Button>
+                    )}
+                  </div>
+                )
               )}
-            </li>
-          ))}
-        </ul>
-      </section>
+              {(authError || account.error) && (
+                <p role="alert">{t(account.error ?? "accountFailed")}</p>
+              )}
+            </section>
+          )}
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-ui-base font-medium">
+                {t("models")} ({prefs.visible.length}/{prefs.models.length})
+              </h3>
+              <Button
+                data-testid="codex-refresh"
+                variant="outline"
+                size="sm"
+                disabled={catalog.busy || !!pending || authBusy}
+                onClick={() => void catalog.read("refresh", true)}
+              >
+                {t(catalog.busy ? "loading" : "refresh")}
+              </Button>
+            </div>
+            {failure && <p role="alert">{t(failure)}</p>}
+            {!peer && (
+              <>
+                <p className="text-remote-foreground-muted">{t("preferences")}</p>
+                <form
+                  className="flex items-center gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (!prefs.canAdd(id)) return;
+                    const ok = prefs.add(id);
+                    save(ok);
+                    if (ok) setInput("");
+                  }}
+                >
+                  <Input
+                    data-testid="codex-custom-id"
+                    placeholder={t("customId")}
+                    aria-label={t("customId")}
+                    value={input}
+                    onChange={(event) => setInput(event.target.value)}
+                  />
+                  <Button
+                    data-testid="codex-add"
+                    type="submit"
+                    size="sm"
+                    disabled={!prefs.canAdd(id)}
+                  >
+                    {t("add")}
+                  </Button>
+                </form>
+                {id && !prefs.canAdd(id) && <p role="alert">{t("invalidId")}</p>}
+                {saveFailed && <p role="alert">{t("saveFailed")}</p>}
+                {prefs.preferred && (
+                  <div className="flex flex-wrap items-center gap-2 break-all">
+                    {t("preferred")} {prefs.preferred}
+                    <Button
+                      data-testid="codex-reset-default"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => save(prefs.select())}
+                    >
+                      {t("resetDefault")}
+                    </Button>
+                  </div>
+                )}
+              </>
+            )}
+            {list && (
+              <p className="text-remote-foreground-muted">
+                {result?.stale && <strong>{t("stale")} · </strong>}
+                {t(list.source)} · {t("fetched")} {new Date(list.fetchedAt).toLocaleString()}
+              </p>
+            )}
+            <ul
+              data-testid="codex-models"
+              data-fetched={list?.fetchedAt}
+              className="divide-y divide-border rounded-xl border border-border"
+            >
+              {prefs.models.map((model) => (
+                <li
+                  data-codex-model={model.id}
+                  data-hidden={prefs.hidden.has(model.id)}
+                  data-default={prefs.preferred === model.id}
+                  key={model.id}
+                  className="space-y-1 break-words px-4 py-3"
+                >
+                  <p className="font-medium">{model.displayName || model.id}</p>
+                  {model.displayName && model.displayName !== model.id && <code>{model.id}</code>}
+                  <p className="text-remote-foreground-muted">
+                    {t("effort")} {model.reasoningEfforts?.join(" · ") || "—"}
+                    {" / "}
+                    {t("default")} {model.defaultReasoningEffort ?? "—"}
+                  </p>
+                  {!peer && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {prefs.preferred === model.id
+                        ? t("preferred")
+                        : !prefs.hidden.has(model.id) && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              data-testid={`codex-default-${model.id}`}
+                              onClick={() => save(prefs.select(model.id))}
+                            >
+                              {t("setDefault")}
+                            </Button>
+                          )}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        data-testid={`codex-hide-${model.id}`}
+                        disabled={!prefs.hidden.has(model.id) && prefs.visible.length <= 1}
+                        onClick={() => save(prefs.toggle(model.id))}
+                      >
+                        {t(prefs.hidden.has(model.id) ? "show" : "hide")}
+                      </Button>
+                      {prefs.custom.has(model.id) && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          data-testid={`codex-remove-${model.id}`}
+                          onClick={() => save(prefs.remove(model.id))}
+                        >
+                          {t("remove")}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+        </>
+      )}
     </div>
   );
 }

@@ -49,7 +49,7 @@ import {
   mergeColdConversationEvents,
 } from "../zcode-protocol-v4/cold-event-merge.js";
 import { lookupGlobalCreateSessionCommand } from "../zcode-protocol-v4/create-session-command-fact.js";
-import { createCodexAccount, createCodexModelCatalog, readCodexVersion, changeCodexRuntime } from "../codex-engine/index.js";
+import { createCodexAccount, createCodexModelCatalog, readCodexVersion, changeCodexRuntime, manageEngineSettings } from "../codex-engine/index.js";
 import type {
   V4CommandCoreHost,
   V4QueuedTurnExecution,
@@ -1985,6 +1985,7 @@ export function createConversationV4Gateway(
     getWorkspaceConfig: (workspaceId) => buildLiveWorkspaceConfigStateV4(context, workspaceId),
     getCodexModels: () => codexModelCatalog.get(),
     async manageCodex(params) {
+      if (["settings","candidate","sourceSave","sourceProbe"].includes(params.action)) return manageEngineSettings(params);
       if (params.action === "resetCatalog") {
         const catalog = await codexModelCatalog.reset();
         return {kind:"catalog",catalog,...codexModelCatalog.status()};
