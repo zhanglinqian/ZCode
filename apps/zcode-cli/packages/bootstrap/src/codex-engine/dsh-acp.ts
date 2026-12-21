@@ -1,3 +1,4 @@
+import { cuaServer } from "./dsh-cua.js";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { mkdir } from "node:fs/promises";
@@ -161,7 +162,17 @@ export async function* streamDsh(
         );
       if (expected === 1) {
         if (msg.result?.protocolVersion !== 1) throw Error("Unsupported ACP protocol");
-        send({ id: ++expected, method: "session/new", params: { cwd, mcpServers: [] } });
+        send({
+          id: ++expected,
+          method: "session/new",
+          params: {
+            cwd,
+            mcpServers:
+              process.platform === "darwin" && process.env.ZCODE_FENJUE_TOOLS_ROOT
+                ? [await cuaServer(node, entry, dataHome, signal, approve)]
+                : [],
+          },
+        });
       } else if (expected === 2) {
         sessionId = msg.result?.sessionId;
         const model = msg.result?.configOptions?.find((x: { id: string }) => x.id === "model");

@@ -215,8 +215,15 @@ it.runIf(process.env.FENJUE_TEST_DSH_REOPEN === "1")(
     const { createServer } = await import("node:http");
     const { streamDsh } = await import("../src/codex-engine/dsh-acp.js");
     const { createSessionId, createRootTraceContext } = await import("@zcode/contracts");
+    let names: string[] = [];
     const server = createServer((req, res) => {
-      req.resume();
+      let body = "";
+      req.on("data", (chunk) => {
+        body += chunk;
+      });
+      req.on("end", () => {
+        names = JSON.parse(body).tools?.map((tool: { name: string }) => tool.name) ?? [];
+      });
       res.writeHead(200, { "Content-Type": "text/event-stream" });
       const usage = { input_tokens: 10, output_tokens: 3 };
       for (const event of [
@@ -276,6 +283,8 @@ it.runIf(process.env.FENJUE_TEST_DSH_REOPEN === "1")(
         if (event.type === "finish") finished = true;
       }
       expect(text).toBe("LOCAL_DSH_OK");
+      if (process.platform === "darwin" && process.env.ZCODE_FENJUE_TOOLS_ROOT)
+        expect(names.some((name) => name.includes("cua_run_code"))).toBe(true);
       expect(finished).toBe(true);
     } finally {
       server.close();
@@ -284,23 +293,25 @@ it.runIf(process.env.FENJUE_TEST_DSH_REOPEN === "1")(
   30000,
 );
 
-it("Runtime 在同一会话切换 DSH 与 Codex 不串用缓存",async()=>{
-  const {createRegistryBackedTestApp}=await import("./helpers/registry-backed-test-app.js");
-  const {createInMemorySessionEventStore}=await import("@zcode/adapters");
-  const directory=await mkdtemp(join(tmpdir(),"dsh-switch-"));
-  const app=await createRegistryBackedTestApp({
-    eventStore:createInMemorySessionEventStore(),
-    env:{ZCODE_STORAGE_DIR:directory},
-    runtimeConfig:{workingDirectory:directory},
-    skipUserConfig:true,
+it("Runtime 在同一会话切换 DSH 与 Codex 不串用缓存", async () => {
+  const { createRegistryBackedTestApp } = await import("./helpers/registry-backed-test-app.js");
+  const { createInMemorySessionEventStore } = await import("@zcode/adapters");
+  const directory = await mkdtemp(join(tmpdir(), "dsh-switch-"));
+  const app = await createRegistryBackedTestApp({
+    eventStore: createInMemorySessionEventStore(),
+    env: { ZCODE_STORAGE_DIR: directory },
+    runtimeConfig: { workingDirectory: directory },
+    skipUserConfig: true,
   });
   try {
-    for (const kind of ["dsh","codex","dsh"] as const){
-      await app.runtime.setExecutionEngine({kind,modelId:"deepseek-v4-flash"});
-      expect(app.runtime.getExecutionEngineModel()?.providerId).toBe(kind+"-engine");
+    for (const kind of ["dsh", "codex", "dsh"] as const) {
+      await app.runtime.setExecutionEngine({ kind, modelId: "deepseek-v4-flash" });
+      expect(app.runtime.getExecutionEngineModel()?.providerId).toBe(kind + "-engine");
     }
-  }finally{await app.close?.();}
-},30000);
+  } finally {
+    await app.close?.();
+  }
+}, 30000);
 
 it("DSH 使用本机数据根，拒绝工作区相对路径", async () => {
   const { dshDataHome } = await import("../src/codex-engine/dsh-acp.js");
@@ -309,4 +320,20 @@ it("DSH 使用本机数据根，拒绝工作区相对路径", async () => {
   expect(dshDataHome("")).toBe(join(homedir(), ".dsh"));
   expect(dshDataHome(join(homedir(), "custom"))).toBe(join(homedir(), "custom"));
   expect(() => dshDataHome("./local")).toThrow();
+});
+
+it("CUA 仅接受明确的连接授权，拒绝未知或永久授权", async () => {
+  const { consentChoice } = await import("../src/codex-engine/dsh-cua.js");
+  const choice = (...labels: string[]) =>
+    consentChoice({
+      mode: "form",
+      message: "Access",
+      requestedSchema: { properties: { decision: { enum: labels } } },
+    });
+  expect(choice("Allow for this session", "Deny", "Always allow", "Always deny")).toBe(
+    "Allow for this session",
+  );
+  expect(choice("Got it")).toBe("Got it");
+  expect(choice("Always allow")).toBeUndefined();
+  expect(choice("unknown")).toBeUndefined();
 });
