@@ -35,7 +35,7 @@ export function createComposerSubmissionConfig(
     return null;
   }
   const selection =
-    engine?.kind === "codex"
+    engine?.kind === "codex" || engine?.kind === "dsh"
       ? (engine.nativeSelection ?? composer.modelSelection)
       : composer.modelSelection;
   const mode = submissionModeSchema.safeParse(composer.mode);
@@ -47,7 +47,7 @@ export function createComposerSubmissionConfig(
   if (
     !mode.success ||
     !selection ||
-    (engine?.kind !== "codex" && (!model || !validateModelSelectionOptions(model, selection).ok))
+    (engine?.kind !== "codex" && engine?.kind !== "dsh" && (!model || !validateModelSelectionOptions(model, selection).ok))
   )
     return null;
   // 不读取 Session 或显示别名；复制所有选择叶子，防止 await 后用户切模改变本次请求。

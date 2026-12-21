@@ -1,6 +1,6 @@
 import { createWorkspaceMcpTrust } from "../workspace-mcp-trust/index.js";
 import { importEngineContext } from "../engine-context/index.js";
-import { createCodexEngineModel } from "../codex-engine/index.js";
+import { createCodexEngineModel, createDshEngineModel } from "../codex-engine/index.js";
 import { createAppMcpConfigurationSource } from "./dynamic-mcp-config.js";
 import { createAppSkillPort } from "./dynamic-skill-catalog.js";
 import { subagentProfilesFromSnapshot } from "../runtime-subagents/index.js";
@@ -1032,10 +1032,10 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
     });
     runtime = new AgentRuntime(sessionId, runtimeConfig, {
       executionEngineModelFactory: (selection, mode) =>
-        createCodexEngineModel({
+        (selection.kind === "dsh" ? createDshEngineModel : createCodexEngineModel)({
           workspacePath: workingDirectory,
           modelId: selection.modelId,
-          reasoningEffort: selection.reasoningEffort,
+          reasoningEffort: selection.kind === "codex" ? selection.reasoningEffort : undefined,
           codexCatalog: options.codexCatalog,
           sessionId,
           traceContext,

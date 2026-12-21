@@ -110,3 +110,194 @@ for (const mode of ["sdk", "acp"]) {
     60000,
   );
 }
+
+it.runIf(process.env.FENJUE_TEST_DSH_REOPEN === "1")(
+  "已安装的 DSH 引擎透传真实 ACP 缺少凭据终态",
+  async () => {
+    const { createDshEngineModel } = await import("../src/codex-engine/index.js");
+    const { createSessionId, createRootTraceContext } = await import("@zcode/contracts");
+    const sessionId = createSessionId("synthetic");
+    const model = createDshEngineModel({
+      workspacePath: await mkdtemp(join(tmpdir(), "dsh-model-")),
+      sessionId,
+      traceContext: createRootTraceContext({ sessionId }),
+      mode: "guarded",
+      modelId: "deepseek-v4-flash",
+    });
+    await expect(async () => {
+      for await (const event of model.streamText({
+        messages: [{ role: "user", content: "Reply OK" }],
+      }))
+        expect(event.type).not.toBe("finish");
+    }).rejects.toThrow(/API key/i);
+  },
+  30000,
+);
+
+it("ACP 关联会话、单次拒绝、流式完成与取消", async () => {
+  const { writeFile } = await import("node:fs/promises");
+  const { vi } = await import("vitest");
+  const manager = await import("../src/codex-engine/dsh-manager.js");
+  const { streamDsh } = await import("../src/codex-engine/dsh-acp.js");
+  const { createSessionId, createRootTraceContext } = await import("@zcode/contracts");
+  const workspacePath = await mkdtemp(join(tmpdir(), "acp-adapter-"));
+  const entry = join(workspacePath, "fixture.cjs");
+  await writeFile(
+    entry,
+    `
+const send=x=>process.stdout.write(JSON.stringify(x)+"\\n");
+const chunk=(sessionId,text)=>send({method:"session/update",params:{sessionId,update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}}});
+require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+ const {id,result}=JSON.parse(line);
+ if(id===1)send({id,result:{protocolVersion:1}});
+ if(id===2)send({id,result:{sessionId:"s",configOptions:[{id:"model",currentValue:JSON.stringify(["deepseek-official","deepseek-v4-flash"])}]}});
+ if(id===3){
+  chunk("other","wrong");
+  chunk("s","A");
+  send({method:"session/update",params:{sessionId:"s",update:{sessionUpdate:"tool_call",toolCallId:"t",title:"read",rawInput:{path:"fixture"}}}});
+  send({id:4,method:"session/request_permission",params:{sessionId:"s",toolCall:{toolCallId:"t"}}});
+ }
+ if(id===4){
+  if(result.outcome.optionId!=="reject-once")process.exit(1);
+  send({method:"session/update",params:{sessionId:"s",update:{sessionUpdate:"tool_call_update",toolCallId:"t",status:"failed",content:[]}}});
+  chunk("s","B");
+  send({id:3,result:{stopReason:"end_turn"}});
+ }
+});`,
+  );
+  const real = manager.desktopDsh();
+  const spy = vi
+    .spyOn(manager, "desktopDsh")
+    .mockReturnValue({ ...real, runtime: async () => ({ node: process.execPath, entry }) });
+  try {
+    const sessionId = createSessionId("synthetic");
+    for (const cancel of [false, true]) {
+      const controller = new AbortController();
+      const approve = vi.fn(async () => false);
+      const tools: string[] = [];
+      const run = async () => {
+        let text = "";
+        for await (const e of streamDsh(
+          {
+            workspacePath,
+            sessionId,
+            traceContext: createRootTraceContext({ sessionId }),
+            mode: "guarded",
+            modelId: "deepseek-v4-flash",
+          },
+          { messages: [{ role: "user", content: "hello" }], abortSignal: controller.signal },
+          approve,
+        )) {
+          if (e.type === "tool_call" || e.type === "provider_tool_result") tools.push(e.type);
+          if (e.type === "text_delta") {
+            text += e.text;
+            if (cancel) controller.abort();
+          }
+          if (e.type === "finish") return text;
+        }
+        throw Error("no finish");
+      };
+      if (cancel) await expect(run()).rejects.toThrow();
+      else {
+        expect(await run()).toBe("AB");
+        expect(approve).toHaveBeenCalledOnce();
+        expect(tools).toEqual(["tool_call", "provider_tool_result"]);
+      }
+    }
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it.runIf(process.env.FENJUE_TEST_DSH_REOPEN === "1")(
+  "官方 ACP 连接本地 Messages 夹具并完成文本回合",
+  async () => {
+    const { createServer } = await import("node:http");
+    const { streamDsh } = await import("../src/codex-engine/dsh-acp.js");
+    const { createSessionId, createRootTraceContext } = await import("@zcode/contracts");
+    const server = createServer((req, res) => {
+      req.resume();
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      const usage = { input_tokens: 10, output_tokens: 3 };
+      for (const event of [
+        {
+          type: "message_start",
+          message: {
+            id: "msg_test",
+            type: "message",
+            role: "assistant",
+            content: [],
+            model: "deepseek-v4-flash",
+            stop_reason: null,
+            stop_sequence: null,
+            usage,
+          },
+        },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: "LOCAL_DSH_OK" },
+        },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage },
+        { type: "message_stop" },
+      ])
+        res.write("event: " + event.type + "\ndata: " + JSON.stringify(event) + "\n\n");
+      res.end();
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw Error("No local port");
+      const sessionId = createSessionId("synthetic");
+      let text = "";
+      let finished = false;
+      for await (const event of streamDsh(
+        {
+          workspacePath: await mkdtemp(join(tmpdir(), "acp-local-")),
+          sessionId,
+          traceContext: createRootTraceContext({ sessionId }),
+          mode: "guarded",
+          modelId: "deepseek-v4-flash",
+        },
+        {
+          messages: [{ role: "user", content: "Reply OK" }],
+          abortSignal: AbortSignal.timeout(20000),
+        },
+        async () => false,
+        {
+          DEEPSEEK_API_KEY: "local-fixture",
+          DEEPSEEK_BASE_URL: "http://127.0.0.1:" + address.port,
+        },
+      )) {
+        if (event.type === "text_delta") text += event.text;
+        if (event.type === "finish") finished = true;
+      }
+      expect(text).toBe("LOCAL_DSH_OK");
+      expect(finished).toBe(true);
+    } finally {
+      server.close();
+    }
+  },
+  30000,
+);
+
+it("Runtime 在同一会话切换 DSH 与 Codex 不串用缓存",async()=>{
+  const {createRegistryBackedTestApp}=await import("./helpers/registry-backed-test-app.js");
+  const {createInMemorySessionEventStore}=await import("@zcode/adapters");
+  const directory=await mkdtemp(join(tmpdir(),"dsh-switch-"));
+  const app=await createRegistryBackedTestApp({
+    eventStore:createInMemorySessionEventStore(),
+    env:{ZCODE_STORAGE_DIR:directory},
+    runtimeConfig:{workingDirectory:directory},
+    skipUserConfig:true,
+  });
+  try {
+    for (const kind of ["dsh","codex","dsh"] as const){
+      await app.runtime.setExecutionEngine({kind,modelId:"deepseek-v4-flash"});
+      expect(app.runtime.getExecutionEngineModel()?.providerId).toBe(kind+"-engine");
+    }
+  }finally{await app.close?.();}
+},30000);

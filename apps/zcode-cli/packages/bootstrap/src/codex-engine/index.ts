@@ -1,3 +1,4 @@
+import { streamDsh } from "./dsh-acp.js";
 import { randomUUID } from "node:crypto";
 import {
   createModelId,
@@ -24,10 +25,11 @@ async function approval(options: CodexEngineOptions, message: Rpc, signal?: Abor
     return { decision: "decline" };
   const p = message.params ?? {};
   const trace = getCurrentModelInvocationContext()?.traceContext ?? options.traceContext;
-  const requestId = `codex:${randomUUID()}`;
+  const dsh = message.method === "session/request_permission";
+  const requestId = `${dsh ? "dsh" : "codex"}:${randomUUID()}`;
   // providerExecuted 工具保留上游原 ID；不能再加 tool_ 前缀，否则卡片无法关联工具行。
   const toolCallId = String(p.itemId ?? message.id) as ToolCallId;
-  const toolName = message.method?.includes("fileChange")
+  const toolName = dsh ? "DshTool" : message.method?.includes("fileChange")
     ? "CodexFileChange"
     : "CodexCommandExecution";
   const reason = String(p.reason ?? "Codex requested permission");
@@ -45,7 +47,7 @@ async function approval(options: CodexEngineOptions, message: Rpc, signal?: Abor
       toolName,
       input: p,
       mode: options.mode,
-      ruleId: "codex.external-approval",
+      ruleId: dsh ? "dsh.external-approval" : "codex.external-approval",
       reason,
       riskLevel: "high",
       requestedAt: new Date(),
@@ -350,3 +352,22 @@ export type {
 export { createCodexAccount } from "./account.js";
 export { changeCodexRuntime, manageEngineSettings } from "./runtime-management.js";
 export { readCodexVersion } from "./runtime-info.js";
+
+export function createDshEngineModel(options: CodexEngineOptions): Model {
+  const model: Model = {
+    providerId:createModelProviderId("dsh-engine"),modelId:createModelId(options.modelId),
+    displayName:"DeepSeek Harness · "+options.modelId,
+    properties:{
+      requiresMfjsToolSchema:false,contextWindow:128000,
+      inputFormat:{supportsText:true,supportsImage:false,supportsAudio:false,supportsVideo:false,supportsPdf:false},
+      outputFormat:{supportsText:true},supportsToolCall:true,supportsJsonSchemaOutput:false,
+      supportsNativeWebSearch:false,supportsMidConversationSystem:false,
+    },
+    optionSpecs:{reasoningLevel:{values:["high"],map:"{}"},maxOutputTokens:{max:32768,map:"{}"}},options:{}, bind(){return model;},
+    streamText(request){
+      return streamDsh(options,request,async (msg,signal)=>(await approval(options,msg,signal)).decision==="accept");
+    },
+    async generateText(){throw Error("DeepSeek Harness requires streaming execution");},
+  };
+  return model;
+}

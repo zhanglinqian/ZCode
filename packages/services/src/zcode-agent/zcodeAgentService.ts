@@ -5151,7 +5151,7 @@ export function createZCodeAgentService(
       const client = account ? await getPluginManagementClient() : (await resolveLocalManagementCarrier()).client;
       const query = (target: ZCodeProtocolClient) =>
         target.request(V4_METHODS.codexManagement, params, codexManagementResultSchema,
-          params.action === "install" || params.action === "rollback" ? {timeoutMs: 35 * 60_000} : undefined);
+          params.action === "install" || params.action === "dshInstall" || params.action === "rollback" ? {timeoutMs: 35 * 60_000} : undefined);
       if (params.action !== "refresh" && params.action !== "resetCatalog") return query(client);
       // 各项目可能有独立 CLI。只通知已启动的本机实例，不能为刷新唤醒远端项目。
       const peers = new Set<ZCodeProtocolClient>();

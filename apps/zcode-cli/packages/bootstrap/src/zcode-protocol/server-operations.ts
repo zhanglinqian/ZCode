@@ -2313,7 +2313,7 @@ export async function sendPrompt(context: ZCodeProtocolAgentServerContext, rawPa
   // 原生模型告警属于闲置引擎；切换 Codex 不应阻塞续聊，损坏历史仍必须拒绝。
   if (
     record.restoreWarning &&
-    !(record.app.runtime.getExecutionEngine?.().kind === "codex" &&
+    !((record.app.runtime.getExecutionEngine?.().kind ?? "zcode") !== "zcode" &&
       record.restoreWarning.type === RUNTIME_MODEL_UNAVAILABLE_ERROR_CODE)
   ) {
     throw new ProtocolRequestError(-32031, record.restoreWarning.message, {
@@ -2426,7 +2426,7 @@ export async function compactSession(context: ZCodeProtocolAgentServerContext, r
   // 原生模型告警属于闲置引擎；切换 Codex 不应阻塞续聊，损坏历史仍必须拒绝。
   if (
     record.restoreWarning &&
-    !(record.app.runtime.getExecutionEngine?.().kind === "codex" &&
+    !((record.app.runtime.getExecutionEngine?.().kind ?? "zcode") !== "zcode" &&
       record.restoreWarning.type === RUNTIME_MODEL_UNAVAILABLE_ERROR_CODE)
   ) {
     throw new ProtocolRequestError(-32031, record.restoreWarning.message, {

@@ -76,7 +76,7 @@ async function verifyTargetCompletion(
   // 验证开始时的模型快照，不能在 provider 返回后重新读取 Session Selection。
   // Codex 会话保留的原生模型仅用于切回原生引擎，目标验收不能消耗它的额度。
   const engine = this.getExecutionEngine();
-  const model = engine.kind === "codex"
+  const model = engine.kind !== "zcode"
     ? this.getExecutionEngineModel()
     : createRuntimeModel(this, { selection: this.getSessionModelSelection() });
   if (!model) throw new Error("Codex execution engine is unavailable");

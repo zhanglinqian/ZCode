@@ -14,6 +14,7 @@ export const codexReasoningEffortSchema = z.enum([
 /** 执行引擎独立于 API 模型选择；切回焚诀继续使用原 ModelSelection。 */
 export const executionEngineSelectionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("zcode") }).strict(),
+  z.object({ kind: z.literal("dsh"), modelId: z.literal("deepseek-v4-flash") }).strict(),
   z
     .object({
       kind: z.literal("codex"),

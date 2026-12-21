@@ -145,6 +145,12 @@ export function desktopDsh(
       }
       return {...base,generation:0,state:"broken" as const};
     },
+    async runtime() {
+      if (!manager || !(await ready())) throw Error("DeepSeek Harness requires compatible Node.js");
+      const {active} = await manager.status("dsh");
+      if (!active) throw Error("DeepSeek Harness is not installed");
+      return {node,entry:active.entry};
+    },
     async install(generation:number,version:string) {
       if (!manager || version !== dshVersion || !(await ready())) throw Error("DSH unavailable");
       return manager.change("dsh",generation,"install:"+version);

@@ -25,6 +25,13 @@ describe("本机 Codex CLI 管理", () => {
     await dsh.waitForDisplayed();
     expect(await dsh.getText()).toContain("DeepSeek Harness");
     expect(await dsh.getAttribute("data-state")).toBe("missing");
+    const installDsh = process.env.FENJUE_E2E_DSH_INSTALL === "1";
+    if (installDsh) {
+      const install = dsh.$("button");
+      await install.waitForEnabled({timeout:10000});
+      await install.click();
+      await browser.waitUntil(async () => (await dsh.getAttribute("data-state")) === "installed", {timeout:180000,interval:1000});
+    }
     const original = await source.getValue();
     await source.selectByAttribute("value", "official");
     await clickTestIdByDom("engine-save");
@@ -143,6 +150,17 @@ describe("本机 Codex CLI 管理", () => {
     const engine = $('[data-testid="execution-engine-select"]');
     await engine.waitForEnabled({ timeout: 20000 });
     await engine.click();
+    const option = $('[data-testid="execution-engine-option-dsh"]');
+    if (installDsh) {
+      await option.waitForDisplayed({timeout:10000});
+      // 新增菜单项会触发布局防误点保护，等待实际保护标记解除。
+      await browser.waitUntil(async () => await option.execute(el => !el.closest("[data-layout-settling]")));
+      await option.click();
+      await $('[data-testid="execution-engine-select"][data-engine-kind="dsh"]').waitForDisplayed();
+      await option.waitForExist({reverse:true});
+      await engine.waitForStable();
+      await engine.click();
+    } else expect(await option.isExisting()).toBe(false);
     await $('[data-testid="execution-engine-option-codex"]').click();
     const picker = $('[data-testid="execution-engine-model"]');
     await picker.waitForEnabled({ timeout: 20000 });
