@@ -142,3 +142,11 @@ test("仅焚诀候选构建排除内置 Codex",async()=>{
    assert.equal(shouldBundleCodex(flavor,{ZCODE_FENJUE_EXTERNAL_ENGINES:"1"}),flavor!=="fenjue");
  }
 });
+
+test("Codex 许可检出和打包必须保持锁定字节", async () => {
+  const license = await readFile(new URL("../licenses/codex-LICENSE", import.meta.url));
+  const lock = require("../../scripts/codex-runtime-lock.json");
+  assert.equal(createHash("sha256").update(license).digest("hex"), lock.licenseSource.sha256);
+  const attributes = await readFile(new URL("../../.gitattributes", import.meta.url), "utf8");
+  assert.match(attributes, /^scripts\/licenses\/codex-LICENSE -text$/mu);
+});

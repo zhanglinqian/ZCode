@@ -3,6 +3,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 // Windows 专属钩子也读取 Codex 清单；缺失导入只会在真实 Windows 打包时触发。
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { HELPER_APP_NAME } from "@zcode/zcode-cua/broker/helperConstants";
@@ -796,12 +797,15 @@ export default {
     await stageElectronNotices(extractedLicenseRoot, resources, framework.version);
   },
   afterPack: async (context) => {
-    if (!bundleCodex) {
+    if (desktopProductIdentity.flavor === "fenjue") {
       const resources = resolvePackagedResourcesDir(context);
-      if (existsSync(join(resources, "tools/codex"))) throw new Error("Unexpected bundled Codex");
+      if (!bundleCodex && existsSync(join(resources, "tools/codex")))
+        throw new Error("Unexpected bundled Codex");
       const license = await readFile(join(resources, "licenses/codex-LICENSE"));
-      const expected = await readFile(resolve(import.meta.dirname, "../../scripts/licenses/codex-LICENSE"));
-      if (!license.equals(expected)) throw new Error("Invalid packaged Codex license");
+      // Windows 工作树可能已转为 CRLF，不能拿同一份检出文件为包内许可背书。
+      const lock = requireFromConfig("../../scripts/codex-runtime-lock.json");
+      if (createHash("sha256").update(license).digest("hex") !== lock.licenseSource.sha256)
+        throw new Error("Invalid packaged Codex license");
     }
     const actualWindowsTarget =
       context.electronPlatformName === "win32"
