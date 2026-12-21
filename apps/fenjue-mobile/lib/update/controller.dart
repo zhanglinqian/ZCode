@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'platform.dart';
 import 'chunks.dart';
 import 'manifest.dart';
@@ -9,6 +10,12 @@ import 'downloader.dart';
 enum UpdatePhase { idle, checking, available, downloading, ready, error }
 
 class UpdateController extends ChangeNotifier {
+  static const _channelKey = 'fenjue.mobile.receivePreviewUpdates';
+  static const _storage = FlutterSecureStorage();
+  bool? _preview;
+  bool _saving = false;
+  bool get preview => _preview == true;
+  bool get canSwitch => _preview != null && !busy && !installing;
   final UpdatePlatform platform;
   final HttpClient _http = HttpClient()
     ..connectionTimeout = const Duration(seconds: 15);
@@ -23,9 +30,33 @@ class UpdateController extends ChangeNotifier {
   UpdateController({UpdatePlatform? platform})
     : platform = platform ?? UpdatePlatform();
   bool get busy =>
-      phase == UpdatePhase.checking || phase == UpdatePhase.downloading;
+      _saving ||
+      phase == UpdatePhase.checking ||
+      phase == UpdatePhase.downloading;
   void emit() {
     if (!_disposed) notifyListeners();
+  }
+
+  Future<void> setPreview(bool value) async {
+    if (!canSwitch || value == preview) return;
+    _saving = true;
+    emit();
+    try {
+      await _storage.write(key: _channelKey, value: value.toString());
+    } catch (_) {
+      _saving = false;
+      message = '更新通道保存失败，请重试';
+      emit();
+      return;
+    }
+    _saving = false;
+    if (_disposed) return;
+    _preview = value;
+    manifest = null;
+    ready = null;
+    stats = DownloadStats();
+    phase = UpdatePhase.idle;
+    await check();
   }
 
   Future<void> check() async {
@@ -34,8 +65,10 @@ class UpdateController extends ChangeNotifier {
     message = '正在检查更新';
     emit();
     try {
+      _preview ??= await _storage.read(key: _channelKey) == 'true';
+      if (_disposed) return;
       installed = await platform.installed();
-      final source = Uri.parse(updateManifestUrl);
+      final source = updateSource(preview);
       final downloader = UpdateDownloader(_http);
       final raw = await downloader.get(source, 8 * 1024 * 1024);
       // 签名按清单摘要寻址，发布切换时也不会读到新旧混合的一对文件。
@@ -51,22 +84,21 @@ class UpdateController extends ChangeNotifier {
       if (update.packageName != installed!.packageName) {
         throw const FormatException('更新包身份不匹配');
       }
-      manifest = update;
-      phase = update.versionCode > installed!.versionCode
-          ? UpdatePhase.available
-          : UpdatePhase.idle;
+      manifest = update.versionCode > installed!.versionCode ? update : null;
+      phase = manifest != null ? UpdatePhase.available : UpdatePhase.idle;
       message = phase == UpdatePhase.available
           ? '发现新版本 ${update.version}'
           : '已是最新版本';
     } catch (_) {
       phase = UpdatePhase.error;
-      message = '检查失败，请稍后重试（清单需通过签名校验）';
+      message = _preview == null ? '读取更新通道失败，请重试' : '检查失败，请稍后重试（清单需通过签名校验）';
     }
     emit();
   }
 
   Future<void> download() async {
-    if (phase != UpdatePhase.available ||
+    if (busy ||
+        phase != UpdatePhase.available ||
         manifest == null ||
         installed == null) {
       return;
@@ -96,7 +128,9 @@ class UpdateController extends ChangeNotifier {
   }
 
   Future<void> install() async {
-    if (phase != UpdatePhase.ready || ready == null || installing) return;
+    if (busy || phase != UpdatePhase.ready || ready == null || installing) {
+      return;
+    }
     installing = true;
     emit();
     try {

@@ -20,6 +20,12 @@ class UpdatePage extends StatelessWidget {
             style: Theme.of(context).textTheme.titleLarge,
           ),
           const SizedBox(height: 12),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('接受提前收到预览版更新'),
+            value: controller.preview,
+            onChanged: controller.canSwitch ? controller.setPreview : null,
+          ),
           Text(controller.message, key: const Key('update-status')),
           if (controller.manifest != null)
             Text(
@@ -41,14 +47,16 @@ class UpdatePage extends StatelessWidget {
           if (controller.phase == UpdatePhase.available)
             FilledButton.icon(
               key: const Key('update-download'),
-              onPressed: controller.download,
+              onPressed: controller.busy ? null : controller.download,
               icon: const Icon(Icons.download),
               label: const Text('下载更新'),
             ),
           if (controller.phase == UpdatePhase.ready)
             FilledButton.icon(
               key: const Key('update-install'),
-              onPressed: controller.installing ? null : controller.install,
+              onPressed: controller.busy || controller.installing
+                  ? null
+                  : controller.install,
               icon: const Icon(Icons.install_mobile),
               label: const Text('继续安装'),
             ),

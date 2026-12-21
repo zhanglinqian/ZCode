@@ -8,6 +8,22 @@ const updateManifestUrl = String.fromEnvironment(
   defaultValue: 'http://47.93.185.158/current/android-arm64/latest.json',
 );
 
+Uri updateSource(bool preview) {
+  const previewUrl = String.fromEnvironment(
+    'FENJUE_ANDROID_PREVIEW_MANIFEST_URL',
+  );
+  if (preview && previewUrl.isNotEmpty) return Uri.parse(previewUrl);
+  final uri = Uri.parse(updateManifestUrl);
+  final parts = uri.pathSegments.toList();
+  final index = parts.length - 3;
+  if (index >= 0 && {'current', 'current-preview'}.contains(parts[index])) {
+    parts[index] = preview ? 'current-preview' : 'current';
+    return uri.replace(pathSegments: parts);
+  }
+  if (preview) throw const FormatException('未配置预览更新地址');
+  return uri;
+}
+
 class UpdateManifest {
   final String version, packageName, sha256;
   final int versionCode, size;

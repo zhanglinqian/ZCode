@@ -19,6 +19,7 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     await tester.tap(find.byTooltip('应用更新'));
     await tester.pump(const Duration(seconds: 1));
+    expect(find.text('接受提前收到预览版更新'), findsOneWidget);
     expect(find.text('应用更新'), findsOneWidget);
     expect(find.byKey(const Key('update-status')), findsOneWidget);
   });
