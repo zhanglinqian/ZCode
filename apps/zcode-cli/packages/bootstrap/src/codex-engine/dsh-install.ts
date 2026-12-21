@@ -16,7 +16,7 @@ import {
 } from "./engine-source.js";
 
 const run = promisify(execFile);
-const version = "0.3.0-rc.4";
+export const dshVersion = "0.3.0-rc.4";
 type File = ReturnType<typeof releaseFiles>[number];
 async function fetchArchive(file: File, source: Source, root: string, signal: AbortSignal) {
   const { name, version, integrity } = file;
@@ -74,8 +74,8 @@ export async function stageDsh(node: string, parent: string, signal?: AbortSigna
   const options = { cwd: temp, env, signal: active, windowsHide: true, timeout: 60000 };
   const tar = process.platform === "win32" ? join(env.PATH, "tar.exe") : "/usr/bin/tar";
   try {
-    if (!compatibleNode((await run(node, ["--version"], options)).stdout.trim()))
-      throw Error("Unsupported Node version");
+    const nodeVersion = (await run(node, ["--version"], options)).stdout.trim();
+    if (!compatibleNode(nodeVersion)) throw Error("Unsupported Node version");
     const archives = new Map<string, Promise<string>>();
     const queue = [...files];
     const ready = new Map<string, string>();
@@ -130,8 +130,8 @@ export async function stageDsh(node: string, parent: string, signal?: AbortSigna
         options,
       );
     const { stdout } = await run(node, [entry, "--version"], options);
-    if (!stdout.trim().split(/\s+/u).includes(version)) throw Error("Unexpected DSH version");
-    return { root, entry, version };
+    if (!stdout.trim().split(/\s+/u).includes(dshVersion)) throw Error("Unexpected DSH version");
+    return { root, entry, version: dshVersion, nodeVersion };
   } catch (error) {
     await rm(root, { recursive: true, force: true });
     throw error;

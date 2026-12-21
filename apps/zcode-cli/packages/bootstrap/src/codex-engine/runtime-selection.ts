@@ -3,11 +3,13 @@ import { mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promi
 import { resolveZCodeDataRootDir } from "@zcode/shared/node";
 import { z } from "zod";
 
-const id = z
-  .string()
-  .regex(/^codex-[A-Za-z0-9]{6}$/u)
-  .nullable();
-const selection = z.object({ current: id, previous: id }).strict();
+function selection(engine: "codex" | "dsh") {
+  const id = z
+    .string()
+    .regex(engine === "dsh" ? /^dsh-[A-Za-z0-9]{6}$/u : /^codex-[A-Za-z0-9]{6}$/u)
+    .nullable();
+  return z.object({ current: id, previous: id }).strict();
+}
 
 export function runtimeStore(
   env = process.env,
@@ -17,7 +19,7 @@ export function runtimeStore(
   return join(resolveZCodeDataRootDir(env), "codex-runtimes", platform + "-" + arch);
 }
 
-export async function readSelection(root: string) {
+export async function readSelection(root: string, engine: "codex" | "dsh" = "codex") {
   let generation = 0;
   try {
     for (const name of await readdir(root)) {
@@ -29,7 +31,7 @@ export async function readSelection(root: string) {
   }
   if (!generation) return { generation, current: null, previous: null };
   const record = await readFile(join(root, "selection-" + generation, "state.json"), "utf8");
-  return { generation, ...selection.parse(JSON.parse(record)) };
+  return { generation, ...selection(engine).parse(JSON.parse(record)) };
 }
 
 export async function publishSelection(
@@ -37,8 +39,9 @@ export async function publishSelection(
   before: Awaited<ReturnType<typeof readSelection>>,
   current: string | null,
   receipt?: string,
+  engine: "codex" | "dsh" = "codex",
 ) {
-  const record = selection.parse({ current, previous: before.current });
+  const record = selection(engine).parse({ current, previous: before.current });
   const stage = await mkdtemp(join(root, ".selection-"));
   try {
     await writeFile(join(stage, "state.json"), JSON.stringify(record), { flag: "wx", mode: 0o600 });
@@ -51,8 +54,13 @@ export async function publishSelection(
   }
 }
 
-export async function hasReceipt(root: string, generation: number, key: string) {
-  if ((await readSelection(root)).generation !== generation + 1) return false;
+export async function hasReceipt(
+  root: string,
+  generation: number,
+  key: string,
+  engine: "codex" | "dsh" = "codex",
+) {
+  if ((await readSelection(root, engine)).generation !== generation + 1) return false;
   try {
     return (await readFile(join(root, "selection-" + (generation + 1), "receipt"), "utf8")) === key;
   } catch (error) {
