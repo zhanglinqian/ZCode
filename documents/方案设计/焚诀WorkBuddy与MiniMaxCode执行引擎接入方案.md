@@ -93,6 +93,8 @@
 | 切权限 | `set_config_option {configId:"mode", value:"default"}` 生效 | `set_config_option {configId:"permissionMode", value:"default"}` 生效（`_meta scope: process`） |
 | 其他 | 首次 `session/update` 为 `config_option_update` | `session/set_mode` 只认工作模式（default/plan），不能用它切权限 |
 
+桌面态（Electron）会选用的 mise Node 26.15.1 也用同一探针完成了 codebuddy 的 `initialize` / `session/new`（CLI 态用 Node 24.18.0）。
+
 仍未核实（需要发 prompt）：`session/request_permission` 的实际 `options[].kind`（实现按 ACP 标准 `allow_once / allow_always / reject_once / reject_always` 选，兜底按 id 前缀）、`session/update` 的真实事件字段、`authenticate` 的触发条件、`stopReason` 取值；两者的真实模型请求、登录态与额度均未发起。MiniMax 的 `--effort` 档位与 `contextWindow` 切换未接。
 
 ## 4. 待确认决策（默认值）
