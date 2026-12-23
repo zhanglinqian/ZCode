@@ -3855,6 +3855,7 @@ export class ConversationV4Gateway {
       ),
     );
     publisher.rehydrate(loaded.events, {
+      ...(loaded.usageSeed ? { usageSeed: loaded.usageSeed } : {}),
       // 恢复时 transcript/event store 可能仍含运行期已拒绝的超大正文。不能让同一事实
       // 在 CLI 重启后再次把 subscribe 卡死；跳过该不可传输 projection event，继续归约
       // 后续持久 TurnError/TurnComplete，使冷快照停在最后一个可恢复边界。
@@ -3870,8 +3871,6 @@ export class ConversationV4Gateway {
     if (loaded.subagentsSeed || loaded.workflowActivityHistory !== undefined) {
       publisher.seedSubagents(loaded.subagentsSeed, loaded.workflowActivityHistory);
     }
-    // 同次恢复的种子先应用，再补 live buffer；较新的使用量和选模事件始终获胜。
-    if (loaded.usageSeed) publisher.seedUsage(loaded.usageSeed);
     const sourceEventSeq = Math.max(
       0,
       loaded.sourceEventSeq ??
@@ -4118,8 +4117,15 @@ export class ConversationV4Gateway {
       if (!publisher) return;
       void Promise.resolve(this.host.getSessionActualUsage!(sessionId))
         .then((usage) => {
-          publisher.applySessionActualUsage(usage);
-          // 绝对值走 state.updated delta；这里只负责把已入 delta 的订阅按各自窗口打帧。
+          if (
+            this.publishers.get(sessionId) !== publisher ||
+            !publisher.applySessionActualUsage(usage)
+          )
+            return;
+          // 账本刷新独立推进传输序号，后续 runtime 事件从同一序列继续。
+          const sequence = this.getOrCreateRawSequenceState(sessionId);
+          sequence.lastTransportSeq = publisher.getSnapshot().seq;
+          sequence.offset = sequence.lastTransportSeq - sequence.sourceEventSeq;
           for (const [routeKey, state] of this.flushStates) {
             if (state.sessionId !== sessionId) continue;
             if (!publisher.hasSubscription(state.subscriptionId, state.connectionId)) continue;

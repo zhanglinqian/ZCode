@@ -307,20 +307,21 @@ export class ConversationTopicPublisher {
   }
 
   /** 会话累计实际消耗：账本权威绝对值，沿既有 state.updated delta 管线发布。 */
-  applySessionActualUsage(
-    value: NonNullable<SessionUsageState["sessionActualUsage"]>,
-  ): void {
+  applySessionActualUsage(value: NonNullable<SessionUsageState["sessionActualUsage"]>): boolean {
+    const current = this.getSnapshot();
     const candidate = {
-      ...this.getSnapshot(),
-      usage: { ...this.getSnapshot().usage, sessionActualUsage: value },
+      ...current,
+      seq: current.seq + 1,
+      usage: { ...current.usage, sessionActualUsage: value },
     };
     const bytes = this.measureWireSnapshotBytes(this.getWireSnapshot(candidate));
     if (bytes > PROTOCOL_V4_LIMITS.logicalFrameAssemblyMaxBytes - PROJECTION_TERMINAL_RESERVE_BYTES)
       throw new ProjectionPayloadTooLargeError(bytes);
-    const deltas = this.projection.setSessionActualUsage(value);
-    if (!deltas.length) return;
+    const deltas = this.projection.setSessionActualUsage(value, candidate.seq);
+    if (!deltas.length) return false;
     this.wireSnapshotBytesUpperBound = bytes;
     this.appendDeltas(this.currentSeq, deltas);
+    return true;
   }
 
   /** cold hydration 的 store-verified subagent manifest，不产 delta。 */
@@ -520,7 +521,10 @@ export class ConversationTopicPublisher {
    */
   rehydrate(
     events: readonly SessionEvent[],
-    options: { onPayloadTooLarge?: (error: ProjectionPayloadTooLargeError) => void } = {},
+    options: {
+      onPayloadTooLarge?: (error: ProjectionPayloadTooLargeError) => void;
+      usageSeed?: SessionUsageSeed;
+    } = {},
   ): void {
     // 重放不能先清空当前 projection/log/subscription delivery，再逐条 replay：
     // 任一普通 reducer 异常都会把 topic 留在半重放状态。候选 publisher 不承接订阅，
@@ -572,8 +576,19 @@ export class ConversationTopicPublisher {
         previous.revision + 1,
       );
     }
+    // 回放事件没有账本绝对值。先保留已发布值，再应用种子，恢复增量才能携带最新合计。
+    const previousActualUsage = previous.usage.sessionActualUsage;
+    if (previousActualUsage) {
+      candidate.projection.setSessionActualUsage(previousActualUsage, previous.seq + 1);
+    }
+    if (options.usageSeed) candidate.projection.seedUsage(options.usageSeed);
+    const current = candidate.getSnapshot();
+    const snapshotBytes =
+      previous.runtimeInitialization || previousActualUsage || options.usageSeed
+        ? this.measureWireSnapshotBytes(this.getWireSnapshot(current))
+        : candidate.wireSnapshotBytesUpperBound;
     this.projection = candidate.projection;
-    const current = this.getSnapshot();
+    this.wireSnapshotBytesUpperBound = snapshotBytes;
     if (
       previous.runtimeInitialization &&
       previous.rows.window.length === current.rows.window.length &&
@@ -595,16 +610,13 @@ export class ConversationTopicPublisher {
         if (JSON.stringify(row) !== JSON.stringify(previous.rows.window[index]))
           deltas.push({ op: "row.upserted", row });
       });
-      this.wireSnapshotBytesUpperBound = this.measureWireSnapshotBytes(this.getWireSnapshot());
       this.appendDeltas(current.seq, deltas);
       return;
     }
 
-    if (usedBatchHydration || previous.runtimeInitialization) {
-      // 批量重放会把派生 actions 延迟到最终 materialization；若允许客户端
-      // 用逐事件旧快照的中间 base 续这份日志，batch 从未持有的旧 canEdit/canRetry 无法被
-      // 定点撤销。rehydrate 本来就要求所有现有订阅 resync，因此在当前 seq 建立 snapshot
-      // recovery boundary；此后新事件仍从该水位正常 resume，不改变 replayable 恢复语义。
+    if (usedBatchHydration || previous.runtimeInitialization || current.usage.sessionActualUsage) {
+      // 批量重放延后了 actions 物化，账本种子也只合入最终状态。以当前快照建立恢复边界，
+      // 从该水位起可续传后续事件，较旧的 base 通过快照恢复完整状态。
       this.log.splice(0, this.log.length);
       this.floorSeq = candidate.currentSeq;
     } else {
@@ -612,7 +624,6 @@ export class ConversationTopicPublisher {
       this.log.splice(0, this.log.length, ...candidate.log);
       this.floorSeq = candidate.floorSeq;
     }
-    this.wireSnapshotBytesUpperBound = candidate.wireSnapshotBytesUpperBound;
     for (const subscription of this.subscriptions.values()) {
       subscription.buffer = [];
       subscription.bufferBytes = 0;

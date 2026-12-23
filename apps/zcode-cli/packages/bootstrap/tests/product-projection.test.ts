@@ -7727,6 +7727,60 @@ describe("fork / modelChange marker", () => {
     });
   });
 
+  it("账本累计种子不受 context 水位守卫影响，ModelComplete 的 usage patch 保留累计", () => {
+    const log = new EventLog();
+    log.push(SessionEventType.SessionCreated, { mode: "default", contextWindow: 200_000 });
+    log.push(SessionEventType.ModelComplete, {
+      content: "",
+      stopReason: "end_turn",
+      querySource: "main_turn",
+      usage: { inputTokens: 700, outputTokens: 30 },
+    });
+    const { projection } = runAll(log.events);
+    expect(projection.getSnapshot().usage.contextWindow).toMatchObject({ usedTokens: 730 });
+    const sessionActualUsage = {
+      inputTokens: 1135,
+      outputTokens: 89,
+      reasoningTokens: 0,
+      cacheReadTokens: 12,
+      cacheWriteTokens: 0,
+      totalTokens: 1236,
+      modelRequestCount: 3,
+      completeness: "complete" as const,
+      revision: 7,
+    };
+    // 冷打开：回放历史 ModelComplete 后水位已 > 0；旧实现在水位守卫处整段 return，
+    // 合计要等首条 live ModelComplete 的 500ms 刷新才出现。
+    projection.seedUsage({
+      contextWindow: { usedTokens: 0, maxTokens: null, autoCompactThresholdTokens: null },
+      sessionActualUsage,
+    });
+    expect(projection.getSnapshot().usage.contextWindow).toMatchObject({ usedTokens: 730 });
+    expect(projection.getSnapshot().usage.sessionActualUsage).toEqual(sessionActualUsage);
+    // 更旧 revision 的迟到种子不能回退已发布值。
+    projection.seedUsage({
+      contextWindow: { usedTokens: 0, maxTokens: null, autoCompactThresholdTokens: null },
+      sessionActualUsage: { ...sessionActualUsage, revision: 3, totalTokens: 900 },
+    });
+    expect(projection.getSnapshot().usage.sessionActualUsage).toEqual(sessionActualUsage);
+
+    // state.updated 是键级整体替换：ModelComplete 的 usage patch 必须携带账本累计。
+    const deltas = projection.applyEvent(
+      log.push(SessionEventType.ModelComplete, {
+        content: "",
+        stopReason: "end_turn",
+        querySource: "main_turn",
+        usage: { inputTokens: 100, outputTokens: 20 },
+      }),
+    );
+    expect(projection.getSnapshot().usage.sessionActualUsage).toEqual(sessionActualUsage);
+    const usagePatches = deltas.flatMap((delta) =>
+      delta.op === "state.updated" && delta.patch.usage ? [delta.patch.usage] : [],
+    );
+    expect(usagePatches).toHaveLength(1);
+    expect(usagePatches[0]).toMatchObject({ sessionActualUsage });
+  });
+
   // ── M4：cancelBackgroundWork（BackgroundTask* → backgroundWorks 投影）──
   it("A/B：BackgroundTaskStarted → backgroundWorks 出现 running 项，Completed(cancelled) → cancelled", () => {
     const log = new EventLog();

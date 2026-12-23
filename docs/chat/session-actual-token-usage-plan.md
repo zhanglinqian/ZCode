@@ -1,6 +1,6 @@
 # 当前会话累计实际 Token 消耗（规划与验收）
 
-状态：已实施（2026-12-23，store + 投影 + CLI 订阅链路 + 工具条只读标签；desktop E2E 与 remote replayable 场景未运行）。口径及归属见 §1/§3；施工决议见 §6。
+状态：首版已随 mac 预览版 `4.2.7-a.17` 发布。首帧显示与重连续传修复已通过协议层验收，桌面与手机端到端验收待完成。计量口径见 §1/§3，首帧交付规则见 §8。
 
 ## 1. 功能与边界
 
@@ -57,7 +57,7 @@
 | STU05 | 主会话 10K、并行子执行 3K+5K、递归/后台 2K | 父累计 20K；迟到 child 只计一次，其他 session 不变 | ownership SQL + integration |
 | STU06 | A/B 会话，独立 fork，跨 workspace/remote | A/B 分离；fork 初始 0（未请求），复制文本不复制用量；远程账本仅由远端提供 | storage + desktop E2E |
 | STU07 | 已累计，切模型/执行引擎、compact | 累计不清零；Codex last/total 重复通知、线程身份切换不重计 | provider replay + engine integration |
-| STU08 | CLI 重启、冷打开、历史缺失、contextWindow=null | 已持久化历史与热态一致，未知状态与真实 0 不混淆，不依赖 contextWindow | cold hydration + projection |
+| STU08 | CLI 重启、冷打开、历史缺失、contextWindow=null | 首个会话快照携带账本合计，打开已有会话时随会话内容显示。窗口已有水位或容量未知时仍交付同一账本事实，覆盖不足时如实标记 | cold hydration + projection |
 | STU09 | 手机断线，父/子完成后 replay / snapshot reconnect | 与桌面精确值相同，回放不会双计 | remote replayable E2E |
 | STU10 | 窄窗/中英文、触摸/键盘、模型锁定 | 指标独立可读、精确明细可访问；额度圈/套餐菜单仍正常 | UI component + manual review |
 
@@ -82,12 +82,29 @@
 
 ## 7. 实施记录（2026-12-23）
 
-已落地（全部为工作区未提交改动，未发版）：
+首版实现已合入本地 `main`，并随 mac 预览版 `4.2.7-a.17` 发布。
 
 - **存储层**：迁移 `0028_session_usage_coverage`（`session.usage_coverage`，默认 partial）；`querySessionActualUsage` 用递归 CTE 沿 `session_task_link` 聚合子树 `model_usage`，`provider_total_tokens` 缺失回退 `computed_total_tokens`；`ensureSessionUsageCoverage` 首次落账原子置 complete。`queryTaskUsage` 原语义不动。
 - **Runtime**：`recordModelUsageFact` 落账后调用覆盖标记（capability 探测，旧宿主跳过）。
-- **快照/发布**：`sessionUsageStateSchema` additive `sessionActualUsage`（`.optional()`，含 revision）；`ProductProjection.seedUsage` 先于窗口守卫注入账本累计（水位 0/无效也能补种）；`setSessionActualUsage` 沿既有 `state.updated` delta 管线发布绝对值，revision 守卫拒绝旧值；`V4GatewayHost.getSessionActualUsage` 冷种子 + ModelComplete 后 trailing-edge 500ms 重查，dispose 清理定时器；bridge 实现 hook，账本失败/缺 capability 显式 unknown。
+- **快照与发布**：`sessionUsageStateSchema` 新增可选的 `sessionActualUsage` 字段，含 revision。`setSessionActualUsage` 沿 `state.updated` 发布绝对值并拒绝旧 revision。`ModelComplete` 后 500ms 合并刷新，dispose 清理定时器。bridge 在账本失败或缺少查询能力时标记 `unknown`。
 - **UI**：`SessionActualUsageLabel`（`chat-session-actual-usage` test id，complete/partial/unknown 三态 + 明细 tooltip，中英文案），挂 `V4ComposerToolbar` 独立于 context 圈与模型锁定；shared test-ids 登记与 architecture-policy 豁免同步。
 - **回归**：adapters `usage-query`（含新增聚合用例：子树归属、不扣 baseline、provider_total 回退、unknown/partial/complete、独立会话不串账）5/5；`session-store` 64/64（迁移清单/整行断言随 0028 更新）；bootstrap `product-projection` 249/249、`codex-thread-resume` 9/9、`v4-cold-resume` 除 2 个**HEAD 基线同样失败**的 CX06 用例（stash 对照证实为分支既有问题，与本次无关）外通过；core usage 相关 2/2；`pnpm typecheck`、`pnpm lint`（1451 警告 0 错误，与基线一致）、`pnpm architecture:check --changed`、`pnpm db:schema:check` 全部通过。
 
 未验（如实登记）：STU01–STU10 的 desktop E2E 与 remote replayable 场景未运行；真实 Codex/DSH 双引擎账本可用性未在真机核验；工具条标签真机渲染未验。`v4-bridge` 的 `getSessionUsageSeed` 在无窗口水位时也返回 unknown 聚合（不再返回 null 跳过），旧快照/旧客户端缺字段不受影响。
+
+## 8. 打开会话时随首帧显示累计（2026-12-23）
+
+冷打开已有会话时，首个可展示的会话快照包含账本累计。`loadPersistedEvents` 原先只交付上下文水位，未启动 runtime 的持久历史分支也没有账本种子。历史事件已建立上下文水位时，投影会跳过整份用量种子。随后 `ModelComplete` 的 `usage` 写入又会整体替换该字段，直到重新查询账本才恢复累计。
+
+```text
+订阅会话 → CLI 读取持久历史与对应会话账本 → V4 还原投影并应用账本累计
+                                               ├→ 桌面首帧与持续增量
+                                               └→ 远程首帧与断线恢复
+新请求记账 → 既有刷新管线读取账本 → 按 revision 发布绝对值
+```
+
+- `querySessionActualUsage` 先展开会话的执行子树，再用 `session_id IN (SELECT …)` 命中 `model_usage_session_turn_idx`。`model_usage` 继续由 CLI 作为唯一用量事实源，沿用同一查询接口、归属规则与覆盖状态。
+- 还原候选投影在生成快照或恢复增量前应用账本种子，按 `revision` 保留已发布的较新合计。`ModelComplete` 更新上下文水位与既有 `cumulative` 时保留账本累计。账本不可用时沿现有 `unknown` 语义展示。
+- 已订阅会话发布新合计时推进 V4 传输序号，并与同会话的 runtime 原始序号映射对齐。客户端可以应用此次增量，断线期间错过的增量也可从上次序号恢复。
+- 已用临时 SQLite 验证 `desktop-continuous` 与 `web-remote-replayable` 的历史首帧，runtime 尚未启动时交付已确认用量。投影和 publisher 回归覆盖已有窗口水位、旧 revision、模型完成增量和断线续传。
+- 使用同一 SQLite 表结构构造 39,000 条用量记录，其中 4,000 条归于目标会话及两层子会话。新旧聚合完全一致。旧查询的执行计划为 `SCAN m`，新查询为 `SEARCH m USING INDEX model_usage_session_turn_idx`，热查询中位数从 1.95 ms 降至 0.35 ms。桌面工具条的实际显示耗时待真机验收。
