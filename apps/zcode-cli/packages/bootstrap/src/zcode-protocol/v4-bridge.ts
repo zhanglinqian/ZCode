@@ -140,19 +140,18 @@ function normalizeStoredTitleSource(
 
 function sessionUsageSeedFromRuntimeContextUsage(
   contextUsage: ZCodeSessionContextUsage | undefined,
-  contextWindowOverride?: number,
-): SessionUsageSeed | null {
-  if (!contextUsage || contextUsage.used <= 0) {
-    return null;
-  }
+  contextWindowOverride: number | undefined,
+  sessionActualUsage: NonNullable<SessionUsageSeed["sessionActualUsage"]>,
+): SessionUsageSeed {
   return {
     contextWindow: {
-      usedTokens: contextUsage.used,
+      usedTokens: contextUsage?.used ?? 0,
       maxTokens: contextWindowOverride ?? null,
       autoCompactThresholdTokens: null,
-      ...(contextUsage.cache ? { cache: contextUsage.cache } : {}),
-      ...(contextUsage.breakdown ? { breakdown: contextUsage.breakdown } : {}),
+      ...(contextUsage?.cache ? { cache: contextUsage.cache } : {}),
+      ...(contextUsage?.breakdown ? { breakdown: contextUsage.breakdown } : {}),
     },
+    sessionActualUsage,
   };
 }
 
@@ -2020,21 +2019,16 @@ export function createConversationV4Gateway(
     },
     getSessionUsageSeed: async (sessionId, persistedMessages) => {
       const record = context.sessions.get(sessionId);
-      if (!record) return null;
-      const contextUsage = await readSessionContextUsage(context, sessionId, persistedMessages);
-      // usage seed 会在 hydration 后再次覆盖首帧分母；必须与合成事件
-      // 使用同一份当前模型 registry 真值，不能把旧 runtime projection 的窗口写回来。
-      const seed = sessionUsageSeedFromRuntimeContextUsage(
+      // 无常驻 record 的 live child 仍有持久账本，窗口和合计分别读取。
+      const [contextUsage, sessionActualUsage] = await Promise.all([
+        readSessionContextUsage(context, sessionId, persistedMessages),
+        sessionActualUsageFromStore(context, sessionId),
+      ]);
+      return sessionUsageSeedFromRuntimeContextUsage(
         contextUsage,
-        resolveSessionModelContextWindow(context, record),
-      );
-      // 会话累计实际消耗与窗口水位同批补种：账本失败只降级 unknown，不阻塞会话打开。
-      const sessionActualUsage = await sessionActualUsageFromStore(context, sessionId);
-      return {
-        contextWindow:
-          seed?.contextWindow ?? { usedTokens: 0, maxTokens: null, autoCompactThresholdTokens: null },
+        record ? resolveSessionModelContextWindow(context, record) : undefined,
         sessionActualUsage,
-      };
+      );
     },
     getSessionActualUsage: (sessionId) => sessionActualUsageFromStore(context, sessionId),
     // ── sessions-index hooks（workspace 分桶 + 冷启动 store 种子）──────────
@@ -2346,12 +2340,16 @@ export function createConversationV4Gateway(
         // 主对话历史只依赖持久化事实；旧路径在这里返回空数组会把冷会话误画成空白。
         const store = context.deps.sessionStore;
         if (!store) throw new Error("fault.subscribe.sessionNotFound");
-        const source = await loadPersistedConversationMaterialization({
-          sessionId,
-          persistedMessages,
-          memoryEvents: [],
-          store,
-        });
+        const [source, sessionActualUsage] = await Promise.all([
+          loadPersistedConversationMaterialization({
+            sessionId,
+            persistedMessages,
+            memoryEvents: [],
+            store,
+          }),
+          // 历史首帧早于 runtime 启动，账本累计随持久历史一并读取。
+          sessionActualUsageFromStore(context, sessionId),
+        ]);
         const merged = mergeColdConversationEvents({ ...source, sessionId });
         return {
           events: merged.events,
@@ -2359,6 +2357,11 @@ export function createConversationV4Gateway(
           sourceEventSeq: 0,
           // 持久历史首帧尚未启动 runtime，也未读取完整 journal；不能把未读取误报为 0。
           workflowActivityHistory: null,
+          usageSeed: sessionUsageSeedFromRuntimeContextUsage(
+            undefined,
+            undefined,
+            sessionActualUsage,
+          ),
           ...(source.sharedContextImport
             ? { sharedContextImport: source.sharedContextImport }
             : {}),
@@ -2442,9 +2445,15 @@ export function createConversationV4Gateway(
       // 冷恢复 transcript 不保存模型能力，旧 hydration 自行填 20 万；
       // provider registry 已在 resume 前同步完成，应按恢复/退避后的当前模型精确取值。
       const contextWindow = resolveSessionModelContextWindow(context, record);
+      // 首帧同时带窗口水位和账本累计，后续模型事件继续走既有刷新链路。
+      const [contextUsage, sessionActualUsage] = await Promise.all([
+        readSessionContextUsage(context, sessionId, source.messages),
+        sessionActualUsageFromStore(context, sessionId),
+      ]);
       const usageSeed = sessionUsageSeedFromRuntimeContextUsage(
-        await readSessionContextUsage(context, sessionId, source.messages),
+        contextUsage,
         contextWindow,
+        sessionActualUsage,
       );
       const merged = mergeColdConversationEvents({
         contextWindow,

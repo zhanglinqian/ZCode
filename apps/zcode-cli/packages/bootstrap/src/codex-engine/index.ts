@@ -473,6 +473,7 @@ export function createCodexEngineModel(options: CodexEngineOptions): Model {
 }
 
 export { createCodexModelCatalog } from "./model-catalog.js";
+export { resolveDshCuaMcpServers } from "./dsh-cua-server.js";
 export type {
   CodexModelCatalogOptions,
   CodexModelCatalogReader,

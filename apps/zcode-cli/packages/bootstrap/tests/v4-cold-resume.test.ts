@@ -921,6 +921,59 @@ describe("v4 冷恢复（gateway 单元）", () => {
     }
   });
 
+  it("冷打开首帧携带账本累计：回放 ModelComplete 推高水位后仍随首帧下发", async () => {
+    const sessionId = "sess-cold-actual-usage";
+    const sessionActualUsage = {
+      inputTokens: 1135,
+      outputTokens: 89,
+      reasoningTokens: 0,
+      cacheReadTokens: 12,
+      cacheWriteTokens: 0,
+      totalTokens: 1236,
+      modelRequestCount: 3,
+      completeness: "complete" as const,
+      revision: 7,
+    };
+    const getSessionUsageSeed = vi.fn(() => null);
+    const gateway = new ConversationV4Gateway({
+      sessionExists: () => true,
+      emitWireFrame: () => {},
+      executeCommand: async () => undefined,
+      getSessionUsageSeed,
+      loadPersistedEvents: async () => ({
+        synthesized: true,
+        sourceEventSeq: 2,
+        events: [
+          makeEvent(sessionId, 1, SessionEventType.SessionCreated, { contextWindow: 200_000 }),
+          makeEvent(sessionId, 2, SessionEventType.ModelComplete, {
+            content: "",
+            stopReason: "end_turn",
+            querySource: "main_turn",
+            usage: { inputTokens: 700, outputTokens: 30 },
+          }),
+        ],
+        usageSeed: {
+          contextWindow: { usedTokens: 0, maxTokens: null, autoCompactThresholdTokens: null },
+          sessionActualUsage,
+        },
+      }),
+    });
+    try {
+      const result = await gateway.subscribe(subscribeParams(sessionId));
+      if (result.initialFrame?.payload.kind !== "snapshot") throw new Error("Expected snapshot");
+      expect(result.initialFrame.payload.snapshot.usage.contextWindow).toMatchObject({
+        usedTokens: 730,
+      });
+      // 首帧即带合计，不等首条 live ModelComplete 触发的 500ms 刷新。
+      expect(result.initialFrame.payload.snapshot.usage.sessionActualUsage).toEqual(
+        sessionActualUsage,
+      );
+      expect(getSessionUsageSeed).not.toHaveBeenCalled();
+    } finally {
+      gateway.dispose();
+    }
+  });
+
   it("首帧编码耗时包含 wire projection 构建", async () => {
     const sessionId = "sess-live-initial-frame-timing";
     const host = makeColdHost();
@@ -4300,8 +4353,29 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         return frame.payload.snapshot;
       };
       try {
+        await store.recordModelUsage({
+          id: "history-first-model-usage",
+          logicalRequestId: "history-first-model-usage",
+          sessionID: SESSION_ID,
+          querySource: "main_turn",
+          providerId: "glm",
+          modelId: "glm-4.7",
+          status: "completed",
+          startedAt: 1,
+          inputTokens: 1100,
+          outputTokens: 136,
+          computedTotalTokens: 1236,
+        });
+        await store.ensureSessionUsageCoverage(SESSION_ID);
+        const expectedUsage = {
+          totalTokens: 1236,
+          modelRequestCount: 1,
+          completeness: "complete",
+          revision: 3,
+        };
         const initial = await subscribe("first");
         expect(initial.completedActivityCount).toBeNull();
+        expect(initial.usage.sessionActualUsage).toMatchObject(expectedUsage);
         expect(probe.resumeCalls).toBe(0);
         expect(initial.runtimeInitialization?.status).toBe("initializing");
         expect(JSON.stringify(initial.rows)).toContain("历史回答二");
@@ -4319,12 +4393,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         const reconnect = await subscribe("reconnect");
         expect(reconnect.runtimeInitialization?.status).toBe("failed");
         expect(reconnect.completedActivityCount).toBeNull();
+        expect(reconnect.usage.sessionActualUsage).toMatchObject(expectedUsage);
         expect(apps).toHaveLength(1);
         probe.failResume = false;
         await subscribe("retry", failed.runtimeInitialization!.attemptId);
         await vi.waitFor(() => expect(latest()?.runtimeInitialization?.status).toBe("ready"));
         expect(apps).toHaveLength(2);
         expect(latest()?.completedActivityCount).toBe(1);
+        expect(latest()?.usage.sessionActualUsage).toMatchObject(expectedUsage);
         expect(latest()!.seq).toBeGreaterThan(initial.seq);
         expect(latest()!.rows.totalCount).toBe(initial.rows.totalCount);
         expect(

@@ -2,6 +2,8 @@
 //
 // 职责严格限定为：设备鉴权与登记、邀请码哈希路由、配对申请转交、在线状态、设备间字节流转发。
 // 它不解析也不保存任何 RPC / 项目 / 会话内容：转发的字节已经过设备间端到端会话加密。
+// 多产品共用一个实例：auth 可带 product 声明所属产品，设备、配对、邀请码、在线、流都按产品隔离
+// （见 scopeID）；不带 product 的连接归入缺省产品 zcode，键与通用化之前逐字节一致。
 // 只使用标准库（WebSocket 按 RFC 6455 最小实现），便于交叉编译成单个静态二进制部署。
 package main
 
@@ -35,6 +37,9 @@ const (
 	maxMessageBytes       = 1 << 20
 	maxStreamChunkBytes   = 512 * 1024
 	pairRequestsPerMinute = 20
+	// defaultProduct：不带 product 的 auth 所属产品（焚诀）。它的状态键保持裸 deviceId。
+	defaultProduct = "zcode"
+	maxProductName = 32
 )
 
 // ---------------------------------------------------------------------------
@@ -46,6 +51,8 @@ type storedDevice struct {
 	DisplayName string `json:"displayName"`
 	Platform    string `json:"platform"`
 	AppVersion  string `json:"appVersion"`
+	// Product 只对非缺省产品序列化，缺省产品的状态文件与通用化之前逐字节一致。
+	Product string `json:"product,omitempty"`
 }
 
 type state struct {
@@ -80,19 +87,32 @@ type stream struct {
 }
 
 type device struct {
+	// id 是作用域 ID（见 scopeID），也是所有内部表的键；线上只出现 wireID(id)。
 	id string
 	// role：main（接收入站）或 host（发起出站）。同一设备每种角色只保留一条连接。
-	role    string
+	role string
+	// product：handleAuth 解析出的产品名；未经鉴权的夹具设备为空，视为缺省产品。
+	product string
 	stored  storedDevice
 	conn    *wsConn
 	pairReq int
 	pairWin time.Time
 }
 
+// productName：设备所属产品名。
+func (d *device) productName() string {
+	if d.product == "" {
+		return defaultProduct
+	}
+	return d.product
+}
+
 type server struct {
 	mu        sync.Mutex
 	state     state
 	statePath string
+	// products：允许鉴权的产品白名单（RELAY_PRODUCTS）。nil 表示未配置，只放行缺省产品。
+	products  map[string]bool
 	online    map[string]*device
 	pairReqs  map[string]*pairRequest
 	pairCodes map[string]*pairCode // key: code
@@ -110,6 +130,84 @@ type server struct {
 
 // onlineKey：在线表按「设备|角色」建键。
 func onlineKey(deviceID, role string) string { return deviceID + "|" + role }
+
+// scopeID：设备在全部内部表（设备、配对、邀请码、在线、声明、配对申请、流、nonce）里的键。
+// 缺省产品保持裸 deviceId，与通用化之前的状态文件逐字节一致，旧二进制可直接回滚；
+// 其它产品用「产品:设备ID」隔离命名空间——产品名不含冒号，第一个冒号之后一定是设备 ID。
+// 线上寻址一律按发送方自己的产品加前缀，所以一个产品的设备寻址不到另一个产品的设备。
+func scopeID(product, deviceID string) string {
+	if product == "" || product == defaultProduct {
+		return deviceID
+	}
+	return product + ":" + deviceID
+}
+
+// wireID：发到线上的 deviceId 永远是裸 ID，产品前缀只在服务端内部使用。
+func wireID(scoped string) string {
+	if i := strings.IndexByte(scoped, ':'); i >= 0 {
+		return scoped[i+1:]
+	}
+	return scoped
+}
+
+// productOf：作用域 ID 对应的产品名。
+func productOf(scoped string) string {
+	if i := strings.IndexByte(scoped, ':'); i >= 0 {
+		return scoped[:i]
+	}
+	return defaultProduct
+}
+
+// validProductName：小写字母开头，只含小写字母、数字、连字符。
+func validProductName(name string) bool {
+	if len(name) == 0 || len(name) > maxProductName {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'a' && c <= 'z':
+		case c >= '0' && c <= '9' || c == '-':
+			if i == 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// validHexID：32 位小写十六进制设备 ID（各端由公钥派生）。缺省产品沿用自己的历史格式不强制。
+func validHexID(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// productAllowed：产品白名单。未配置（nil）时只放行缺省产品，与通用化之前的部署行为一致。
+func (s *server) productAllowed(product string) bool {
+	if s.products == nil {
+		return product == defaultProduct
+	}
+	return s.products[product]
+}
+
+// authSigningPayload：不带产品的 auth 沿用 v1 载荷（现有客户端逐字节不变）；
+// 带产品的 auth 用 v2 载荷把产品名签进去，截获的缺省产品 auth 不能改个 product 重放到别的命名空间。
+func authSigningPayload(product, deviceID, nonce string, timestamp int64) string {
+	if product == "" || product == defaultProduct {
+		return "zcode-paired-relay-auth/v1\n" + deviceID + "\n" + nonce + "\n" + fmt.Sprint(timestamp)
+	}
+	return "zcode-paired-relay-auth/v2\n" + product + "\n" + deviceID + "\n" + nonce + "\n" + fmt.Sprint(timestamp)
+}
 
 // mainOf：设备上负责接收入站（配对申请、字节流）的那条连接。
 func (s *server) mainOf(deviceID string) *device { return s.online[onlineKey(deviceID, "main")] }
@@ -162,19 +260,21 @@ func claimKey(from, to string) string { return from + ">" + to }
 
 // handlePairSync：设备声明自己已与 targetID 配对（局域网配对不经中继，中继无从得知）。
 // 只有对端也声明过时才登记配对关系；否则只记下这一侧的声明，等对端上线后补齐。
+// targetID 是线上裸 ID，按声明方自己的产品落作用域。
 func (s *server) handlePairSync(dev *device, targetID string) {
-	if targetID == "" || targetID == dev.id {
+	target := scopeID(dev.productName(), targetID)
+	if targetID == "" || target == dev.id {
 		return
 	}
 	s.mu.Lock()
-	s.pairClaims[claimKey(dev.id, targetID)] = true
-	if !s.pairClaims[claimKey(targetID, dev.id)] {
+	s.pairClaims[claimKey(dev.id, target)] = true
+	if !s.pairClaims[claimKey(target, dev.id)] {
 		s.mu.Unlock()
 		return
 	}
-	delete(s.pairClaims, claimKey(dev.id, targetID))
-	delete(s.pairClaims, claimKey(targetID, dev.id))
-	key := pairKey(dev.id, targetID)
+	delete(s.pairClaims, claimKey(dev.id, target))
+	delete(s.pairClaims, claimKey(target, dev.id))
+	key := pairKey(dev.id, target)
 	if s.state.Pairs[key] {
 		s.mu.Unlock()
 		return
@@ -182,7 +282,7 @@ func (s *server) handlePairSync(dev *device, targetID string) {
 	s.state.Pairs[key] = true
 	s.saveLocked()
 	s.mu.Unlock()
-	log.Printf("pair established (sync) %s <-> %s", dev.id, targetID)
+	log.Printf("pair established (sync) %s <-> %s", dev.id, target)
 }
 
 func (s *server) saveLocked() {
@@ -399,10 +499,12 @@ func send(conn *wsConn, value any) {
 // ---------------------------------------------------------------------------
 
 type authMsg struct {
-	Type      string `json:"type"`
-	DeviceID  string `json:"deviceId"`
-	Role      string `json:"role"`
-	Nonce     string `json:"nonce"`
+	Type     string `json:"type"`
+	DeviceID string `json:"deviceId"`
+	Role     string `json:"role"`
+	Nonce    string `json:"nonce"`
+	// Product：所属产品，缺省 zcode。带产品的 auth 用 v2 签名载荷（见 authSigningPayload）。
+	Product   string `json:"product,omitempty"`
 	Timestamp int64  `json:"timestamp"`
 	Signature string `json:"signature"`
 	Device    *struct {
@@ -522,7 +624,7 @@ func (s *server) sendError(dev *device, code, message, requestID string) {
 	send(dev.conn, relayError(code, message, requestID))
 }
 
-// notifyPresenceLocked 向 a 的已配对对端通报 a 的在线状态；调用方持锁。
+// notifyPresenceLocked 向 a 的已配对对端通报 a 的在线状态；a 为作用域 ID，调用方持锁。
 func (s *server) notifyPresenceLocked(a string, online bool) {
 	for key := range s.state.Pairs {
 		parts := strings.SplitN(key, "|", 2)
@@ -538,7 +640,7 @@ func (s *server) notifyPresenceLocked(a string, online bool) {
 			continue
 		}
 		if peer := s.mainOf(peerID); peer != nil && peerID != a {
-			send(peer.conn, map[string]any{"type": "presence", "deviceId": a, "online": online})
+			send(peer.conn, map[string]any{"type": "presence", "deviceId": wireID(a), "online": online})
 		}
 	}
 }
@@ -554,10 +656,21 @@ func (s *server) handleAuth(dev *device, msg authMsg) error {
 	if msg.Role != "main" && msg.Role != "host" {
 		return errors.New("auth role invalid")
 	}
-	payload := "zcode-paired-relay-auth/v1\n" + msg.DeviceID + "\n" + msg.Nonce + "\n" + fmt.Sprint(msg.Timestamp)
+	product := msg.Product
+	if product == "" {
+		product = defaultProduct
+	}
+	if !validProductName(product) || !s.productAllowed(product) {
+		return errors.New("auth product not allowed")
+	}
+	if product != defaultProduct && !validHexID(msg.DeviceID) {
+		return errors.New("auth device id invalid")
+	}
+	id := scopeID(product, msg.DeviceID)
+	payload := authSigningPayload(product, msg.DeviceID, msg.Nonce, msg.Timestamp)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	stored, known := s.state.Devices[msg.DeviceID]
+	stored, known := s.state.Devices[id]
 	publicKey := ""
 	if known {
 		publicKey = stored.PublicKey
@@ -570,7 +683,7 @@ func (s *server) handleAuth(dev *device, msg authMsg) error {
 	}
 	// 重放检查放在验签之后：未通过验签的请求不消耗 nonce，伪造签名不能让合法 auth 变成「重放」。
 	// 按设备而不是按角色记录：同一设备换角色重放同一条 auth 同样无效。过期清理在 main 的周期任务里。
-	nonceKey := msg.DeviceID + "|" + msg.Nonce
+	nonceKey := id + "|" + msg.Nonce
 	if _, used := s.usedNonces[nonceKey]; used {
 		return errors.New("auth replayed")
 	}
@@ -579,44 +692,50 @@ func (s *server) handleAuth(dev *device, msg authMsg) error {
 		if msg.Device == nil || msg.Device.DisplayName == "" {
 			return errors.New("device metadata required for first registration")
 		}
-		s.state.Devices[msg.DeviceID] = storedDevice{
+		record := storedDevice{
 			PublicKey:   msg.Device.PublicKey,
 			DisplayName: msg.Device.DisplayName,
 			Platform:    msg.Device.Platform,
 			AppVersion:  msg.Device.AppVersion,
+			Product:     product,
 		}
+		if product == defaultProduct {
+			record.Product = ""
+		}
+		s.state.Devices[id] = record
 		s.saveLocked()
-		log.Printf("device registered id=%s name=%q", msg.DeviceID, msg.Device.DisplayName)
+		log.Printf("device registered id=%s name=%q", id, msg.Device.DisplayName)
 	} else if msg.Device != nil && msg.Device.DisplayName != "" {
 		// 已登记设备只允许更新显示信息；公钥不可经中继替换。
 		stored.DisplayName = msg.Device.DisplayName
 		stored.Platform = msg.Device.Platform
 		stored.AppVersion = msg.Device.AppVersion
-		s.state.Devices[msg.DeviceID] = stored
+		s.state.Devices[id] = stored
 		s.saveLocked()
 	}
-	key := onlineKey(msg.DeviceID, msg.Role)
+	key := onlineKey(id, msg.Role)
 	if previous := s.online[key]; previous != nil && previous.conn != dev.conn {
 		// 同一设备同一角色重复上线：旧连接被替换。另一角色的连接不受影响。
 		send(previous.conn, relayError("AUTH_FAILED", "superseded by a newer connection", ""))
 		previous.conn.Close()
 	}
-	dev.id = msg.DeviceID
+	dev.id = id
 	dev.role = msg.Role
-	dev.stored = s.state.Devices[msg.DeviceID]
+	dev.product = product
+	dev.stored = s.state.Devices[id]
 	s.online[key] = dev
 	send(dev.conn, map[string]any{"type": "auth_ack", "deviceId": msg.DeviceID, "serverTs": now})
 	for key := range s.state.Pairs {
 		parts := strings.SplitN(key, "|", 2)
-		if len(parts) == 2 && (parts[0] == msg.DeviceID || parts[1] == msg.DeviceID) {
+		if len(parts) == 2 && (parts[0] == id || parts[1] == id) {
 			peerID := parts[0]
-			if peerID == msg.DeviceID {
+			if peerID == id {
 				peerID = parts[1]
 			}
-			send(dev.conn, map[string]any{"type": "presence", "deviceId": peerID, "online": s.anyOnline(peerID) && peerID != msg.DeviceID})
+			send(dev.conn, map[string]any{"type": "presence", "deviceId": wireID(peerID), "online": s.anyOnline(peerID) && peerID != id})
 		}
 	}
-	s.notifyPresenceLocked(msg.DeviceID, true)
+	s.notifyPresenceLocked(id, true)
 	return nil
 }
 
@@ -670,7 +789,8 @@ func (s *server) handlePairRequest(dev *device, msg pairRequestMsg, requestID st
 		s.sendError(dev, "AUTH_FAILED", "mobile pairing requires a signed controller role", msg.RequestID)
 		return
 	}
-	if !ok || !verify(pub, payload, inner.Signature) || req.DeviceID != dev.id {
+	// 配对申请的签名载荷用的是线上裸设备 ID。
+	if !ok || !verify(pub, payload, inner.Signature) || req.DeviceID != wireID(dev.id) {
 		s.sendError(dev, "AUTH_FAILED", "pairing request signature invalid", msg.RequestID)
 		return
 	}
@@ -685,6 +805,12 @@ func (s *server) handlePairRequest(dev *device, msg pairRequestMsg, requestID st
 		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(msg.Code)))
 		targetID = s.state.RelayCodes[hash]
 		persistent = targetID != ""
+	}
+	// 邀请码属于某个产品的命名空间：别的产品的设备拿到码也不能跨产品配对，码本身不受影响。
+	if targetID != "" && productOf(targetID) != dev.productName() {
+		s.mu.Unlock()
+		s.sendError(dev, "PAIR_CODE_INVALID", "pairing code is invalid or expired", requestID)
+		return
 	}
 	if targetID == "" {
 		delete(s.pairCodes, msg.Code)
@@ -747,11 +873,13 @@ func (s *server) handleStreamOpen(dev *device, streamID, targetID string) {
 		s.sendError(dev, "AUTH_FAILED", "connection is no longer current", streamID)
 		return
 	}
-	if !s.isPaired(dev.id, targetID) {
+	// 目标按发起方自己的产品落作用域：寻址不到别的产品的设备。
+	target := scopeID(dev.productName(), targetID)
+	if !s.isPaired(dev.id, target) {
 		s.sendError(dev, "NOT_PAIRED", "devices are not paired", streamID)
 		return
 	}
-	target, online := s.mainOf(targetID), s.mainOf(targetID) != nil
+	targetDev, online := s.mainOf(target), s.mainOf(target) != nil
 	if !online {
 		s.sendError(dev, "TARGET_OFFLINE", "target device is offline", streamID)
 		return
@@ -760,8 +888,8 @@ func (s *server) handleStreamOpen(dev *device, streamID, targetID string) {
 		s.sendError(dev, "PROTOCOL", "stream id already in use", streamID)
 		return
 	}
-	s.streams[streamID] = &stream{ID: streamID, A: dev, B: target}
-	send(target.conn, map[string]any{"type": "stream-open", "streamId": streamID, "sourceDeviceId": dev.id})
+	s.streams[streamID] = &stream{ID: streamID, A: dev, B: targetDev}
+	send(targetDev.conn, map[string]any{"type": "stream-open", "streamId": streamID, "sourceDeviceId": wireID(dev.id)})
 }
 
 func (s *server) handleStreamFrame(dev *device, streamID, data string) {
@@ -804,6 +932,7 @@ func (s *server) handleStreamClose(dev *device, streamID string) {
 // handleRevoke：一端撤销配对。中继删除配对关系、关掉两端之间的流，并通知对方。
 func (s *server) handleRevoke(dev *device, targetID string) {
 	s.mu.Lock()
+	targetID = scopeID(dev.productName(), targetID)
 	key := pairKey(dev.id, targetID)
 	delete(s.pairClaims, claimKey(dev.id, targetID))
 	delete(s.pairClaims, claimKey(targetID, dev.id))
@@ -828,7 +957,7 @@ func (s *server) handleRevoke(dev *device, targetID string) {
 	s.mu.Unlock()
 	// 手机只持host角色；先通知所有当前角色撤销，再关闭流，避免把撤销误判为断网重连。
 	for _, target := range targets {
-		send(target.conn, map[string]any{"type": "revoked", "byDeviceId": dev.id})
+		send(target.conn, map[string]any{"type": "revoked", "byDeviceId": wireID(dev.id)})
 	}
 	for _, st := range closed {
 		peer := st.A
@@ -861,7 +990,7 @@ func (s *server) disconnect(dev *device) {
 					peerID = parts[1]
 				}
 				if peer := s.mainOf(peerID); peer != nil && !s.anyOnline(dev.id) {
-					send(peer.conn, map[string]any{"type": "presence", "deviceId": dev.id, "online": false})
+					send(peer.conn, map[string]any{"type": "presence", "deviceId": wireID(dev.id), "online": false})
 				}
 			}
 		}
@@ -970,9 +1099,20 @@ func main() {
 	if statePath == "" {
 		statePath = "device-relay-state.json"
 	}
+	// RELAY_PRODUCTS：允许鉴权的产品白名单（逗号分隔）。未设置时只放行缺省产品，与多产品之前的部署一致。
+	products := map[string]bool{}
+	for _, name := range strings.Split(os.Getenv("RELAY_PRODUCTS"), ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			products[name] = true
+		}
+	}
+	if len(products) == 0 {
+		products[defaultProduct] = true
+	}
 	s := &server{
 		state:      loadState(statePath),
 		statePath:  statePath,
+		products:   products,
 		online:     map[string]*device{},
 		pairReqs:   map[string]*pairRequest{},
 		pairCodes:  map[string]*pairCode{},

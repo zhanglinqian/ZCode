@@ -10,8 +10,10 @@ import type { ZCodeAppOptions } from "./types.js";
 import { getPluginStorageRoot } from "./paths.js";
 import {
   DEFAULT_ENABLED_OFFICIAL_PLUGIN_IDS,
+  OFFICIAL_CUA_PLUGIN_ID,
   OFFICIAL_VISUALIZE_PLUGIN_ID,
 } from "./official-plugin-definitions.js";
+import { ZCODE_PRODUCT_FLAVOR } from "@zcode/shared";
 import { collectDynamicWorkflowDisabledSkillPaths } from "./dynamic-workflow-gate.js";
 
 /**
@@ -52,7 +54,12 @@ export async function createAppSkillPort(input: {
         ? collectDynamicWorkflowDisabledSkillPaths(input.bundledSkillRoots)
         : [],
     // 终端会话没有内联视图宿主；只过滤官方插件身份，与启动时的 visualize 门一致。
-    excludedPluginIds: options.includeVisualize ? [] : [OFFICIAL_VISUALIZE_PLUGIN_ID],
+    // 焚诀：电脑控制后端是官方 DSH cua-mcp（documents/方案设计/电脑控制DSH后端替换方案.md），
+    // CUA 插件的 js-cell 技能文档指向恒 fail-closed 的 zcode-cua 运行时，不给模型注入。
+    excludedPluginIds: [
+      ...(options.includeVisualize ? [] : [OFFICIAL_VISUALIZE_PLUGIN_ID]),
+      ...(ZCODE_PRODUCT_FLAVOR === "fenjue" ? [OFFICIAL_CUA_PLUGIN_ID] : []),
+    ],
     logger: input.logger,
   };
   const source = options.skillCatalogSourceRegistry

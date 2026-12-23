@@ -350,6 +350,76 @@ describe("恢复协议黄金路径：snapshot/resume + 续流 ≡ 全量重放",
 });
 
 describe("帧区间记账与替换语义", () => {
+  const sessionActualUsage = {
+    inputTokens: 700,
+    outputTokens: 30,
+    reasoningTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    totalTokens: 730,
+    modelRequestCount: 1,
+    completeness: "complete" as const,
+    revision: 3,
+  };
+  const usageSeed = {
+    contextWindow: { usedTokens: 0, maxTokens: null, autoCompactThresholdTokens: null },
+    sessionActualUsage,
+  };
+
+  it.each(["continuous", "replayable"] as const)(
+    "新增账本累计可独立送达已打开会话并从旧水位续传（%s）",
+    (deliveryProfile) => {
+      const publisher = new ConversationTopicPublisher("session-1", "epoch-1");
+      publisher.rehydrate(makeLog(1).events);
+      publisher.seedUsage(usageSeed);
+      const initial = publisher.subscribe({ connectionId: "reader", deliveryProfile });
+      const store = { seq: 0, snapshot: null as ConversationSnapshot | null };
+      clientApply(store, initial.frame!);
+      const reconnectStore = { ...store };
+      const base = { logEpoch: "epoch-1", seq: store.seq };
+      const newerUsage = {
+        ...sessionActualUsage,
+        inputTokens: 800,
+        totalTokens: 830,
+        modelRequestCount: 2,
+        revision: 5,
+      };
+
+      publisher.applySessionActualUsage(newerUsage);
+      clientApply(store, publisher.flush(initial.ack.subscriptionId, "reader")!);
+      expect(store.snapshot!.usage.sessionActualUsage).toEqual(newerUsage);
+
+      const resumed = publisher.subscribe({ connectionId: "reconnect", deliveryProfile, base });
+      expect(resumed.ack.mode).toBe("resume");
+      clientApply(reconnectStore, resumed.frame!);
+      expect(reconnectStore.snapshot!.usage.sessionActualUsage).toEqual(newerUsage);
+    },
+  );
+
+  it("重物化的恢复增量保留比冷种子更新的账本累计", () => {
+    const log = makeLog(1);
+    const publisher = new ConversationTopicPublisher("session-1", "epoch-1");
+    publisher.rehydrate(log.events);
+    const newerUsage = {
+      ...sessionActualUsage,
+      inputTokens: 800,
+      totalTokens: 830,
+      modelRequestCount: 2,
+      revision: 5,
+    };
+    publisher.seedUsage({ ...usageSeed, sessionActualUsage: newerUsage });
+    publisher.setRuntimeInitialization({ status: "initializing", attemptId: "first" });
+    const initial = publisher.subscribe({ connectionId: "reader" });
+    const store = { seq: 0, snapshot: null as ConversationSnapshot | null };
+    clientApply(store, initial.frame!);
+
+    publisher.rehydrate(log.events, { usageSeed });
+    const frame = publisher.flush(initial.ack.subscriptionId, "reader")!;
+    expect(frame.payload.kind).toBe("deltas");
+    clientApply(store, frame);
+    expect(store.snapshot!.usage.sessionActualUsage).toEqual(newerUsage);
+  });
+
   it.each(["continuous", "replayable"] as const)(
     "历史初始化与重试保持已分页窗口（%s）",
     (deliveryProfile) => {

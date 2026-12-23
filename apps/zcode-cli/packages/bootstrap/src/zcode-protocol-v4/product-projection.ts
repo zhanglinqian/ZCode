@@ -1001,27 +1001,21 @@ export class ProductProjection {
   }
 
   seedUsage(seed: SessionUsageSeed): void {
+    // 历史回放可能已建立窗口水位，账本累计需要在水位守卫前写入首帧投影。
+    if (seed.sessionActualUsage) {
+      this.setSessionActualUsage(seed.sessionActualUsage, this.snapshot.seq);
+    }
     const current = this.snapshot.usage;
     const currentContextWindow = current.contextWindow;
     if (currentContextWindow) {
       this.contextWindowState.usedTokens = currentContextWindow.usedTokens;
     }
-    // 会话累计实际消耗是账本权威的绝对值：先于 context 水位守卫注入——
-    // 未知窗口容量不能掩盖「已记录用量/未知」的展示；缺字段保持旧态（旧快照兼容）。
-    const seededActualUsage = seed.sessionActualUsage ?? current.sessionActualUsage;
     // 未知容量也有内部用量事实；迟到的恢复种子不能覆盖真实 ModelComplete/Compact 水位。
     if (this.contextWindowState.usedTokens > 0) {
       return;
     }
     const seededContextWindow = seed.contextWindow;
     if (!Number.isFinite(seededContextWindow.usedTokens) || seededContextWindow.usedTokens <= 0) {
-      // 窗口种子无效时仍注入账本累计；context 字段维持旧值，不产虚假分母。
-      if (seededActualUsage && seededActualUsage !== current.sessionActualUsage) {
-        this.snapshot = {
-          ...this.snapshot,
-          usage: { ...current, sessionActualUsage: seededActualUsage },
-        };
-      }
       return;
     }
     const cumulative = {
@@ -1037,6 +1031,7 @@ export class ProductProjection {
       this.snapshot = {
         ...this.snapshot,
         usage: {
+          ...current,
           contextWindow: currentContextWindow
             ? {
                 ...currentContextWindow,
@@ -1044,7 +1039,6 @@ export class ProductProjection {
               }
             : null,
           cumulative,
-          ...(seededActualUsage ? { sessionActualUsage: seededActualUsage } : {}),
         },
       };
       return;
@@ -1053,13 +1047,6 @@ export class ProductProjection {
       seededContextWindow.maxTokens !== null &&
       (!Number.isFinite(seededContextWindow.maxTokens) || seededContextWindow.maxTokens <= 0)
     ) {
-      // 种子窗口无效时仍允许注入账本累计；context 字段维持旧值，不产虚假分母。
-      if (seededActualUsage) {
-        this.snapshot = {
-          ...this.snapshot,
-          usage: { ...current, sessionActualUsage: seededActualUsage },
-        };
-      }
       return;
     }
 
@@ -1069,12 +1056,12 @@ export class ProductProjection {
     this.snapshot = {
       ...this.snapshot,
       usage: {
+        ...current,
         contextWindow:
           seededContextWindow.maxTokens === null
             ? null
             : { ...seededContextWindow, maxTokens: seededContextWindow.maxTokens },
         cumulative,
-        ...(seededActualUsage ? { sessionActualUsage: seededActualUsage } : {}),
       },
     };
   }
@@ -1082,10 +1069,11 @@ export class ProductProjection {
   /**
    * 账本聚合更新（绝对值）：返回 state.updated delta 交给 publisher 沿既有管线发布，
    * 投影不做增量累加，避免 replay / 迟到 child 双计。revision 单调才能让 conflation
-   * 保留最新绝对值；旧值（revision 更小）按调用方守卫拒绝并返回空 delta。
+   * 保留最新绝对值。实时更新推进传输序号，使客户端能应用独立于 runtime 事件的增量。
    */
   setSessionActualUsage(
     value: NonNullable<SessionUsageState["sessionActualUsage"]>,
+    minimumSeq = this.snapshot.seq + 1,
   ): ConversationDelta[] {
     const current = this.snapshot.usage.sessionActualUsage;
     if (current && value.revision < current.revision) return [];
@@ -1097,6 +1085,7 @@ export class ProductProjection {
       return [];
     this.snapshot = {
       ...this.snapshot,
+      seq: Math.max(this.snapshot.seq, minimumSeq),
       usage: { ...this.snapshot.usage, sessionActualUsage: value },
     };
     return [{ op: "state.updated", patch: { usage: this.snapshot.usage } }];
@@ -6236,11 +6225,14 @@ export class ProductProjection {
     const usedTokens = getModelUsageContextTokens(usage) ?? 0;
     this.contextWindowState.usedTokens = usedTokens;
     const maxTokens = payload.contextWindow ?? this.contextWindowState.maxTokens;
-    const cumulative = this.snapshot.usage.cumulative;
+    const currentUsage = this.snapshot.usage;
+    const cumulative = currentUsage.cumulative;
     deltas.push({
       op: "state.updated",
       patch: {
         usage: {
+          // state.updated 整体替换 usage，保留已经发布的账本累计。
+          ...currentUsage,
           // Bug 原因：registry 已显式清除窗口时，缺少 contextWindow 的 ModelComplete
           // 过去会用 0 重建对象，破坏未知容量语义。token 继续在侧状态和累计值中更新。
           contextWindow:
@@ -6250,7 +6242,7 @@ export class ProductProjection {
                   usedTokens,
                   maxTokens,
                   autoCompactThresholdTokens:
-                    this.snapshot.usage.contextWindow?.autoCompactThresholdTokens ?? null,
+                    currentUsage.contextWindow?.autoCompactThresholdTokens ?? null,
                   ...(payload.cacheHit ? { cache: payload.cacheHit } : {}),
                   ...(payload.contextUsageBreakdown && payload.contextUsageBreakdown.length > 0
                     ? { breakdown: payload.contextUsageBreakdown }

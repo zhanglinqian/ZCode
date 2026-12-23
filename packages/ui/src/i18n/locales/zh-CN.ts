@@ -3,7 +3,7 @@ import { requestSecurityMessagesZhCN } from "@/request-security-edition/messages
 const zhCN: Record<string, string> = {
   "chat.engine.nativeModelLocked": "正在使用 Codex；切回焚诀后可更改 API 模型。",
   "chat.engine.label": "执行引擎",
-  "chat.engine.native": "焚诀 Agent",
+  "chat.engine.native": "ZCode CLI",
   "chat.engine.codexModel": "Codex 模型 ID",
   "chat.engine.switchFailed": "切换执行引擎失败。",
   "chat.engine.busy": "请等待当前任务和队列空闲后切换。",
@@ -7197,7 +7197,7 @@ const zhCN: Record<string, string> = {
   "chat.contextUsage.breakdown.mcpTools": "MCP 工具",
   "chat.contextUsage.compress": "压缩",
   "chat.contextUsage.compressDescription": "发送 {command} 压缩当前上下文",
-  "chat.sessionActualUsage.label": "{tokens} tokens",
+  "chat.sessionActualUsage.label": "{tokens} 词元",
   "chat.sessionActualUsage.unknown": "用量未知",
   "chat.sessionActualUsage.detail":
     "输入 {input} · 输出 {output} · 思考 {reasoning}\n缓存读 {cacheRead} · 缓存写 {cacheWrite} · 请求 {requests} 次",
@@ -9638,6 +9638,9 @@ const zhCN: Record<string, string> = {
   "settings.computerUse.composerEntry.saveFailed": "保存失败：{error}",
   "settings.computerUse.pluginDisabledHint":
     "电脑控制插件未启用。前往插件开启后即可使用电脑控制。",
+  "settings.computerUse.dshRequired.title": "需先安装 DeepSeek Harness",
+  "settings.computerUse.dshRequired.description":
+    "电脑控制由 DeepSeek Harness 的 Computer Use 提供。请先在「设置 → 本机设置」的执行引擎中安装 DeepSeek Harness，安装后重新打开本页。",
   "settings.computerUse.unsupported.title": "当前环境暂不支持电脑控制",
   "settings.computerUse.unsupported.remoteDescription":
     "Computer Use 暂不支持 SSH、WSL、Docker 或其他远端环境。请切换到本机 macOS 或 Windows 工作区。",

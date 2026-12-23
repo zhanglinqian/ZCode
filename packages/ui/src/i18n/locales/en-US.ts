@@ -3,7 +3,7 @@ import { requestSecurityMessagesEnUS } from "@/request-security-edition/messages
 const enUS: Record<string, string> = {
   "chat.engine.nativeModelLocked": "Codex is active. Switch to Fen Jue to change the API model.",
   "chat.engine.label": "Execution engine",
-  "chat.engine.native": "Fen Jue Agent",
+  "chat.engine.native": "ZCode CLI",
   "chat.engine.codexModel": "Codex model ID",
   "chat.engine.switchFailed": "Could not switch engines.",
   "chat.engine.busy": "Wait for the current work and queue to become idle.",
@@ -10206,6 +10206,9 @@ const enUS: Record<string, string> = {
   "settings.computerUse.composerEntry.saveFailed": "Failed to save: {error}",
   "settings.computerUse.pluginDisabledHint":
     "The Computer Use plugin is not enabled. Enable it in Plugins to use Computer Use.",
+  "settings.computerUse.dshRequired.title": "DeepSeek Harness is required",
+  "settings.computerUse.dshRequired.description":
+    "Computer Use is powered by DeepSeek Harness Computer Use. Install the DeepSeek Harness engine under Settings → Local first, then reopen this page.",
   "settings.computerUse.unsupported.title": "Computer Use is unavailable here",
   "settings.computerUse.unsupported.remoteDescription":
     "Computer Use is not yet supported for SSH, WSL, Docker, or other remote environments. Switch to a local macOS or Windows workspace.",

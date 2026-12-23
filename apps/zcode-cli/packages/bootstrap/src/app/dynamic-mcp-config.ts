@@ -22,6 +22,8 @@ export async function createAppMcpConfigurationSource(input: {
   runtimeFeatures: AgentRuntimeConfig["runtimeFeatures"];
   pluginOutcome: PluginLoadOutcome;
   builtInMcpServers: Record<string, McpServerConfig>;
+  // 焚诀电脑控制后端（官方 DSH cua-mcp）；由调用方在启动时解析一次，开关关闭或未装时缺席。
+  dshCuaServers?: Record<string, McpServerConfig>;
   cliStorageRoot: string;
   workingDirectory: string;
   getNodeReplBrowserBroker?: () => NodeReplBrowserBroker | undefined;
@@ -62,7 +64,8 @@ export async function createAppMcpConfigurationSource(input: {
         servers,
         pluginServers,
         explicit: options.runtimeConfig?.mcp,
-        builtInServers: input.builtInMcpServers,
+        // DSH cua-mcp 与 computerUse 开关同源生效；关闭开关或解析失败时缺席（见 create-app 装配处）。
+        builtInServers: { ...input.builtInMcpServers, ...input.dshCuaServers },
         computerUse: input.runtimeFeatures?.computerUse === true,
       });
       const broker =

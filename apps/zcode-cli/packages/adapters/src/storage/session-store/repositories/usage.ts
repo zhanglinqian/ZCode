@@ -682,8 +682,9 @@ export async function querySessionActualUsage(
         coalesce(sum(m.cache_creation_input_tokens), 0) as cacheWriteTokens,
         coalesce(sum(coalesce(m.provider_total_tokens, m.computed_total_tokens)), 0) as totalTokens,
         count(*) as modelRequestCount
-      from owned_sessions o
-      join model_usage m on m.session_id = o.session_id
+      from model_usage m
+      -- 与递归结果直接 JOIN 会触发 model_usage 全表扫描；IN 按会话走现有索引。
+      where m.session_id in (select session_id from owned_sessions)
       `,
     )
     .get(input.sessionID) as {
