@@ -1,0 +1,86 @@
+# 电脑控制（CUA）后端替换为 DeepSeek Harness cua-mcp 方案
+
+- 日期：2026-12-23
+- 状态：已评审，实施中
+- 关联：`documents/方案设计/电脑控制自研实现方案.md`（自研路线，未实施）、`documents/方案设计/焚诀统一执行引擎管理施工方案.md`（DSH 受管安装 P6）、`docs/desktop/computer-use-producer-detection.md`（占位判定）
+
+## 1. 背景与目标
+
+焚诀原生电脑控制的真正实现在闭源 `@zcode/zcode-cua`（公开仓库为 `zcodeCuaPlaceholder: true` 占位包，`ComputerUseRuntime.execute` 恒 fail-closed），无法合法移植。用户选定方向：用官方 DeepSeek Harness（DSH，`@deepseek-ai/dsh` 0.3.0-rc.4，Developer ID 签名的 `DSH Computer Use.app`，Team NAN929V4UM）的 `cua-mcp` 作为电脑控制后端，遵守「按官方发行包与官方授权流程使用，不改第三方源码」的既有约束。
+
+## 2. 关键事实（勘察结论）
+
+- DSH cua-mcp 是 **stdio MCP 服务器**（`dsh --profile cua-mcp`），只暴露 3 个工具：
+  - `cua_get_api_reference`（只读，返回 `cua` API 参考）；
+  - `cua_run_code`（跑一段 TypeScript 程序，`cua` 对象按连接持久；参数 `code`/`description`/`timeoutMs` 默认 120000 上限 600000；sandbox 升级字段已被官方投影删除）；
+  - `cua_reset`（取消运行中的程序并释放程序环境）。
+- 授权只有 MCP elicitation（`DSH_CUA_CONSENT=elicit` 默认）或 `allow`（自动批「本会话」，无永久授权）两种；应用授权表单为 `Allow for this session` / `Deny`（持久存储可用时追加 `Always allow` / `Always deny`）。cua-mcp profile 下系统键盘鼠标直控（systemInput）被官方默认禁用（未挂 ui-cua 行）。
+- cua-mcp **不是细粒度方法接口**：焚诀 CUA 插件的 14 方法（`list_apps`/`left_click`/…）无法一一映射 → 「producer 适配」路线不可行，也不官方。
+- ZCode CLI MCP 客户端（`@modelcontextprotocol/client`）**已支持 elicitation**：`createMcpAdapterConnectionPool` 已注入端口并映射到协议提问通道（`zcode-protocol-entrypoint.ts`）；MCP 工具默认 `needsApproval:true` 走现有审批流水线。
+- 接入缝：`dynamic-mcp-config.ts` 的 prepare 已有 `computerUse` 门（`runtimeFeatures.computerUse`，来源 = CUA 插件启用，`plugin-runtime-features.ts`）。
+- 配置过滤 `isRetiredCuaMcpServer`（`mcp-config.ts`）会丢弃名为 `computer-use` / zcode-cua 形态的 stdio server → 新 server 命名与命令必须避开这些特征。
+- 受管 DSH 安装复用 P6：`desktopDsh()`（`codex-engine/dsh-manager.ts`，含受管 Node sha256 校验）；`DSH_HOME` 沿用 `dshDataHome()`（默认 `~/.dsh`），使官方授权存储 `cua_permissions_*.json` 跨会话持久。
+- cua-mcp 只有 darwin/win32 provider；Linux/WASL 工具返回 `NO_PROVIDER` → 注入条件限 darwin。
+- macOS Helper 需辅助功能 + 屏幕录制权限，按官方流程授予；焚诀不代授、不重签、不自动批准。
+
+## 3. 设计决策（已拍板）
+
+| 决策 | 结论 |
+| --- | --- |
+| 后端形态 | DSH cua-mcp 作为受管 stdio MCP 服务器直接挂给原生引擎；不做 14 方法 producer 适配 |
+| 开关语义 | 复用设置页「电脑控制」开关（驱动 `runtimeFeatures.computerUse`），UI 不加新开关 |
+| 插件技能 | 焚诀身份下 CUA 插件的 js-cell 技能文档不注入给模型（指向恒 fail-closed 的运行时）；插件 enabled 状态记录与 UI 开关语义不变 |
+| 未装 DSH | 开关打开但受管 DSH 未装/Node 不兼容时不注入、不自动下载；设置页提示先安装（沿用「首启/历史会话不自动下载第三方引擎」产品规则） |
+| 授权模式 | 固定 `DSH_CUA_CONSENT=elicit`，逐次审批；不使用 `allow` |
+| 工具级审批 | 沿用 MCP 工具默认 `needsApproval`，双重确认（工具级 + 应用授权）是有意保留的安全冗余 |
+
+## 4. 架构（所有者与事件顺序）
+
+```
+设置开关「电脑控制」(ComputerUseSection)
+  └→ plugins.enabledPlugins[computer-use@zcode-plugins-official]（不变）
+       └→ runtimeFeatures.computerUse（不变，plugin-runtime-features.ts）
+
+app 启动（create-app.ts）
+  computerUse && darwin && 焚诀身份
+    → resolveDshCuaMcpServers()：desktopDsh().runtime() 就绪？
+        ├─ 是 → { fenjue_dsh_cua: stdio config } → dynamic-mcp-config prepare 并入 builtInServers
+        └─ 否（未装/损坏/Node 不兼容）→ {}，记 warn，不阻断其他 MCP
+
+模型回合
+  mcp__fenjue_dsh_cua__cua_get_api_reference（官方 instructions 引导先调）
+  mcp__fenjue_dsh_cua__cua_run_code
+    ├─ 工具级审批：现有 MCP permission 流
+    └─ 应用授权：cua-mcp elicitation → pool elicitation 端口 → 协议提问通道 → 用户答复
+  会话结束 → adapter 杀 stdio 进程树（现有生命周期）
+```
+
+状态所有者：DSH 安装事实归 P6 受管 selection（`dsh-manager.ts`）；开关归 `plugins.enabledPlugins`；cua 程序状态归 cua-mcp 连接（`isolation:"session"`，不跨会话共享）。焚诀 CUA 插件与占位包零改动。
+
+## 5. 改动清单
+
+| 文件 | 改动 |
+| --- | --- |
+| `apps/zcode-cli/packages/bootstrap/src/codex-engine/dsh-cua-server.ts` | 新增：`resolveDshCuaMcpServers()`（darwin+焚诀+受管 DSH 就绪时返回 `fenjue_dsh_cua` stdio 配置；env 仅 `DSH_CUA_CONSENT=elicit`、`DSH_HOME`、收窄 PATH；`isolation:"session"`；不传 DEEPSEEK_API_KEY） |
+| `apps/zcode-cli/packages/bootstrap/src/codex-engine/index.ts` | 导出新函数 |
+| `apps/zcode-cli/packages/bootstrap/src/app/create-app.ts` | 装配：`computerUse` 时解析一次并传入；`pluginSkillRoots` 过滤 CUA 插件技能根（焚诀身份） |
+| `apps/zcode-cli/packages/bootstrap/src/app/dynamic-mcp-config.ts` | 输入 `dshCuaServers`，prepare 内并入 builtInServers |
+| `apps/zcode-cli/packages/bootstrap/src/app/dynamic-skill-catalog.ts` | `excludedPluginIds` 焚诀身份下追加 `OFFICIAL_CUA_PLUGIN_ID`（沿用 visualize 过滤先例） |
+| `packages/ui/src/settings/ComputerUseSection.tsx` + i18n | darwin+本机+开关打开+DSH 未装时显示「需先安装 DeepSeek Harness」提示与跳转 |
+
+上游文件接入原因：`dynamic-mcp-config.ts` / `create-app.ts` / `dynamic-skill-catalog.ts` 无可复用的扩展点，改动均为小条件分支；`ZCODE_PRODUCT_FLAVOR` 门控保证上游环境自动退回原行为。
+
+## 6. 验收场景
+
+1. 焚诀 mac（打包版）安装受管 DSH → 开「电脑控制」→ 新会话让模型截屏：工具级审批卡出现 → 应用授权 elicitation 卡（官方选项文案）→ 截图以 inline image 返回。
+2. 只读能力（listApps/getWindows/AX/截图）通过；**写操作（点击/键盘）为独立验收项，首轮不验**。
+3. 未装 DSH：开关打开不注入 server，设置页提示可见；其他 MCP 不受影响。
+4. 关闭开关：`fenjue_dsh_cua` 不出现在 MCP 列表。
+5. `isRetiredCuaMcpServer` 不过滤 `fenjue_dsh_cua`；`ZCODE_PRODUCT_FLAVOR !== "fenjue"`（上游 ZCode）行为与之前完全一致。
+
+## 7. 风险与边界
+
+- cua-mcp 无 `cuaInputPreference` 时授权表单无 30s 超时（官方行为）：ZCode 侧 elicitation 端口有自身超时/取消语义，超时/取消映射为 decline/cancel（`consent.ts`：decline → 拒绝本次请求）。
+- 插件技能屏蔽只影响会话 skill 目录；设置页插件技能计数展示（skillsService 路径）不受影响。
+- runtimeFeatures 与 DSH 探测均在 app 启动时解析：会话中途切换开关需重启会话生效（与现有 node_repl CUA broker 注入一致）。
+- Windows/Linux：不注入；cua-mcp 无 provider，官方工具亦返回 `NO_PROVIDER`。

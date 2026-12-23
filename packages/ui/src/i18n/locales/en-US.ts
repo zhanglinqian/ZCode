@@ -10206,6 +10206,9 @@ const enUS: Record<string, string> = {
   "settings.computerUse.composerEntry.saveFailed": "Failed to save: {error}",
   "settings.computerUse.pluginDisabledHint":
     "The Computer Use plugin is not enabled. Enable it in Plugins to use Computer Use.",
+  "settings.computerUse.dshRequired.title": "DeepSeek Harness is required",
+  "settings.computerUse.dshRequired.description":
+    "Computer Use is powered by DeepSeek Harness Computer Use. Install the DeepSeek Harness engine under Settings → Local first, then reopen this page.",
   "settings.computerUse.unsupported.title": "Computer Use is unavailable here",
   "settings.computerUse.unsupported.remoteDescription":
     "Computer Use is not yet supported for SSH, WSL, Docker, or other remote environments. Switch to a local macOS or Windows workspace.",

@@ -1,6 +1,10 @@
 import { createWorkspaceMcpTrust } from "../workspace-mcp-trust/index.js";
 import { importEngineContext } from "../engine-context/index.js";
-import { createCodexEngineModel, createDshEngineModel } from "../codex-engine/index.js";
+import {
+  createCodexEngineModel,
+  createDshEngineModel,
+  resolveDshCuaMcpServers,
+} from "../codex-engine/index.js";
 import { createAppMcpConfigurationSource } from "./dynamic-mcp-config.js";
 import { createAppSkillPort } from "./dynamic-skill-catalog.js";
 import { subagentProfilesFromSnapshot } from "../runtime-subagents/index.js";
@@ -63,6 +67,7 @@ import {
   isRemoteWorkspaceIdentity,
   isTextLikePreviewPayload,
   resolveZCodeRuntimeEnv,
+  ZCODE_PRODUCT_FLAVOR,
 } from "@zcode/shared";
 import {
   ZCODE_ATTACHMENT_FAULT_CODES,
@@ -103,7 +108,7 @@ import { createWorkflowFacade } from "./workflow-facade.js";
 import { createInputFacade } from "./input-facade.js";
 import { createPluginFacadeForApp } from "./plugin-facade.js";
 import { resolvePluginRuntimeFeatures } from "./plugin-runtime-features.js";
-import { OFFICIAL_VISUALIZE_PLUGIN_ID } from "./official-plugin-definitions.js";
+import { OFFICIAL_CUA_PLUGIN_ID, OFFICIAL_VISUALIZE_PLUGIN_ID } from "./official-plugin-definitions.js";
 import { createSessionFacade } from "./session-facade.js";
 import { resolveAppRuntimeConfig, runtimeConfigLogContext } from "./runtime-config.js";
 import { resolveBundledSkillRoots } from "./bundled-skills.js";
@@ -318,6 +323,16 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
       pluginOutcome,
       workingDirectory,
     });
+    // 焚诀电脑控制后端（官方 DSH cua-mcp，spec：documents/方案设计/电脑控制DSH后端替换方案.md）：
+    // 开关打开时解析一次受管 DSH 的 stdio 配置；未装/Node 不兼容返回空，不阻断其他 MCP。
+    const dshCuaServers =
+      pluginRuntimeFeatures.computerUse === true ? await resolveDshCuaMcpServers() : undefined;
+    // 焚诀下 CUA 插件的 js-cell 技能文档指向恒 fail-closed 的 zcode-cua 运行时，不注入给模型；
+    // 插件 enabled 状态与 UI 开关语义不变（会话 skill 目录的排除见 dynamic-skill-catalog.ts）。
+    const pluginSkillRoots =
+      ZCODE_PRODUCT_FLAVOR === "fenjue"
+        ? pluginOutcome.skillRoots.filter((root) => root.pluginId !== OFFICIAL_CUA_PLUGIN_ID)
+        : pluginOutcome.skillRoots;
     // 用户目录已在 loader 前完成原地迁移；不能给项目/插件旧身份加内存兼容旁路。
     const subagentProfiles = [...zcodeSubagentProfiles, ...pluginSubagentProfiles];
     const ownsSessionStore = options.sessionStore === undefined;
@@ -435,6 +450,7 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
       runtimeFeatures: pluginRuntimeFeatures,
       pluginOutcome,
       builtInMcpServers,
+      dshCuaServers,
       cliStorageRoot,
       workingDirectory,
       logger,
@@ -850,7 +866,7 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
       logger,
       modelFactory,
       permissionService,
-      pluginSkillRoots: pluginOutcome.skillRoots,
+      pluginSkillRoots,
       prepareUserExecutionBoundary,
       getRuntime,
       runtimeConfig,
@@ -930,7 +946,7 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
                   // 不各自冻结一份。
                   modelFactory,
                   permissionService,
-                  pluginSkillRoots: pluginOutcome.skillRoots,
+                  pluginSkillRoots,
                   runtime: getRuntime(),
                   runtimeConfig,
                   sessionId,

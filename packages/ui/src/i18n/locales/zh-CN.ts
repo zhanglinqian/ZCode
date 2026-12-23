@@ -9638,6 +9638,9 @@ const zhCN: Record<string, string> = {
   "settings.computerUse.composerEntry.saveFailed": "保存失败：{error}",
   "settings.computerUse.pluginDisabledHint":
     "电脑控制插件未启用。前往插件开启后即可使用电脑控制。",
+  "settings.computerUse.dshRequired.title": "需先安装 DeepSeek Harness",
+  "settings.computerUse.dshRequired.description":
+    "电脑控制由 DeepSeek Harness 的 Computer Use 提供。请先在「设置 → 本机设置」的执行引擎中安装 DeepSeek Harness，安装后重新打开本页。",
   "settings.computerUse.unsupported.title": "当前环境暂不支持电脑控制",
   "settings.computerUse.unsupported.remoteDescription":
     "Computer Use 暂不支持 SSH、WSL、Docker 或其他远端环境。请切换到本机 macOS 或 Windows 工作区。",

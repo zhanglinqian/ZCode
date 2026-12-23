@@ -13,6 +13,7 @@ import {
   DesktopCommandIds,
   isRemoteWorkspaceIdentity,
   ZCODE_CUA_OFFICIAL_PLUGIN_ID,
+  ZCODE_PRODUCT_FLAVOR,
 } from "@zcode/shared";
 import { isCuaPermissionStatusAvailable, type CuaPermissionRestartOptions } from "@zcode/services";
 import { Button } from "@/components/ui/button.js";
@@ -130,6 +131,28 @@ export function ComputerUseSection({
   const cuaPlugin = plugins.find((plugin) => plugin.id === ZCODE_CUA_OFFICIAL_PLUGIN_ID);
   const cuaEnabled = cuaPlugin?.enabled ?? false;
   const cuaToggling = togglingPluginId === ZCODE_CUA_OFFICIAL_PLUGIN_ID;
+
+  // 焚诀：电脑控制后端是官方 DSH cua-mcp（documents/方案设计/电脑控制DSH后端替换方案.md），
+  // 开关打开但受管 DSH 未装时给出「先安装 DeepSeek Harness」提示，不自动下载。
+  const fenjueDshCuaBackend = ZCODE_PRODUCT_FLAVOR === "fenjue" && supportsLocalMacWorkspace;
+  const [dshInstalled, setDshInstalled] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!fenjueDshCuaBackend || !cuaEnabled) return;
+    let cancelled = false;
+    void services.zcodeTaskService
+      ?.manageCodex?.({ action: "settings" })
+      .then((result) => {
+        if (!cancelled)
+          setDshInstalled(result?.kind === "settings" && result.dsh?.state === "installed");
+      })
+      .catch(() => {
+        /* 查询失败按未安装处理，只影响提示文案 */
+        if (!cancelled) setDshInstalled(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [fenjueDshCuaBackend, cuaEnabled, services.zcodeTaskService]);
 
   const initRef = useRef(false);
   useEffect(() => {
@@ -746,6 +769,16 @@ export function ComputerUseSection({
           }
         />
       </SettingsGroupCard>
+
+      {/* 焚诀：开关打开但受管 DSH 未装 → 提示先到本机设置安装 DeepSeek Harness，不自动下载。 */}
+      {fenjueDshCuaBackend && cuaEnabled && dshInstalled === false ? (
+        <div className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm text-warning">
+          <p className="font-medium">
+            {intl.formatMessage({ id: "settings.computerUse.dshRequired.title" })}
+          </p>
+          <p>{intl.formatMessage({ id: "settings.computerUse.dshRequired.description" })}</p>
+        </div>
+      ) : null}
 
       {/* CUA 未启用时隐藏下方权限配置，只留总开关，避免一堆禁用项。 */}
       {cuaEnabled && supportsLocalMacWorkspace ? (
