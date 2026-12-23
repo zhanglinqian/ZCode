@@ -339,6 +339,18 @@ A.main（配对/入站）     A.host ── stream ── B.main
 
 冒烟测试：`node services/device-relay/smoke-test.mjs <relay-ws-url>` 与 `smoke-roles.mjs`（两个模拟设备，覆盖鉴权、伪造签名、未配对拒绝、长期码重复配对与刷新失效、流转发、关流、撤销、离线通知、双角色）。
 
+### 多产品共用（2026-12-23）
+
+中继不再是焚诀专用：一源（`yiyuan`）的手机和行渊服务端也连这同一个实例，按产品隔离命名空间。焚诀客户端零改动。
+
+- **`auth` 新增可选字段 `product`**（`^[a-z][a-z0-9-]{0,31}$`）。不带 = `zcode`（焚诀），**状态键保持裸 deviceId，与改造前逐字节一致**（设备、配对、邀请码、在线、nonce 全部沿用）；其它产品的键形如 `yiyuan:<deviceId>`，线上所有消息里只出现裸 deviceId，中继在边界按**发送方自己的产品**加/去前缀——焚诀设备寻址不到一源设备，反之亦然，隔离不靠额外检查。
+- **带产品的 auth 用 v2 签名载荷** `zcode-paired-relay-auth/v2\n{product}\n{deviceId}\n{nonce}\n{timestamp}`，产品名签进去：截获的焚诀 auth（桌面默认明文 `ws://`）改个 `product` 重放不认。不带产品的仍是 v1。
+- **产品白名单** `RELAY_PRODUCTS`（逗号分隔；未设置时只放行 `zcode`，与多产品前的部署一致）。中枢殿用 drop-in `/etc/systemd/system/zcode-device-relay.service.d/products.conf` 设为 `zcode,yiyuan`，回滚删掉该文件即可。
+- **设备 ID 形状**（`feat/20261223-relay-device-id-binding`，已测试、未部署）：任何产品的设备 ID、`stream-open`/`revoke`/`pair-sync` 的目标 ID、客户端自选的 `streamId`/`pairRequestId` 都不能含内部键分隔符（`:` `|` `<` `>`、空白、控制字符），否则能在缺省命名空间里占到别的产品的键；缺省产品**不限制长度和字符集**（生产状态里有 58 台冒烟留下的 64 位十六进制身份，`appVersion=test`），非缺省产品必须是 32 位十六进制且**首次登记时等于登记公钥的摘要**（`sha256(SPKI DER)[:16]` hex），防止用自己的钥匙冒用别人的 ID。`streamId` 与 `pairRequestId` 在内存表里也按产品隔离键（`handlePairResolve` 查找与删除必须用同一个作用域键——测试抓过一处查找改了、删除没改的误删）。
+- **邀请码属于创建它的产品**：别的产品的设备拿到码不能配对，码不被消耗、不转交。
+- 部署记录：2026-12-23 21:49 换上多产品版本（`device-relay.bak-20261223-214542-pre-products`，状态备份同目录），焚诀 503 台设备键不变、在线 4 秒内回连；一源行渊以 `product=yiyuan` 登记。测试入口：`go test -race services/device-relay/main.go services/device-relay/main_test.go services/device-relay/contract_vectors_test.go services/device-relay/fault_boundary_test.go services/device-relay/product_test.go`（48 个顶层/子测试）。
+- 一源侧的实现与配对方式见一源仓库 README「公网中继」；它不做端到端加密（两条腿都是 wss，明文只在 nginx/中继进程内存），焚诀流内仍保持 E2E。
+
 ## 7.1 开关
 
 - 桌面端默认开启入站监听，固定端口 47310；端口被占用时自动换系统分配端口（配对码里带实际端口）。`ZCODE_PAIRED_DEVICES_INBOUND_PORT` 可覆盖。
