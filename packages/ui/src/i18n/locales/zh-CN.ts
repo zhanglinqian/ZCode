@@ -3,7 +3,7 @@ import { requestSecurityMessagesZhCN } from "@/request-security-edition/messages
 const zhCN: Record<string, string> = {
   "chat.engine.nativeModelLocked": "正在使用 Codex；切回焚诀后可更改 API 模型。",
   "chat.engine.label": "执行引擎",
-  "chat.engine.native": "焚诀 Agent",
+  "chat.engine.native": "ZCode CLI",
   "chat.engine.codexModel": "Codex 模型 ID",
   "chat.engine.switchFailed": "切换执行引擎失败。",
   "chat.engine.busy": "请等待当前任务和队列空闲后切换。",

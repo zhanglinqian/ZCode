@@ -3,7 +3,7 @@ import { requestSecurityMessagesEnUS } from "@/request-security-edition/messages
 const enUS: Record<string, string> = {
   "chat.engine.nativeModelLocked": "Codex is active. Switch to Fen Jue to change the API model.",
   "chat.engine.label": "Execution engine",
-  "chat.engine.native": "Fen Jue Agent",
+  "chat.engine.native": "ZCode CLI",
   "chat.engine.codexModel": "Codex model ID",
   "chat.engine.switchFailed": "Could not switch engines.",
   "chat.engine.busy": "Wait for the current work and queue to become idle.",
