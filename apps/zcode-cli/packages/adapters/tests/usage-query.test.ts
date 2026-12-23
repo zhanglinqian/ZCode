@@ -475,3 +475,122 @@ describe("queryTaskUsage", () => {
     }
   });
 });
+
+describe("querySessionActualUsage", () => {
+  it("sums every real request without input baseline deduction and owns child sessions via task links", async () => {
+    const tempRoot = await mkdtemp(join(tmpdir(), "zcode-actual-usage-query-"));
+    const dbPath = join(tempRoot, "session.sqlite");
+    const store = await createSqliteSessionStore({ dbPath });
+    const sessionID = createSessionId("actual-usage");
+    const childSessionID = createSessionId("actual-usage-child");
+    const grandChildSessionID = createSessionId("actual-usage-grandchild");
+    const unrelatedSessionID = createSessionId("actual-usage-unrelated");
+    const now = Date.now();
+    try {
+      for (const id of [sessionID, childSessionID, grandChildSessionID, unrelatedSessionID]) {
+        await store.createSession({
+          id,
+          projectID: createProjectId("actual-usage"),
+          slug: id,
+          directory: tempRoot,
+          title: id,
+          version: "0.1.0",
+        });
+      }
+      await store.createSessionTaskLink({
+        childSessionId: childSessionID,
+        id: "actual_usage_link_child",
+        parentSessionId: sessionID,
+        path: "phase-a",
+        role: "workflow_agent",
+        status: "completed",
+      });
+      await store.createSessionTaskLink({
+        childSessionId: grandChildSessionID,
+        id: "actual_usage_link_grandchild",
+        parentSessionId: sessionID,
+        path: "phase-b",
+        role: "workflow_agent",
+        status: "completed",
+      });
+
+      const record = (
+        id: string,
+        owner: typeof sessionID,
+        inputTokens: number,
+        providerTotalTokens?: number,
+      ) =>
+        store.recordModelUsage({
+          id,
+          logicalRequestId: id,
+          sessionID: owner,
+          querySource: "main_turn",
+          providerId: "p",
+          modelId: "model-a",
+          status: "completed",
+          startedAt: now,
+          inputTokens,
+          outputTokens: 10,
+          cacheReadInputTokens: 7,
+          cacheCreationInputTokens: 3,
+          // provider_total 缺失时回退 computed_total（input + output），不把缓存重复计入。
+          computedTotalTokens: inputTokens + 10,
+          ...(providerTotalTokens === undefined ? {} : { providerTotalTokens }),
+        });
+
+      // 主会话两轮：重复上下文按完整 input 计入（10K + 12K = 22K 口径），不做 baseline 扣减。
+      await record("m1", sessionID, 10_000);
+      await record("m2", sessionID, 12_000, 22_010);
+      // 压缩/标题等非主轮请求同样计入真实消耗。
+      await store.recordModelUsage({
+        id: "m3",
+        logicalRequestId: "m3",
+        sessionID,
+        querySource: "compact",
+        providerId: "p",
+        modelId: "model-a",
+        status: "completed",
+        startedAt: now,
+        inputTokens: 500,
+        outputTokens: 200,
+        computedTotalTokens: 700,
+      });
+      // 派生子执行各自记账，经 link 归入父会话聚合；无用量失败与无记录子会话不影响。
+      await record("c1", childSessionID, 3_000);
+      await record("c2", grandChildSessionID, 5_000);
+      // 独立会话不串账。
+      await record("u1", unrelatedSessionID, 99_999);
+
+      const before = await store.querySessionActualUsage({ sessionID });
+      // input 30,500（含子执行 3,000）；total 10,010+22,010+700+3,010+5,010 = 40,740。
+      expect(before).toMatchObject({
+        sessionID,
+        inputTokens: 30_500,
+        outputTokens: 240,
+        cacheReadTokens: 28,
+        cacheWriteTokens: 12,
+        totalTokens: 40_740,
+        modelRequestCount: 5,
+        completeness: "partial",
+      });
+      expect((await store.querySessionActualUsage({ sessionID: unrelatedSessionID })).totalTokens).toBe(
+        100_009,
+      );
+      // 缺失会话行显式 unknown，不用 0 伪装。
+      expect(
+        (await store.querySessionActualUsage({ sessionID: createSessionId("actual-usage-missing") }))
+          .completeness,
+      ).toBe("unknown");
+
+      // 首次记账点原子推进覆盖标记；重复推进与旧值不回退。
+      await store.ensureSessionUsageCoverage(sessionID);
+      await store.ensureSessionUsageCoverage(sessionID);
+      const after = await store.querySessionActualUsage({ sessionID });
+      expect(after.completeness).toBe("complete");
+      expect(after.totalTokens).toBe(before.totalTokens);
+    } finally {
+      store.close();
+      await rm(tempRoot, { force: true, recursive: true });
+    }
+  });
+});

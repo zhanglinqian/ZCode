@@ -776,6 +776,8 @@ export interface AgentRuntime {
     input: { mode?: string; planEnabled?: boolean },
     traceContext?: TraceContext,
   ): Promise<void>;
+  claimEngineThreadContinuation(runtimeIdentity: string, onGap?: (messages: import("@zcode/contracts").ModelInputMessage[]) => void): Promise<string | undefined>;
+  beginEngineThreadExecution(threadId: string, runtimeIdentity: string): Promise<boolean>;
   getSessionModelSelection(): ModelSelection | undefined;
   setSessionModelSelection(selection: ModelSelection | undefined): void;
   getProjectId(): ProjectId;

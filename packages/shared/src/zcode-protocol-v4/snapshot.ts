@@ -214,6 +214,25 @@ export const sessionUsageStateSchema = z.object({
     cacheReadTokens: z.number(),
     cacheWriteTokens: z.number(),
   }),
+  /**
+   * 会话累计实际消耗（additive）：主会话 + 真实派生子执行的 model_usage 精确求和，
+   * 独立于 context window 水位与既有 cumulative（后者只计 main_turn）。
+   * complete = 账本覆盖会话全部请求；partial = 历史事实不全；unknown = 账本不可用。
+   * 旧快照缺字段时不触发；新 CLI 初态与投影始终携带。绝对值发布，客户端不自行累加。
+   */
+  sessionActualUsage: z
+    .object({
+      inputTokens: z.number(),
+      outputTokens: z.number(),
+      reasoningTokens: z.number(),
+      cacheReadTokens: z.number(),
+      cacheWriteTokens: z.number(),
+      totalTokens: z.number(),
+      modelRequestCount: z.number().int().nonnegative(),
+      completeness: z.enum(["complete", "partial", "unknown"]),
+      revision: z.number().int().nonnegative(),
+    })
+    .optional(),
 });
 export type SessionUsageState = z.infer<typeof sessionUsageStateSchema>;
 

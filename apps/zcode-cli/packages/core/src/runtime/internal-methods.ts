@@ -87,6 +87,10 @@ export interface AgentRuntimeCoreMethods {
     input: { mode?: string; planEnabled?: boolean },
     traceContext?: TraceContext,
   ): Promise<void>;
+  claimEngineThreadContinuation(runtimeIdentity: string, onGap?: (messages: import("@zcode/contracts").ModelInputMessage[]) => void): Promise<string | undefined>;
+  beginEngineThreadExecution(threadId: string, runtimeIdentity: string): Promise<boolean>;
+  commitEngineThreadBinding(): Promise<void>;
+  clearPendingEngineThreadBinding(): void;
   getSessionModelSelection(): ModelSelection | undefined;
   setSessionModelSelection(selection: ModelSelection | undefined): void;
   getProjectId(): ProjectId;

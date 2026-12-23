@@ -27,14 +27,16 @@ sequenceDiagram
  Runtime-->>UI: ModelSelected 配置投影 + ACK
  UI->>Inbox: 下一条普通 sendText
  Inbox->>Runtime: 既有回合执行
- Runtime->>Codex: 新 thread + 角色化历史 + turn/start
+ Runtime->>Codex: 恢复可续接 thread 或新建 thread + 角色化历史 + turn/start
  Codex-->>Runtime: 文本 / providerExecuted 工具 / 审批
  Runtime->>Store: 既有消息与工具持久化
  Codex-->>Runtime: 结束；等待子进程退出
  Runtime-->>UI: 同一时间线与完成状态
 ```
 
-唯一业务事实源是 SessionStore；CommandInbox 保留输入所有权。Main、中枢殿和 Renderer 不新增执行队列。Codex thread 是当前回合的执行副本，不是另一份任务状态所有者。每轮从当前模型可见历史重建副本，因此重启不依赖尚存的 Codex 子进程。
+唯一业务事实源是 SessionStore；CommandInbox 保留输入所有权。Main、中枢殿和 Renderer 不新增执行队列。Codex thread 仍是可丢弃的执行缓存，不是第二份任务状态所有者。Runtime 在会话级 `runtime/engine_thread_binding` entry 保存 Codex threadId（仅运行时内部，不进入快照、UI 或日志），该 entry 包含 clean/dirty 状态、工作区/模型/mode/运行入口指纹与已覆盖历史水位。
+
+连续主用户回合在配置指纹一致、历史前缀与水位一致且上一轮完整成功后，允许通过 `thread/resume` 续接同一 thread；恢复时仅补齐新增历史，不重复 `inject_items`。遇到 Runtime 生成的显式 `compactBoundary`，从该边界起将压缩摘要、保留段和后续已结算内容作为增量补入原 thread；仍校验边界后的输入顺序与工具调用配对。普通历史改写、无边界的导入/rewind、mode 变化、恢复失败时，回退新 thread 并按当前可见历史重新投影，不阻塞本轮。开始执行前先写 dirty，仅在 canonical 消息与回合终态持久化后写 clean；取消、失败、超时或进程退出留下的 dirty 不得恢复。`thread/resume` 在 `turn/start` 前失败可同一轮回退 fresh；`turn/start` 已接受后的失败不自动重试。fork/duplicate 不复制该 entry，删除会话时清理；goal completion verification 的 ephemeral thread 永不读写该绑定。
 
 切换独占 foreground promotion lease，运行中/排队输入/后台任务拒绝。进程退出后才释放回合，复用现有 stale run、workspaceIdentity、remoteSessionId 和 owner/lease 路由，不新增第二套 epoch。desktop-continuous 与 web-remote-replayable 沿用已有 V4 投影，后者尚未取得本功能的恢复验收证据。
 
@@ -50,7 +52,7 @@ App 公开方法持有 idle 独占 lease 调用追加，再从 Store 恢复 runt
 
 使用 Codex CLI `app-server` stdio JSON-RPC，不解析交互终端。CLI 从目标电脑 PATH 解析 `codex`，可用 ZCODE_CODEX_BIN 指定路径。凭据仍由目标端 Codex 管理，不通过配对链路复制。当前实测 CLI 0.171.0-alpha.13.2；正式发行前仍需固定受支持版本与安装发现流程。
 
-历史 user/assistant/system 按 user/assistant/developer 导入，工具保留 function_call/function_call_output 配对，不提升为指令。历史调用 ID 稳定哈希到协议长度限制，名称超限保留原名元数据。新用户输入通过 turn/start 发送。
+历史 user/assistant/system 按 user/assistant/developer 导入，工具保留 function_call/function_call_output 配对，不提升为指令。历史调用 ID 稳定哈希到协议长度限制，名称超限保留原名元数据。新用户输入通过 turn/start 发送。续接已有 thread 时只在首次建线程或回退 fresh 时通过 `thread/inject_items` 注入历史；续接成功不重复注入。
 
 Codex 自行执行工具，结果标记 providerExecuted，焚诀不能二次执行。命令/文件审批进入当前会话 permission broker；未知交互拒绝。plan 使用只读并拒绝升级；yolo 继承用户完整访问选择；其他模式只读沙箱，操作升级需请求审批。非流式入口拒绝执行，防止执行后丢失工具记录。取消结束执行副本，包括初始化阶段；不对失败的外部工具回合进行焚诀通用自动重试。
 
@@ -225,3 +227,16 @@ sequenceDiagram
 会话配置仍由 Runtime 持有。命令沿用会话 FIFO、模型配置串行边界和 idle-only foreground lease。SessionStore 同一事务更新原生选型、引擎和命令提交事实。自动选择也在成功回执中记录实际应用的完整模型，ACK 丢失后可按原 commandId 冷重试。桌面 continuous 和手机 replayable 接收相同权威配置。Composer 采用同一快照中的原生选型，保留正文和其他草稿字段。显式协议选型保留严格校验，旧 Host 不支持自动恢复时显示实际拒绝，界面不先行切换。
 
 CX06 验证失效记录后直接切回、空目录提示、冷恢复及新模型续聊，并覆盖手机直切与重连。事务和幂等回归继续保留。详见[恢复方案](./Codex切回焚诀的模型恢复方案.md)。
+
+## 跨模型与跨引擎续接（2026-12-22）
+
+同一焚诀会话保留自己的 Codex 绑定。模型和思考强度属于回合参数。离开 Codex 时保留绑定，其他引擎只向原会话历史追加消息。Runtime 独占绑定和历史水位，适配器复用已有消息投影、附件校验和工具配对。无需新增 UI 或 Host 状态。
+
+```text
+SessionStore clean → Runtime 验证前缀与运行环境 → adapter resume(model)
+→ Runtime dirty → adapter inject_items(未覆盖历史) → turn/start(model, effort, 当前输入)
+→ 会话持久化成功 → Runtime clean 并推进水位
+adapter resume 遇到写入冲突或未知异常 → 既有回合失败事件 → 保留原 clean 与水位
+```
+
+无新增历史时跳过注入。压缩通过显式 `compactBoundary` 将摘要及保留内容补入已有 thread；普通前缀改写、导入/rewind、权限或工作区变化沿用 fresh 路径。注入或执行失败保留 dirty，不重试工具。验收覆盖同模型、多次换模、档位变化、compact 后续接、离开后直接返回或携带中间消息返回、冷恢复、新会话隔离与异常回退。旧版含模型的指纹首次升级可能重建一次。

@@ -273,6 +273,8 @@ export interface SessionUsageSeed {
     maxTokens: number | null;
   };
   cumulative?: Partial<SessionUsageState["cumulative"]>;
+  /** 冷恢复时从 CLI 账本聚合注入的会话累计实际消耗；绝对值，不与事件增量相加。 */
+  sessionActualUsage?: NonNullable<SessionUsageState["sessionActualUsage"]>;
 }
 
 interface ContextWindowProjectionState {
@@ -1004,12 +1006,22 @@ export class ProductProjection {
     if (currentContextWindow) {
       this.contextWindowState.usedTokens = currentContextWindow.usedTokens;
     }
+    // 会话累计实际消耗是账本权威的绝对值：先于 context 水位守卫注入——
+    // 未知窗口容量不能掩盖「已记录用量/未知」的展示；缺字段保持旧态（旧快照兼容）。
+    const seededActualUsage = seed.sessionActualUsage ?? current.sessionActualUsage;
     // 未知容量也有内部用量事实；迟到的恢复种子不能覆盖真实 ModelComplete/Compact 水位。
     if (this.contextWindowState.usedTokens > 0) {
       return;
     }
     const seededContextWindow = seed.contextWindow;
     if (!Number.isFinite(seededContextWindow.usedTokens) || seededContextWindow.usedTokens <= 0) {
+      // 窗口种子无效时仍注入账本累计；context 字段维持旧值，不产虚假分母。
+      if (seededActualUsage && seededActualUsage !== current.sessionActualUsage) {
+        this.snapshot = {
+          ...this.snapshot,
+          usage: { ...current, sessionActualUsage: seededActualUsage },
+        };
+      }
       return;
     }
     const cumulative = {
@@ -1032,6 +1044,7 @@ export class ProductProjection {
               }
             : null,
           cumulative,
+          ...(seededActualUsage ? { sessionActualUsage: seededActualUsage } : {}),
         },
       };
       return;
@@ -1040,6 +1053,13 @@ export class ProductProjection {
       seededContextWindow.maxTokens !== null &&
       (!Number.isFinite(seededContextWindow.maxTokens) || seededContextWindow.maxTokens <= 0)
     ) {
+      // 种子窗口无效时仍允许注入账本累计；context 字段维持旧值，不产虚假分母。
+      if (seededActualUsage) {
+        this.snapshot = {
+          ...this.snapshot,
+          usage: { ...current, sessionActualUsage: seededActualUsage },
+        };
+      }
       return;
     }
 
@@ -1054,8 +1074,32 @@ export class ProductProjection {
             ? null
             : { ...seededContextWindow, maxTokens: seededContextWindow.maxTokens },
         cumulative,
+        ...(seededActualUsage ? { sessionActualUsage: seededActualUsage } : {}),
       },
     };
+  }
+
+  /**
+   * 账本聚合更新（绝对值）：返回 state.updated delta 交给 publisher 沿既有管线发布，
+   * 投影不做增量累加，避免 replay / 迟到 child 双计。revision 单调才能让 conflation
+   * 保留最新绝对值；旧值（revision 更小）按调用方守卫拒绝并返回空 delta。
+   */
+  setSessionActualUsage(
+    value: NonNullable<SessionUsageState["sessionActualUsage"]>,
+  ): ConversationDelta[] {
+    const current = this.snapshot.usage.sessionActualUsage;
+    if (current && value.revision < current.revision) return [];
+    if (
+      current &&
+      value.revision === current.revision &&
+      JSON.stringify(value) === JSON.stringify(current)
+    )
+      return [];
+    this.snapshot = {
+      ...this.snapshot,
+      usage: { ...this.snapshot.usage, sessionActualUsage: value },
+    };
+    return [{ op: "state.updated", patch: { usage: this.snapshot.usage } }];
   }
 
   /** 完整 journal 摘要只补缺失／更新水位，不覆盖较新的 live 事实。 */

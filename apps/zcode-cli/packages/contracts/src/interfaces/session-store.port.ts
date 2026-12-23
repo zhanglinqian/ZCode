@@ -914,6 +914,8 @@ export const SESSION_ENTRY_TARGET_COMPLETION_VERIFICATION =
   "target_completion_verification" as const;
 export const SESSION_ENTRY_MODEL_SELECTION = "runtime/model_selection" as const;
 export const SESSION_ENTRY_EXECUTION_STATE = "runtime/execution_state" as const;
+/** 外部执行引擎的私有续接缓存；仅 Runtime 读写，不属于会话历史或对外配置。 */
+export const SESSION_ENTRY_ENGINE_THREAD_BINDING = "runtime/engine_thread_binding" as const;
 export const SESSION_ENTRY_USER_INPUT_AUTO_RESOLUTION =
   "runtime/user_input_auto_resolution" as const;
 export const SESSION_ENTRY_FILE_CHANGE_SUMMARY = "runtime/file_change_summary" as const;
@@ -931,6 +933,7 @@ export const SESSION_ENTRY_TYPES = [
   SESSION_ENTRY_TARGET_COMPLETION_VERIFICATION,
   SESSION_ENTRY_MODEL_SELECTION,
   SESSION_ENTRY_EXECUTION_STATE,
+  SESSION_ENTRY_ENGINE_THREAD_BINDING,
   SESSION_ENTRY_USER_INPUT_AUTO_RESOLUTION,
   SESSION_ENTRY_WORKSPACE_CHECKPOINT,
   SESSION_ENTRY_FILE_CHANGE_SUMMARY,
@@ -1189,12 +1192,39 @@ export interface TaskUsageQueryResult {
   inputBaselineBySource: Record<string, number>;
 }
 
+/**
+ * 会话累计实际消耗：一次只读聚合，不做 input baseline 扣减。
+ * `inputTokens` 直接取 provider 归一化后的总输入（已含 cache read/write），
+ * 汇总口径与 `/usage` 一致；cache 字段只是明细，不重复计入总量。
+ */
+export interface SessionActualUsageQueryInput {
+  sessionID: SessionId;
+}
+
+/** `partial` 表示账本无法证明覆盖了会话全部真实请求（历史行早于覆盖标记）；`unknown` 表示会话行不存在。 */
+export type SessionActualUsageCompleteness = "complete" | "partial" | "unknown";
+
+export interface SessionActualUsageResult {
+  sessionID: SessionId;
+  /** 会话及其真实派生子执行（workflow link 树）的 `model_usage` 精确求和。 */
+  inputTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  modelRequestCount: number;
+  completeness: SessionActualUsageCompleteness;
+}
+
 export interface UsageStorePort {
   recordModelUsage(input: ModelUsageRecord): Promise<void>;
   upsertTurnUsage(input: TurnUsageRecord): Promise<void>;
   upsertToolUsage(input: ToolUsageRecord): Promise<void>;
   queryAppUsage(input: AppUsageQueryInput): Promise<AppUsageQueryResult>;
   queryTaskUsage(input: TaskUsageQueryInput): Promise<TaskUsageQueryResult>;
+  /** 只读精确聚合；缺 capability（旧宿主/测试桩）时调用方降级为 unknown，不猜值。 */
+  querySessionActualUsage(input: SessionActualUsageQueryInput): Promise<SessionActualUsageResult>;
 }
 
 export interface LocalSettingStorePort {

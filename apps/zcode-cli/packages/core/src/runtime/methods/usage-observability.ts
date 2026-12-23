@@ -118,6 +118,7 @@ export async function recordModelUsageFact(
       rawUsage: usage,
       providerMetadata: input.result?.providerMetadata,
     });
+    await ensureUsageCoverage(runtime, usageStore);
   } catch (error) {
     runtime.logger?.warn("Usage model fact write failed", {
       ...traceContextToLogContext(input.traceContext),
@@ -338,6 +339,27 @@ function usageStoreFor(runtime: AgentRuntimeInternal): UsageStorePort | undefine
   return candidate?.recordModelUsage && candidate.upsertTurnUsage && candidate.upsertToolUsage
     ? (candidate as UsageStorePort)
     : undefined;
+}
+
+/** 会话累计覆盖标记：首个落账事实证明账本从现在起覆盖新请求；无 capability 的旧宿主跳过。 */
+async function ensureUsageCoverage(
+  runtime: AgentRuntimeInternal,
+  usageStore: UsageStorePort,
+): Promise<void> {
+  const ensure = (usageStore as { ensureSessionUsageCoverage?: (sessionID: string) => Promise<void> })
+    .ensureSessionUsageCoverage;
+  if (!ensure) return;
+  try {
+    await ensure.call(usageStore, runtime.sessionId);
+  } catch (error) {
+    runtime.logger?.warn("Usage coverage flag update failed", {
+      errorMessage: error instanceof Error ? error.message : String(error),
+      event: "usage.coverage.failed",
+      module: "core.runtime",
+      status: "failed",
+      sessionId: runtime.sessionId,
+    });
+  }
 }
 
 function modelUsageId(input: RecordModelUsageInput): string {

@@ -331,7 +331,7 @@ describe("virtual project CLI session facts", () => {
             own.id,
           ]),
         );
-        expect(db.prepare("SELECT * FROM session").get()).toEqual({ ...oldSession, owner_project_path: null });
+        expect(db.prepare("SELECT * FROM session").get()).toEqual({ ...oldSession, owner_project_path: null, usage_coverage: "partial" });
         expect(await store.listSessions()).toEqual([]);
         expect((await store.messages({ sessionID }))[0]).toMatchObject({
           info: { modelSelection: { providerId: "legacy-p", modelId: "legacy-m" } },
@@ -352,7 +352,7 @@ describe("virtual project CLI session facts", () => {
       const reopened = await createSqliteSessionStore({ dbPath });
       reopened.close();
       expect(db.prepare("SELECT * FROM schema_migration ORDER BY id").all()).toEqual(before);
-      expect(db.prepare("SELECT * FROM session").get()).toEqual({ ...oldSession, owner_project_path: null });
+      expect(db.prepare("SELECT * FROM session").get()).toEqual({ ...oldSession, owner_project_path: null, usage_coverage: "partial" });
     } finally {
       db.close();
       await rm(root, { recursive: true, force: true });
@@ -1030,6 +1030,7 @@ describe("SQLite session store", () => {
       "0026_dwf_run_parent_session_index",
       "0027_goal_continuation_allowance",
       "0027_session_owner_project_path",
+      "0028_session_usage_coverage",
     ];
 
     try {
@@ -1069,6 +1070,7 @@ describe("SQLite session store", () => {
         "0.16.9",
         "0.16.9",
         "0.17.1",
+        "0.17.3",
         "0.17.3",
         "0.17.3",
         "0.17.3",
@@ -1340,6 +1342,7 @@ describe("SQLite session store", () => {
         "0026_dwf_run_parent_session_index",
         "0027_goal_continuation_allowance",
         "0027_session_owner_project_path",
+        "0028_session_usage_coverage",
       ]);
       store.close();
     } finally {

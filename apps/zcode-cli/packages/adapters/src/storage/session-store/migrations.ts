@@ -1127,4 +1127,13 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
     sql: `alter table session add column owner_project_path text;
           alter table session_purge add column owner_project_path text;`,
   },
+  {
+    id: "0028_session_usage_coverage",
+    appVersion: "0.17.3",
+    touchedTables: ["session"],
+    // 会话累计实际消耗的覆盖标记：账本无法证明覆盖完整历史时保持 partial，
+    // 首个 ModelComplete 记账点原子置 complete。取值封闭由写入点保证——schema
+    // 契约禁止对既有表追加 CHECK，列级校验放仓库层。
+    sql: `alter table session add column usage_coverage text not null default 'partial';`,
+  },
 ];

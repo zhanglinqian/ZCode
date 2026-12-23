@@ -209,6 +209,12 @@ import {
   drainMemoryExtractions,
   isProjectMemoryEnabled,
 } from "../helpers/project-memory-extraction.js";
+import {
+  beginEngineThreadExecution,
+  claimEngineThreadContinuation,
+  clearPendingEngineThreadBinding,
+  commitEngineThreadBinding,
+} from "./engine-thread-binding.js";
 
 type AgentRuntimeConstructor = { prototype: object };
 
@@ -216,6 +222,10 @@ export function installAgentRuntimeMethods(ctor: AgentRuntimeConstructor): void 
   const proto = ctor.prototype as Record<string, unknown>;
   proto.updateConfig = updateConfig;
   proto.setExecutionState = setExecutionState;
+  proto.claimEngineThreadContinuation = claimEngineThreadContinuation;
+  proto.beginEngineThreadExecution = beginEngineThreadExecution;
+  proto.commitEngineThreadBinding = commitEngineThreadBinding;
+  proto.clearPendingEngineThreadBinding = clearPendingEngineThreadBinding;
   proto.grantPermissionMode = grantPermissionMode;
   proto.initializeSessionShellEnvironmentIfNeeded = initializeSessionShellEnvironmentIfNeeded;
   proto.getSessionShellSelection = getSessionShellSelection;

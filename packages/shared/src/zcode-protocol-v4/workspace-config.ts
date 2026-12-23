@@ -122,6 +122,9 @@ export const codexManagementParamsSchema = z.union([
   z.object({
     action: z.enum(["version", "check", "catalog", "refresh"]),
   }).strict(),
+  z.object({action:z.literal("quota")}).strict(),
+  z.object({action:z.literal("dshQuota")}).strict(),
+  z.object({action:z.literal("consumeResetCredit"),idempotencyKey:z.string().min(1).max(128),creditId:z.string().min(1).max(256).nullable().optional()}).strict(),
   z.object({ action: z.literal("install"), generation, version: z.union([z.string().regex(/^\d+\.\d+\.\d+$/u), z.literal("0.171.0-alpha.13.2")]) }).strict(),
   z.object({ action: z.literal("rollback"), generation }).strict(),
 ]);
@@ -151,6 +154,9 @@ export const codexManagementResultSchema = z.discriminatedUnion("kind", [
     stale: z.boolean(),
     failure: z.enum(["timeout", "unavailable", "changed"]).optional(),
   }).strict(),
-  z.object({ kind: z.literal("error"), reason: z.enum(["runtime", "registry", "unsupported", "changed", "installFailed", "rollbackFailed", "accountFailed"]) }).strict(),
+  z.object({kind:z.literal("quota"),plan:z.string().optional(),windows:z.array(z.object({key:z.enum(["primary","secondary"]),usedPercent:z.number().min(0).max(100),windowMinutes:z.number().nonnegative().nullable(),resetsAt:z.number().nonnegative().nullable()}).strict()),credits:z.object({hasCredits:z.boolean(),unlimited:z.boolean(),balance:z.string().nullable()}).strict().optional(),resetCredits:z.object({availableCount:z.number().int().nonnegative(),credits:z.array(z.object({id:z.string(),resetType:z.string(),status:z.string(),grantedAt:z.number().nonnegative(),expiresAt:z.number().nonnegative().nullable(),title:z.string().nullable(),description:z.string().nullable()}).strict()).nullable()}).strict().optional(),checkedAt:z.number()}).strict(),
+  z.object({kind:z.literal("resetCredit"),outcome:z.enum(["reset","nothingToReset","noCredit","alreadyRedeemed"])}).strict(),
+  z.object({kind:z.literal("dshQuota"),available:z.boolean(),balances:z.array(z.object({currency:z.string(),totalBalance:z.number(),grantedBalance:z.number(),toppedUpBalance:z.number()}).strict()),checkedAt:z.number()}).strict(),
+  z.object({ kind: z.literal("error"), reason: z.enum(["runtime", "registry", "unsupported", "changed", "installFailed", "rollbackFailed", "accountFailed", "quotaFailed", "quotaUnavailable", "quotaConsumeFailed"]) }).strict(),
 ]);
 export type CodexManagementResult = z.infer<typeof codexManagementResultSchema>;

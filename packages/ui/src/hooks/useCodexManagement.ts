@@ -12,7 +12,15 @@ import { usePlatform } from "@/hooks/usePlatform.js";
 import { logger } from "@/logger.js";
 import { useBaseWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
 
-type Action = "version" | "check" | "catalog" | "refresh" | "account" | "resetCatalog";
+type Action =
+  | "version"
+  | "check"
+  | "catalog"
+  | "refresh"
+  | "account"
+  | "resetCatalog"
+  | "quota"
+  | "dshQuota";
 type Result = CodexManagementResult;
 const channelName = "fenjue-codex-catalog-refresh";
 
@@ -65,7 +73,12 @@ export function useCodexTargets() {
 
 type Request = (params: CodexManagementParams) => Promise<Result | undefined>;
 
-function useQuery(initial: "version" | "catalog" | "account", request: Request, remote: boolean) {
+function useQuery(
+  initial: "version" | "catalog" | "account" | "quota" | "dshQuota",
+  request: Request,
+  remote: boolean,
+  enabled = true,
+) {
   const { broadcastService } = useBaseWorkspaceServices();
   const generation = useRef({ ticket: 0 }).current;
   const [result, setResult] = useState<Result>();
@@ -102,12 +115,12 @@ function useQuery(initial: "version" | "catalog" | "account", request: Request, 
     [request, remote, broadcastService, generation],
   );
   useEffect(() => {
-    if (remote && initial === "account") return;
+    if (!enabled || (remote && initial === "account")) return;
     void read(initial);
     return () => {
       generation.ticket++;
     };
-  }, [initial, read, generation, remote]);
+  }, [initial, read, generation, remote, enabled]);
   return { result, error, busy, read };
 }
 
@@ -141,11 +154,15 @@ export function useCodexManagement(peer?: CodexPeer) {
   const readAccount = account.read;
   const version = useQuery("version", request, remote);
   const catalog = useQuery("catalog", request, remote);
+  const quota = useQuery("quota", request, remote, false);
+  const dshQuota = useQuery("dshQuota", request, remote, false);
   const refresh = catalog.read;
   const readVersion = version.read;
   const [pending, setPending] = useState<"install" | "rollback">();
   const [failure, setFailure] = useState<string>();
-  const change = async (params: Extract<CodexManagementParams, { action: "install" | "rollback" }>) => {
+  const change = async (
+    params: Extract<CodexManagementParams, { action: "install" | "rollback" }>,
+  ) => {
     setPending(params.action);
     setFailure(undefined);
     try {
@@ -227,6 +244,7 @@ export function useCodexManagement(peer?: CodexPeer) {
       setWaiting(false);
       await Promise.all([
         readAccount("account"),
+        !remote && quota.read("quota"),
         refresh("resetCatalog"),
         broadcastService
           .send({ channel: channelName, payload: "account" })
@@ -243,6 +261,8 @@ export function useCodexManagement(peer?: CodexPeer) {
     request,
     version,
     catalog,
+    quota,
+    dshQuota,
     change,
     pending,
     failure,

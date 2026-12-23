@@ -70,7 +70,7 @@ export class ServiceCollection {
               !Array.isArray(args) ||
               args[0] !== peer.deviceId ||
               !request?.success ||
-              !["version", "check", "catalog", "refresh", "install", "rollback"].includes(
+              !["version", "check", "catalog", "refresh", "quota", "install", "rollback"].includes(
                 request.data.action,
               )
             )

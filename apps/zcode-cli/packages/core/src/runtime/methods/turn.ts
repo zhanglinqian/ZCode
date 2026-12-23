@@ -988,6 +988,8 @@ export async function executeTurnCommand(
           turnId,
           userMessageId,
         });
+        // 消息与回合终态已持久化，才把本轮 Codex thread 提升为可续接；失败/取消停在 dirty。
+        await this.commitEngineThreadBinding();
         if (shouldRetryTitleGenerationAfterTurn && userMessageId) {
           // 需要请求前刷新 provider runtime headers 的模型
           // 若在主 turn 前生成标题，会先占用鉴权刷新窗口，导致真正的用户消息失败。
@@ -1186,6 +1188,7 @@ export async function executeTurnCommand(
       clearInterval(targetRunHeartbeat);
     }
     this.releaseTurnStart(turnId);
+    this.clearPendingEngineThreadBinding();
     clearBrowserTurnState(this.sessionId, turnId);
     this.finishActiveTurn(activeTurn);
     offPeakTurn.release(

@@ -8,6 +8,15 @@ import {
 import { clearAppData, clickTestIdByDom } from "#e2e/helpers/desktop-app";
 import { prepareV4ConversationE2E } from "#e2e/helpers/v4-conversation";
 
+async function readDownloadSource() {
+  return $('[data-testid="engine-source"]').getAttribute("data-value");
+}
+
+async function selectDownloadSource(value: string) {
+  await $('[data-testid="engine-source"]').click();
+  await $(`[data-engine-source-option="${value}"]`).click();
+}
+
 describe("本机 Codex CLI 管理", () => {
   after(async () => {
     await clearAppData();
@@ -33,22 +42,41 @@ describe("本机 Codex CLI 管理", () => {
     const installDsh = process.env.FENJUE_E2E_DSH_INSTALL === "1";
     if (installDsh) {
       const install = dsh.$("button");
-      await install.waitForEnabled({timeout:10000});
+      await install.waitForEnabled({ timeout: 10000 });
       await install.click();
       await dsh.$('[role="status"]').waitForDisplayed();
-      await browser.waitUntil(async () => (await dsh.getAttribute("data-state")) === "installed", {timeout:180000,interval:1000});
+      await browser.waitUntil(async () => (await dsh.getAttribute("data-state")) === "installed", {
+        timeout: 180000,
+        interval: 1000,
+      });
+    }
+    if ((await dsh.getAttribute("data-state")) === "installed") {
+      const dshQuota = $('[data-testid="dsh-quota"]');
+      await dshQuota.waitForDisplayed();
+      await browser.waitUntil(
+        async () => (await dshQuota.getAttribute("data-state")) !== "loading",
+        { timeout: 30000 },
+      );
+      expect(["ready", "error"]).toContain(await dshQuota.getAttribute("data-state"));
     }
     await clickTestIdByDom("engine-codex");
-    const original = await source.getValue();
-    await source.selectByAttribute("value", "official");
+    const codexQuota = $('[data-testid="codex-quota"]');
+    await codexQuota.waitForDisplayed();
+    await browser.waitUntil(
+      async () => (await codexQuota.getAttribute("data-state")) !== "loading",
+      { timeout: 30000 },
+    );
+    expect(["ready", "error"]).toContain(await codexQuota.getAttribute("data-state"));
+    const original = await readDownloadSource();
+    await selectDownloadSource("official");
     await clickTestIdByDom("engine-save");
     await $('[data-testid="engine-saved"]').waitForDisplayed();
     await clickTestIdByDom(TID_SETTINGS_BACK_BUTTON);
     await clickTestIdByDom(TID_TASK_SETTINGS_BUTTON);
     await clickTestIdByDom(testId(TID_SETTINGS_SECTION_NAV, "codexCli"));
     await source.waitForDisplayed();
-    expect(await source.getValue()).toBe("official");
-    await source.selectByAttribute("value", original);
+    expect(await readDownloadSource()).toBe("official");
+    await selectDownloadSource(original!);
     await clickTestIdByDom("engine-save");
     await $('[data-testid="engine-saved"]').waitForDisplayed();
     const account = $('[data-testid="codex-account"]');
@@ -159,12 +187,14 @@ describe("本机 Codex CLI 管理", () => {
     await engine.click();
     const option = $('[data-testid="execution-engine-option-dsh"]');
     if (installDsh) {
-      await option.waitForDisplayed({timeout:10000});
+      await option.waitForDisplayed({ timeout: 10000 });
       // 新增菜单项会触发布局防误点保护，等待实际保护标记解除。
-      await browser.waitUntil(async () => await option.execute(el => !el.closest("[data-layout-settling]")));
+      await browser.waitUntil(
+        async () => await option.execute((el) => !el.closest("[data-layout-settling]")),
+      );
       await option.click();
       await $('[data-testid="execution-engine-select"][data-engine-kind="dsh"]').waitForDisplayed();
-      await option.waitForExist({reverse:true});
+      await option.waitForExist({ reverse: true });
       await engine.waitForStable();
       await engine.click();
     } else expect(await option.isExisting()).toBe(false);

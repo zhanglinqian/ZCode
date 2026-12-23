@@ -1040,6 +1040,12 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
           sessionId,
           traceContext,
           mode,
+          threadContinuation: {
+            claimThread: (runtimeIdentity, onGap) =>
+              getRuntime().claimEngineThreadContinuation(runtimeIdentity, onGap),
+            beginThread: (threadId, runtimeIdentity) =>
+              getRuntime().beginEngineThreadExecution(threadId, runtimeIdentity),
+          },
           broker: options.permissionBroker,
           artifactStore,
           publishPermissionRequested: async (payload, trace) => getRuntime().appendEvent(

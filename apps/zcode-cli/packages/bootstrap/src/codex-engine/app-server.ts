@@ -10,13 +10,23 @@ export type Rpc = {
   result?: any;
   error?: { code?: number; message: string };
 };
+export class CodexRpcError extends Error {
+  constructor(
+    readonly code: number | undefined,
+    message: string,
+    readonly method: string,
+  ) {
+    super(message);
+    this.name = "CodexRpcError";
+  }
+}
 /** 一次 Codex app-server 副本；模型目录查询复用同一启动与进程清理方式。 */
 export class AppServer {
   private child;
   private nextId = 0;
   private pending = new Map<
     number,
-    { resolve: (value: any) => void; reject: (error: Error) => void }
+    { method: string; resolve: (value: any) => void; reject: (error: Error) => void }
   >();
   private events: Rpc[] = [];
   private wake?: () => void;
@@ -44,7 +54,9 @@ export class AppServer {
         if (message.id !== undefined && !message.method) {
           const wait = this.pending.get(Number(message.id));
           this.pending.delete(Number(message.id));
-          if (message.error) wait?.reject(new Error(message.error.message));
+          if (message.error && wait) {
+            wait.reject(new CodexRpcError(message.error.code, message.error.message, wait.method));
+          }
           else wait?.resolve(message.result);
         } else {
           this.events.push(message);
@@ -70,7 +82,7 @@ export class AppServer {
   request(method: string, params: Record<string, unknown>): Promise<any> {
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      this.pending.set(id, { method, resolve, reject });
       try {
         this.send({ id, method, params });
       } catch (error) {

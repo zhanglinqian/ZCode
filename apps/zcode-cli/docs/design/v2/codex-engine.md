@@ -104,16 +104,27 @@ Windows 原件探针仅可批准固定四份合成附件的 Get-FileHash 命令�
 
 ## 上下文预算（2026-12-04）
 
-SessionStore 仍是历史事实源，Codex thread 是单轮执行副本。大工具文本超过 30,000 UTF-8 bytes 时，经已有 ToolArtifactStorePort 保存完整原文，模型只收到最多 2,000 字符的头尾预览和目标 Host 文件路径。历史工具输入同样受此预算约束；图片仍保留原角色，不转成 Base64 文本。原文落盘失败或没有可读取路径时保留全文，不能只截断而丢失原件。已有持久化历史不重写。新工具调用不再把 aggregatedOutput 重复放进 input，完整结果归 result/artifact 所有。
+SessionStore 仍是历史事实源，Codex thread 是可丢弃的续接执行缓存。大工具文本超过 30,000 UTF-8 bytes 时，经已有 ToolArtifactStorePort 保存完整原文，模型只收到最多 2,000 字符的头尾预览和目标 Host 文件路径。历史工具输入同样受此预算约束；图片仍保留原角色，不转成 Base64 文本。原文落盘失败或没有可读取路径时保留全文，不能只截断而丢失原件。已有持久化历史不重写。新工具调用不再把 aggregatedOutput 重复放进 input，完整结果归 result/artifact 所有。
 
 Codex 的 thread/tokenUsage/updated.modelContextWindow 是当前执行模型容量的来源，仅接受正的安全整数；未收到有效容量前使用 128,000 tokens 的保守值。Runtime 在同一模型及 mode 内复用适配模型实例，使已观测容量参与下一轮 preflight；换模型、换 mode 或冷恢复重新观测，不能继承其它模型的容量。usage 的 last 与 total 不混用，也不以累计消耗推算窗口。
 
 ```text
 Codex 工具完成 → adapter 保存完整 artifact → 有界结果事件 → 既有持久化/双端投影
-下一轮 → 同一 Runtime 模型容量 → preflight/压缩 → 有界历史副本 → 新 Codex thread
+下一轮 → 同一 Runtime 模型容量 → preflight/压缩 → 配置与历史水位校验
+         → 续接已有 Codex thread（thread/resume）或新建 thread（thread/start + inject_items）
 ```
 
 验收：超大 lint/Base64 文本的完整 artifact 可读取、预览有界、历史原文不变；重复问答保持调用/结果配对；未知/非法容量保守回退，合法容量在下一轮生效；取消和审批顺序沿用原合同。Desktop continuous 与手机 replayable 使用相同的既有事件和快照，不新增链路状态。
+
+## 连续对话线程续接
+
+压缩摘要请求独立使用临时 Codex thread，不读取或写入主会话绑定。主会话成功提交 clean 水位时记录最近的 compact boundary ID；下一轮若历史前缀仍匹配，优先按水位仅补入新增消息；只有新的明确压缩边界且旧水位不匹配时，才补入摘要及保留段一次。相同边界下的任意历史改写仍须保护性重建；旧格式无边界 ID 且无法匹配前缀时安全回退 fresh，不伪造已同步状态。
+
+主用户回合每轮仍使用独立 App Server 进程，线程连续性由会话级 `runtime/engine_thread_binding` entry 与 Codex `thread/resume` 承载，不再每轮无条件 `thread/start`。Runtime 是该 entry 的唯一所有者；Codex 适配器只通过私有 port 读取候选并上报本轮 thread，不直接访问 SessionStore。
+
+绑定包含 clean/dirty 状态、Codex threadId、配置指纹（工作区、mode、Codex 运行入口/CODEX_HOME、历史投影版本）与已覆盖历史水位。只有 clean、配置一致且当前历史前缀匹配时才尝试 `thread/resume({ threadId, model, excludeTurns: true })`；恢复后先写 dirty，再补入水位之后、当前输入之前的新增历史。在 `turn/start` 前，只有 Codex 明确报告该 thread 的 rollout 不存在，或恢复响应的一致性检查失败，才沿用 `thread/start + inject_items`。若线程被其他客户端占用，保留 clean 绑定和水位，通过既有回合失败事件提示释放后重试。其他恢复异常也保留绑定及水位，并报告本轮失败；`turn/start` 接受后的任何失败或取消不自动重试。只有回合成功且 canonical 消息/终态落盘后才写 clean；dirty 绑定冷恢复后丢弃。goal completion verification 的 ephemeral thread、DSH、fork/duplicate 子会话不复用该绑定。
+
+验收：连续两轮同一 threadId 且第二轮不重复 `inject_items`；冷重启恢复 clean 绑定可 `thread/resume`；compact 使用显式 `compactBoundary` 将摘要和保留段投影为增量补入原 thread，普通历史改写、导入/rewind、mode/运行入口变化、已确认 rollout 缺失仍回退 fresh；验证另一个进程持有写入权时无新线程，释放后重试命中原 threadId；`turn/start` 后失败不重复执行；切换离开 Codex 后回到 Codex 按历史变化决定 fresh/续接。
 
 ## 回合提前结束与工具完成事件丢失（2026-12-08）
 
@@ -135,7 +146,7 @@ Codex turn/completed(completed) → 收齐已开始条目的完成事件（≤1s
 
 目标会话以当前 Registry 验证原生完整选型。选型失效时，当前 Codex 配置可继续执行；切回必须先补选。原生选型、引擎配置和切换命令事实在同一事务提交。Runtime 在持有 idle-only lease 时校验及应用选型，客户端从权威投影读取已提交配置。原生选型失效不会阻止 Codex 模型和档位调整。
 
-冷恢复后原生绑定为空时，通过 V4 `switchExecutionEngine` 更新 Codex 模型和档位。下一次发送前，权威快照和 SQLite 引擎条目应已记录新配置，原生选型条目应保留。下一轮的 `thread/start` 应使用新模型，`turn/start` 应使用新档位。
+冷恢复后原生绑定为空时，通过 V4 `switchExecutionEngine` 更新 Codex 模型和档位。下一次发送前，权威快照和 SQLite 引擎条目应已记录新配置，原生选型条目应保留。工作区或权限配置变化使旧线程绑定失效时，下一轮应新建 thread 并使用新模型；未变化且历史匹配的绑定按上文「连续对话线程续接」恢复，`turn/start` 使用新档位。
 
 验收时以真实 V4 请求提交补选，在服务端提交后丢弃首次 ACK。关闭旧 Server、Runtime 和 SQLite 连接，重建 Server 后原样重试同一 `commandId`，应返回原提交的引擎、Provider、模型和档位。冷订阅应恢复同一配置，重试不得再次写入配置或命令回执。
 
