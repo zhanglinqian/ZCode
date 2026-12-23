@@ -9,7 +9,7 @@ import type {
   WorkspaceConfigState,
   WorkspaceConfigTopicFrame,
 } from "@zcode/shared/zcode-protocol-v4";
-import { workspaceConfigTopic } from "@zcode/shared/zcode-protocol-v4";
+import { workspaceConfigTopic, workspaceConfigSnapshotSchema, workspaceConfigDeltaSchema } from "@zcode/shared/zcode-protocol-v4";
 import { ConversationV4Gateway } from "../src/zcode-protocol-v4/index.js";
 
 const configA: WorkspaceConfigState = {
@@ -44,6 +44,7 @@ const configB: WorkspaceConfigState = {
 };
 
 interface Stub {
+  getCodexModels?: () => NonNullable<WorkspaceConfigState["codexModels"]>;
   frames: WorkspaceConfigTopicFrame[];
   hostConfig: WorkspaceConfigState | null;
 }
@@ -51,6 +52,7 @@ interface Stub {
 function makeGateway(stub: Stub, opts: { withConfigHook: boolean } = { withConfigHook: true }) {
   return new ConversationV4Gateway(
     {
+      getCodexModels: stub.getCodexModels,
       sessionExists: () => false,
       emitWireFrame: (wire) => {
         if (wire.kind === "complete" && wire.topic.startsWith("workspace-config/")) {
@@ -211,4 +213,59 @@ describe("v4 gateway workspace-config topic", () => {
     expect(resumed.ack.mode).toBe("resume");
     expect(resumed.initialFrame).toBeNull();
   });
+});
+
+it("replaces A with B on a second catalog read without losing other settings", async () => {
+  let id = "A";
+  const stub: Stub = { frames: [], hostConfig: configA,
+    getCodexModels: () => ({ source: "live", fetchedAt: 1, models: [{ id }] }) };
+  const gateway = makeGateway(stub);
+  await subscribe(gateway);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  gateway.publishWorkspaceConfig("ws-1", configB);
+  id = "B";
+  await subscribe(gateway);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const frame = (await subscribe(gateway)).initialFrame;
+  expect(frame?.payload).toMatchObject({ kind: "snapshot", snapshot: { config: {
+    ...configB, codexModels: { models: [{ id: "B" }] },
+  } } });
+  gateway.dispose();
+});
+
+it("publishes only compatible model fields to desktop and replayable subscribers on manual refresh", async () => {
+  const frames: WorkspaceConfigTopicFrame[] = [];
+  let clear = false;
+  const gateway = new ConversationV4Gateway({
+    sessionExists: () => false,
+    getWorkspaceConfig: () => configA,
+    executeCommand: async () => undefined,
+    emitWireFrame: (wire) => {
+      if (wire.kind === "complete") frames.push(wire.frame as WorkspaceConfigTopicFrame);
+    },
+    manageCodex: async () => ({
+      kind: "catalog", stale: false,
+      catalog: clear ? null : { source: "live", fetchedAt: 2, models: [{ id: "new" }] },
+    }),
+  });
+  await subscribe(gateway);
+  await gateway.subscribeWorkspaceConfig({
+    topic: workspaceConfigTopic("ws-2"), connectionId: "mobile", clientMode: "web-remote-replayable",
+  });
+  await gateway.manageCodex({ action: "refresh" });
+  expect(frames).toHaveLength(2);
+  for (const frame of frames) {
+    if (frame.payload.kind === "snapshot") throw new Error("expected delta");
+    const delta = workspaceConfigDeltaSchema.parse(frame.payload.deltas.at(-1));
+    expect(delta.config.codexModels?.models).toEqual([{ id: "new" }]);
+  }
+  const snapshot = (await subscribe(gateway)).initialFrame?.payload;
+  if (snapshot?.kind !== "snapshot") throw new Error("expected snapshot");
+  expect(workspaceConfigSnapshotSchema.parse(snapshot.snapshot).config.codexModels?.models).toEqual([{ id: "new" }]);
+  clear = true;
+  await gateway.manageCodex({ action: "refresh" });
+  const cleared = (await subscribe(gateway)).initialFrame?.payload;
+  if (cleared?.kind !== "snapshot") throw new Error("expected snapshot");
+  expect(cleared.snapshot.config).toEqual(configA);
+  gateway.dispose();
 });

@@ -88,6 +88,8 @@ import type {
   V4ConversationToolOutputReadResult,
   V4ConversationBashOutputReadResult,
   CodexModelCatalog,
+  CodexManagementParams,
+  CodexManagementResult,
   WorkspaceConfigState,
   WorkspaceConfigTopicFrame,
   ConversationTelemetryFact,
@@ -317,6 +319,13 @@ export interface V4GatewayHost {
     sessionId: string,
     persistedMessages?: MessageWithParts[],
   ): Promise<SessionUsageSeed | null> | SessionUsageSeed | null;
+  /**
+   * 会话累计实际消耗（只读聚合）：账本权威绝对值。未实现（旧宿主/测试桩）→
+   * live 更新路径跳过，仅保留种子值；失败由实现方降级为 unknown，不抛错中断事件流。
+   */
+  getSessionActualUsage?(
+    sessionId: string,
+  ): Promise<NonNullable<SessionUsageSeed["sessionActualUsage"]>>;
   /** sessions-index：某 workspace 下当前在册的会话 id（冷启动 snapshot 用）。 */
   listWorkspaceSessionIds?(workspaceId: string): string[];
   /**
@@ -364,6 +373,8 @@ export interface V4GatewayHost {
    * 未实现（旧宿主 / 测试桩）→ workspace-config 不带 codexModels。
    */
   getCodexModels?(): Promise<CodexModelCatalog | null> | CodexModelCatalog | null;
+  /** 本机管理查询与订阅共享目录所有者，不写入会话设置。 */
+  manageCodex?(params: CodexManagementParams): Promise<CodexManagementResult>;
   readBackgroundBashOutput?(sessionId: string, workId: string): Promise<BackgroundBashOutputResult>;
   /** 执行 accepted 命令的副作用；返回值进 ACK.result（fork/createSession 带 sessionId）。 */
   executeCommand(
@@ -1216,6 +1227,7 @@ export class ConversationV4Gateway {
       return;
     }
     this.resolveProjectionEventCommit(sessionId, String(event.id));
+    this.scheduleSessionActualUsageRefresh(sessionId, event);
     // 原因：后台会话没有卡片/订阅时无法创建 guest。只在 live 投影提交后投递，
     // 从同一权威工具行取输入和 UI 描述；历史 hydration 直接写 publisher，不走此入口。
     if (event.type === SessionEventType.ToolCallResult && this.host.emitPluginUiToolResult) {
@@ -1650,6 +1662,26 @@ export class ConversationV4Gateway {
     return (await this.host.getWorkspaceConfig(workspaceId)) ?? null;
   }
 
+  async manageCodex(params: CodexManagementParams): Promise<CodexManagementResult> {
+    if (!this.host.manageCodex || this.disposed) return { kind: "error", reason: "unsupported" };
+    const result = await this.host.manageCodex(params);
+    if (result.kind === "catalog") this.publishCodexCatalog(result.catalog);
+    return result;
+  }
+
+  private publishCodexCatalog(catalog: CodexModelCatalog | null): void {
+    if (this.disposed) return;
+    // 此 Gateway 复用同一 CLI 目录。旧 publisher 状态可能带有 A，必须显式换成 B，
+    // 否则 publishWorkspaceConfig 会优先取旧值，导致订阅方收不到刷新。
+    if (!catalog) this.codexModelCatalogs.clear();
+    for (const [id, publisher] of this.configPublishers) {
+      if (catalog) this.codexModelCatalogs.set(id, catalog);
+      const { codexModels: previous, ...config } = publisher.getState();
+      if (!catalog && !previous) continue;
+      this.publishWorkspaceConfig(id, catalog ? { ...config, codexModels: catalog } : config);
+    }
+  }
+
   /**
    * 刷新某 workspace 的 Codex 模型目录并在取得后重新发布。宿主钩子自带缓存与并发合并：
    * 缓存新鲜时立即返回，过期则在后台重取；订阅应答从不等待它。
@@ -1668,19 +1700,7 @@ export class ConversationV4Gateway {
     }
     void pending
       .then((catalog) => {
-        if (this.disposed || !catalog) return;
-        const previous = this.codexModelCatalogs.get(workspaceId);
-        if (
-          previous &&
-          previous.source === catalog.source &&
-          previous.fetchedAt === catalog.fetchedAt &&
-          JSON.stringify(previous.models) === JSON.stringify(catalog.models)
-        )
-          return;
-        this.codexModelCatalogs.set(workspaceId, catalog);
-        const publisher = this.configPublishers.get(workspaceId);
-        // 订阅可能已被注销：只留目录，下次订阅的种子里再带出去。
-        if (publisher) this.publishWorkspaceConfig(workspaceId, publisher.getState());
+        this.publishCodexCatalog(catalog);
       })
       .catch((error) => this.host.onError?.("v4.workspaceConfig.codexModels", error))
       .finally(() => this.codexModelRefreshes.delete(workspaceId));
@@ -3445,6 +3465,8 @@ export class ConversationV4Gateway {
     }
     clearInterval(this.attachmentPruneTimer);
     this.indexFanoutThrottle.clear();
+    for (const timer of this.actualUsageTimers.values()) clearTimeout(timer);
+    this.actualUsageTimers.clear();
     this.attachmentUploads.clear();
     this.binaryReadCache.clear();
     this.binaryReadCacheBytes = 0;
@@ -4075,6 +4097,42 @@ export class ConversationV4Gateway {
    */
   private hasLiveConversation(sessionId: string): boolean {
     return this.host.sessionExists(sessionId) || this.detachedLiveSessions.has(sessionId);
+  }
+
+  /** 会话累计实际消耗的 trailing-edge 节流状态：账本刷新合并到事件静默后一次查询。 */
+  private actualUsageTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  /**
+   * 账本事实（任意 querySource 的 ModelComplete）后重查聚合并整体下发绝对值。
+   * 明确时间边界：trailing-edge 500ms 合并同一轮内多次请求，避免逐请求扫表；
+   * 查询失败只降级 unknown，不阻断事件流；投影按 revision 拒绝旧值，迟到 child 不回退。
+   */
+  private scheduleSessionActualUsageRefresh(sessionId: string, event: SessionEvent): void {
+    if (event.type !== SessionEventType.ModelComplete) return;
+    if (!this.host.getSessionActualUsage) return;
+    const existing = this.actualUsageTimers.get(sessionId);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      this.actualUsageTimers.delete(sessionId);
+      const publisher = this.publishers.get(sessionId);
+      if (!publisher) return;
+      void Promise.resolve(this.host.getSessionActualUsage!(sessionId))
+        .then((usage) => {
+          publisher.applySessionActualUsage(usage);
+          // 绝对值走 state.updated delta；这里只负责把已入 delta 的订阅按各自窗口打帧。
+          for (const [routeKey, state] of this.flushStates) {
+            if (state.sessionId !== sessionId) continue;
+            if (!publisher.hasSubscription(state.subscriptionId, state.connectionId)) continue;
+            this.scheduleFlush(routeKey, state, publisher);
+          }
+        })
+        .catch((error) => {
+          this.host.onError?.("v4.sessionActualUsage.refresh", error);
+        });
+    }, 500);
+    // CLI 进程退出不被账本刷新定时器挂住。
+    timer.unref?.();
+    this.actualUsageTimers.set(sessionId, timer);
   }
 
   private async seedPublisherUsage(

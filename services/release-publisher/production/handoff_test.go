@@ -175,6 +175,88 @@ func TestWindowsSigningHandoff(t *testing.T) {
 	}
 }
 
+func TestPendingHandoffsStayWithinProduct(t *testing.T) {
+	const platform = "windows-x64"
+	legacyPub, legacyKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	productPub, productKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Service{
+		Root:    t.TempDir(),
+		Key:     legacyPub,
+		Signers: map[string][]string{"signer": {platform}},
+		Products: map[string]*ProductConfig{
+			"yiyuan": {
+				Key:     base64.StdEncoding.EncodeToString(productPub),
+				Signers: map[string][]string{"signer": {platform}},
+			},
+		},
+	}
+	for _, release := range []struct {
+		product string
+		key     ed25519.PrivateKey
+	}{{"", legacyKey}, {"yiyuan", productKey}} {
+		m := releaseManifest{
+			Product: release.product, Platform: platform, Version: "1", Handoff: true,
+			Files: []artifact{{Path: "installer.exe", Size: 3, SHA256: hashBytes([]byte("exe"))}},
+		}
+		raw, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := hashBytes(raw)
+		dir := filepath.Join(s.Root, id)
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "installer.exe"), []byte("exe"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := FreezeHandoff(s.Root, s.keyFor, raw, ed25519.Sign(release.key, raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, product := range []string{defaultProduct, "yiyuan"} {
+		t.Run(product, func(t *testing.T) {
+			key := legacyKey
+			if product == "yiyuan" {
+				key = productKey
+			}
+			raw, err := json.Marshal(releaseManifest{
+				Product: product, Platform: "pending", Version: "0", Files: []artifact{{Path: "pending"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest("GET", "/pending", nil)
+			r.Header.Set("X-Publisher-Identity", "signer")
+			r.Header.Set("X-Manifest", base64.StdEncoding.EncodeToString(raw))
+			r.Header.Set("X-Signature", base64.StdEncoding.EncodeToString(ed25519.Sign(key, raw)))
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, r)
+			var response struct{ Tasks []handoffTask }
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil || len(response.Tasks) != 1 {
+				t.Fatalf("应只返回当前产品的一个待签任务，status=%d tasks=%d", w.Code, len(response.Tasks))
+			}
+			manifest, err := base64.StdEncoding.DecodeString(response.Tasks[0].Manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var task releaseManifest
+			if err := json.Unmarshal(manifest, &task); err != nil {
+				t.Fatal(err)
+			}
+			if name, err := productOf(task.Product); err != nil || name != product {
+				t.Fatalf("待签任务产品为 %q，期望 %q", name, product)
+			}
+		})
+	}
+}
+
 func TestHandoffScope(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	s := Service{Root: t.TempDir(), Web: filepath.Join(t.TempDir(), "www"), Key: pub,

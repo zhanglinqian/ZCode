@@ -656,6 +656,15 @@ export interface IZCodeTaskService {
     limit?: number;
   }): Promise<ZCodeModelTrajectory>;
 
+  managePairedCodex?(
+    deviceId: string,
+    params: import("@zcode/shared/zcode-protocol-v4").CodexManagementParams,
+  ): Promise<import("@zcode/shared/zcode-protocol-v4").CodexManagementResult>;
+
+  manageCodex?(
+    params: import("@zcode/shared/zcode-protocol-v4").CodexManagementParams,
+  ): Promise<import("@zcode/shared/zcode-protocol-v4").CodexManagementResult>;
+
   /** 从 agent usage 数据库读取某个 task/session 的累计模型 token 用量。 */
   getTaskTokenUsage(params: {
     taskId: string;

@@ -933,7 +933,7 @@ export function createWorkspaceSlice(set: SetFn) {
 
     setCodexModels: (
       workspacePath: string,
-      catalog: CodexModelCatalog,
+      catalog: CodexModelCatalog | null,
       workspaceIdentity?: string,
     ) => {
       set((state) =>
@@ -942,8 +942,10 @@ export function createWorkspaceSlice(set: SetFn) {
           workspacePath,
           (current) =>
             // 目录未变不产生新的 workspace 级通知，避免订阅方反复重渲染。
-            current.codexModels?.fetchedAt === catalog.fetchedAt &&
-            current.codexModels.source === catalog.source
+            current.codexModels === catalog ||
+            (catalog && current.codexModels?.fetchedAt === catalog.fetchedAt &&
+              current.codexModels.source === catalog.source &&
+              JSON.stringify(current.codexModels.models) === JSON.stringify(catalog.models))
               ? current
               : { ...current, codexModels: catalog },
           workspaceIdentity,

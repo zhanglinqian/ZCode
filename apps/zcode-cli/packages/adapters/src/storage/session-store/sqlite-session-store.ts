@@ -43,6 +43,8 @@ import type {
   ScriptWorkflowRunRecord,
   ScriptWorkflowRunStatus,
   ScriptWorkflowStorePort,
+  SessionActualUsageQueryInput,
+  SessionActualUsageResult,
   SessionDeletionInspectOptions,
   SessionGoal,
   SessionId,
@@ -1060,6 +1062,14 @@ export class SqliteSessionStore
 
   async queryTaskUsage(input: TaskUsageQueryInput): Promise<TaskUsageQueryResult> {
     return usageRepository.queryTaskUsage(this.db, input);
+  }
+
+  async querySessionActualUsage(input: SessionActualUsageQueryInput): Promise<SessionActualUsageResult> {
+    return usageRepository.querySessionActualUsage(this.db, input);
+  }
+
+  async ensureSessionUsageCoverage(sessionID: SessionId): Promise<void> {
+    return usageRepository.ensureSessionUsageCoverage(this.db, sessionID);
   }
 
   async recordInputHistory(input: {

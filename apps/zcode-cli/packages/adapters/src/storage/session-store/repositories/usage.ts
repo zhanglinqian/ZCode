@@ -6,6 +6,8 @@ import type {
   AppUsageQueryInput,
   AppUsageQueryResult,
   AppUsageToolRow,
+  SessionActualUsageQueryInput,
+  SessionActualUsageResult,
   TaskUsageQueryInput,
   TaskUsageQueryResult,
   ModelUsageRecord,
@@ -649,6 +651,88 @@ export async function queryTaskUsage(
     modelErrorCount,
     inputBaselineBySource,
   };
+}
+
+/**
+ * 会话累计实际消耗：主会话 + `session_task_link` 树下全部真实派生子执行的精确求和。
+ * 与 {@link queryTaskUsage} 的差异：不做 input baseline 扣减（每次请求的 input 都是
+ * 真实消耗，含重复上下文），缓存只作明细不重复计入；fork/独立会话不经 link，天然不串账。
+ * `provider_total_tokens` 为空（provider 未报总数）时按既有口径回退 `computed_total_tokens`。
+ */
+export async function querySessionActualUsage(
+  db: DatabaseSync,
+  input: SessionActualUsageQueryInput,
+): Promise<SessionActualUsageResult> {
+  // 单事实单归属：只按记账会话（session_id）归属一次，sum 内不会双计同一行。
+  const aggregate = db
+    .prepare(
+      `
+      with recursive owned_sessions(session_id) as (
+        select ?
+        union all
+        select link.child_session_id
+        from session_task_link link
+        join owned_sessions parent on parent.session_id = link.parent_session_id
+      )
+      select
+        coalesce(sum(m.input_tokens), 0) as inputTokens,
+        coalesce(sum(m.output_tokens), 0) as outputTokens,
+        coalesce(sum(m.reasoning_tokens), 0) as reasoningTokens,
+        coalesce(sum(m.cache_read_input_tokens), 0) as cacheReadTokens,
+        coalesce(sum(m.cache_creation_input_tokens), 0) as cacheWriteTokens,
+        coalesce(sum(coalesce(m.provider_total_tokens, m.computed_total_tokens)), 0) as totalTokens,
+        count(*) as modelRequestCount
+      from owned_sessions o
+      join model_usage m on m.session_id = o.session_id
+      `,
+    )
+    .get(input.sessionID) as {
+    inputTokens: number;
+    outputTokens: number;
+    reasoningTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+    totalTokens: number;
+    modelRequestCount: number;
+  };
+
+  const session = db
+    .prepare("select usage_coverage from session where id = ?")
+    .get(input.sessionID) as { usage_coverage: string } | undefined;
+  if (!session) {
+    return {
+      sessionID: input.sessionID,
+      inputTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      totalTokens: 0,
+      modelRequestCount: 0,
+      completeness: "unknown",
+    };
+  }
+  return {
+    sessionID: input.sessionID,
+    inputTokens: integer(aggregate.inputTokens),
+    outputTokens: integer(aggregate.outputTokens),
+    reasoningTokens: integer(aggregate.reasoningTokens),
+    cacheReadTokens: integer(aggregate.cacheReadTokens),
+    cacheWriteTokens: integer(aggregate.cacheWriteTokens),
+    totalTokens: integer(aggregate.totalTokens),
+    modelRequestCount: integer(aggregate.modelRequestCount),
+    completeness: session.usage_coverage === "complete" ? "complete" : "partial",
+  };
+}
+
+/** 首次记账即原子推进覆盖标记；partial 不会因重复记账回退，complete 不会被改写。 */
+export async function ensureSessionUsageCoverage(
+  db: DatabaseSync,
+  sessionID: string,
+): Promise<void> {
+  db.prepare(
+    `update session set usage_coverage = 'complete' where id = ? and usage_coverage = 'partial'`,
+  ).run(sessionID);
 }
 
 function inputSideTokensFromNormalizedUsage(

@@ -23,6 +23,7 @@ import type {
   ConversationTopicFrame,
   DeliveryProfile,
   DeliveryProfileName,
+  SessionUsageState,
   SubscribeAck,
   TopicFrameDeliveryKind,
   V4ConversationPlansResult,
@@ -303,6 +304,23 @@ export class ConversationTopicPublisher {
   seedUsage(seed: SessionUsageSeed): void {
     this.projection.seedUsage(seed);
     this.wireSnapshotBytesUpperBound = this.measureWireSnapshotBytes(this.getWireSnapshot());
+  }
+
+  /** 会话累计实际消耗：账本权威绝对值，沿既有 state.updated delta 管线发布。 */
+  applySessionActualUsage(
+    value: NonNullable<SessionUsageState["sessionActualUsage"]>,
+  ): void {
+    const candidate = {
+      ...this.getSnapshot(),
+      usage: { ...this.getSnapshot().usage, sessionActualUsage: value },
+    };
+    const bytes = this.measureWireSnapshotBytes(this.getWireSnapshot(candidate));
+    if (bytes > PROTOCOL_V4_LIMITS.logicalFrameAssemblyMaxBytes - PROJECTION_TERMINAL_RESERVE_BYTES)
+      throw new ProjectionPayloadTooLargeError(bytes);
+    const deltas = this.projection.setSessionActualUsage(value);
+    if (!deltas.length) return;
+    this.wireSnapshotBytesUpperBound = bytes;
+    this.appendDeltas(this.currentSeq, deltas);
   }
 
   /** cold hydration 的 store-verified subagent manifest，不产 delta。 */

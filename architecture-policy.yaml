@@ -2591,11 +2591,12 @@ exceptions:
       - packages/ui/src/chat-input-toolbar/ComposerModelMenu.tsx
       - packages/ui/src/chat-input-toolbar/ComposerProviderMenu.tsx
       - packages/ui/src/chat-input-toolbar/ComposerTriggerTransition.tsx
+      - packages/ui/src/chat-input-toolbar/sessionActualUsage.tsx
       - packages/ui/src/hooks/useComposerConnectionSwitch.ts
       - packages/ui/src/lib/composerPlanGroups.ts
       - packages/ui/src/lib/providerFamilyConnectionTransition.ts
       - packages/ui/src/prompt-editor/useComposerToolbarFit.ts
-    reason: Composer model, provider and toolbar files reached staging without the MR architecture gate running; adopting the packages/ui composer toolbar needs a separate module boundary refactor.
+    reason: Composer model, provider and toolbar files reached staging without the MR architecture gate running; adopting the packages/ui composer toolbar needs a separate module boundary refactor. sessionActualUsage.tsx 是会话累计实际消耗的只读展示（spec：docs/chat/session-actual-token-usage-plan.md §6），复用既有 toolbar 展示边界，不新增状态或写入路径。
   - id: google-provider-api-type-enum-edit
     rule: unmanaged-new-file
     paths: [packages/provider/src/config/provider-data-schema.ts]
@@ -2873,6 +2874,13 @@ exceptions:
     paths:
       - packages/shared/src/model-relay.ts
     reason: 模型接力（docs/fen-jue/model-relay.md）的纯领域层：链路结构校验、5 小时额度桶识别（GLM TIME_LIMIT 与 MiniMax TOKENS_LIMIT unit=3/number=5）、接力目标环形决策、额度耗尽业务码清单（与 CLI adapters 的 WORKFLOW_QUOTA_PROVIDER_CODES 同源，有守护用例）。零 IO 零依赖产品身份，与 dataRootPaths.ts 同一登记模式；接管整个 shared 未受管模块不在本次范围内。
+  - id: fenjue-codex-management-settings
+    rule: unmanaged-new-file
+    paths:
+      - packages/ui/src/settings/codex-cli/CodexCliSettingsSection.tsx
+      - packages/ui/src/hooks/useCodexManagement.ts
+      - packages/ui/src/hooks/useCodexModelPreferences.ts
+    reason: 焚诀 Codex CLI 管理方案。本机设置分区、管理服务 Hook 和桌面模型偏好，官方目录仍由 CLI 持有。
   - id: fenjue-model-relay-settings-new-files
     rule: unmanaged-new-file
     paths:
@@ -2997,3 +3005,20 @@ exceptions:
       - packages/shared/src/source-server/remoteLayout.ts
       - packages/zcode-server-cli/src/runtime/product.ts
     reason: 焚诀独立并存方案 P0/P2 的产品门禁与远端布局解析器（documents/方案设计/焚诀独立并存方案.md）。shared 两文件是产品标识与远端布局的唯一解析器，与既有 compatibility.ts 同目录；server-cli 的 product.ts 汇总编译期产品身份（ownership 产品名、服务单元前缀、启动器名、默认 server root），与既有 runtime/paths.ts 同目录。接管 shared 与 zcode-server-cli 两个未受管模块不在本次范围。
+  - id: settings-shared-primitives-unmanaged-new-files
+    rule: unmanaged-new-file
+    paths:
+      - packages/ui/src/settings/SettingsSplitLayout.tsx
+      - packages/ui/src/settings/SettingsNavigationItem.tsx
+      - packages/ui/src/settings/SettingsDetailCard.tsx
+    reason: 设置页公共组件抽取（模型设置与执行引擎共用双栏外壳、导航行、详情卡片）：把模型设置页内联的布局与导航外观提成同目录共享组件，执行引擎页改用同一套组件，避免继续复制 Tailwind 类或手写原生控件。仅复用既有边界，不新增状态 owner，接管整个 ui 未受管模块不在本次范围内。
+  - id: engine-quota-section-unmanaged-new-file
+    rule: unmanaged-new-file
+    paths:
+      - packages/ui/src/settings/codex-cli/EngineQuota.tsx
+    reason: 执行引擎额度展示（施工方案 §8.28）：Codex 额度窗口复用模型设置的 PlanUsageMetricCard，DSH 余额复用模型设置的金额格式化，放在既有 codex-cli 设置目录内，不新增状态 owner；接管整个 ui 未受管模块不在本次范围内。
+  - id: codex-engine-thread-binding-unmanaged-new-file
+    rule: unmanaged-new-file
+    paths:
+      - apps/zcode-cli/packages/core/src/runtime/methods/engine-thread-binding.ts
+    reason: Codex 连续对话线程续接（documents/方案设计/Codex会话内双向切换方案.md「状态所有者和事件顺序」）：Runtime 独占读写会话级 runtime/engine_thread_binding entry，只做 clean/dirty 状态、配置指纹与历史水位校验；Codex 适配器经私有 port 读取候选并上报线程，不直接访问 SessionStore，不新增对外协议或 UI 状态。沿用 runtime/methods 同目录的模块边界，本次不接管整个 zcode-cli 未受管模块。

@@ -2,7 +2,6 @@ package publisher
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -12,19 +11,19 @@ import (
 )
 
 // SealCandidateToStore 是 SealCandidate 的对象存储版本：校验冻结候选后逐文件上传到
-// `<prefix>/<version>/<platform>/`，全部成功再写 `.sealed.json` 封存标记。
+// `<prefix>/[<product>/]<version>/<platform>/`（焚诀无产品段），全部成功再写 `.sealed.json` 封存标记。
 //
 // 与本地文件系统不同，S3 没有目录级原子 rename；这里用「标记最后写入 + 失败清理已上传对象」
 // 保证桶内永远看不到半成品版本目录：只要 `.sealed.json` 不存在，该目录就视为未封存。
-func SealCandidateToStore(ctx context.Context, root string, objects objectStore, prefix string, key ed25519.PublicKey, raw, sig []byte) error {
-	m, frozen, err := freezeCandidate(root, key, raw, sig)
+func SealCandidateToStore(ctx context.Context, root string, objects objectStore, prefix string, keys keyResolver, raw, sig []byte) error {
+	m, frozen, err := freezeCandidate(root, keys, raw, sig)
 	if err != nil {
 		return err
 	}
 	if m.Handoff {
 		return errors.New("handoff candidate is not releasable")
 	}
-	target := joinStoreKey(prefix, m.Version, m.Platform)
+	target := joinStoreKey(prefix, productPrefix(m.Product), m.Version, m.Platform)
 	sealed, err := objects.Exists(ctx, joinStoreKey(target, sealMarkerName))
 	if err != nil {
 		return err
@@ -49,6 +48,7 @@ func SealCandidateToStore(ctx context.Context, root string, objects objectStore,
 	}
 	marker, err := json.Marshal(map[string]any{
 		"manifestId": hashBytes(raw),
+		"product":    m.Product,
 		"version":    m.Version,
 		"platform":   m.Platform,
 		"channel":    m.Channel,

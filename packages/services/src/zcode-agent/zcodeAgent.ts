@@ -782,6 +782,10 @@ export interface IZCodeAgentService {
    * renderer 据此决定是否提供选区“批注”入口；未实现（旧 Host / 远端）按不支持处理。
    */
   supportsConversationQuoteComment?(target: ZCodeAgentWorkspaceTarget): Promise<boolean>;
+  manageCodex(
+    params: import("@zcode/shared/zcode-protocol-v4").CodexManagementParams,
+  ): Promise<import("@zcode/shared/zcode-protocol-v4").CodexManagementResult>;
+
   getTaskTokenUsage(params: ZCodeAgentTaskTokenUsageParams): Promise<ZCodeTaskTokenUsageResult>;
   readSession(params: ZCodeAgentReadSessionParams): Promise<ZCodeSessionStateSnapshot>;
   readSessionMessages(

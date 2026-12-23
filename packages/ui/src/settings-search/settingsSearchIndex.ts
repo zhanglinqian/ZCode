@@ -13,6 +13,12 @@ export interface SettingsSearchAvailability {
 // 翻译 key 同时作为稳定定位 id；索引只描述入口，不持有任何配置值。
 export const SETTINGS_SEARCH_ITEMS = [
   {
+    id: "settings.codex.title",
+    section: "codexCli",
+    description: "settings.codex.description",
+    visibility: "desktop",
+  },
+  {
     id: "settings.taskAutoArchive",
     section: "archives",
     description: "settings.taskAutoArchiveDescription",

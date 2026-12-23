@@ -40,6 +40,8 @@ type manifest struct {
 	Files    []artifact `json:"files"`
 	Channel  string     `json:"channel,omitempty"`
 	Handoff  bool       `json:"handoff,omitempty"`
+	// Product 标记清单属于哪个产品。omitempty：焚诀不传时清单字节与改造前完全一致。
+	Product string `json:"product,omitempty"`
 }
 
 type signed struct {
@@ -53,6 +55,8 @@ type config struct {
 	releaseKey ed25519.PrivateKey
 	state      string
 	out        io.Writer
+	// product 标记本次发布的产品；空串或焚诀表示不上产品前缀（兼容旧行为）。
+	product string
 }
 
 func main() {
@@ -71,13 +75,14 @@ func run(args []string, stdout, stderr io.Writer) error {
 	key := f.String("key", os.Getenv("FENJUE_RELEASE_KEY_FILE"), "客户端私钥")
 	releaseKey := f.String("release-key", os.Getenv("FENJUE_RELEASE_SIGNING_KEY"), "发布清单签名私钥（PKCS8 PEM 或 32/64 字节原始密钥）")
 	state := f.String("state", os.Getenv("FENJUE_RELEASE_STATE"), "保存候选清单与签名的本地目录")
+	product := f.String("product", os.Getenv("FENJUE_RELEASE_PRODUCT"), "发布的产品：fenjue（默认）或 yiyuan 等；非焚诀产品在键最前面加产品段")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	if *endpoint == "" || *ca == "" || *cert == "" || *key == "" {
 		return errors.New("endpoint, ca, cert and key are required")
 	}
-	c, err := newConfig(*endpoint, *ca, *cert, *key, *releaseKey, *state)
+	c, err := newConfig(*endpoint, *ca, *cert, *key, *releaseKey, *state, *product)
 	if err != nil {
 		return err
 	}
@@ -85,7 +90,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	return c.dispatch(f.Arg(0), f.Args()[1:])
 }
 
-func newConfig(endpoint, ca, cert, key, releaseKey, state string) (*config, error) {
+func newConfig(endpoint, ca, cert, key, releaseKey, state, product string) (*config, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
 		return nil, errors.New("endpoint must be an https URL")
@@ -102,7 +107,7 @@ func newConfig(endpoint, ca, cert, key, releaseKey, state string) (*config, erro
 	if err != nil {
 		return nil, err
 	}
-	c := &config{endpoint: u, state: state, client: &http.Client{Timeout: 0,
+	c := &config{endpoint: u, state: state, product: product, client: &http.Client{Timeout: 0,
 		Transport: &http.Transport{ResponseHeaderTimeout: 60 * time.Second, TLSClientConfig: &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}}}
 	if releaseKey != "" {
 		if c.releaseKey, err = loadReleaseKey(releaseKey); err != nil {
@@ -176,7 +181,7 @@ func (c *config) dispatch(command string, args []string) error {
 		if len(args) != 3 {
 			return errors.New("usage: manifest <platform> <version> <dir>")
 		}
-		m, err := buildManifest(args[0], args[1], args[2], "stable", false, nil)
+		m, err := buildManifest(args[0], args[1], args[2], "stable", false, nil, c.product)
 		if err != nil {
 			return err
 		}
@@ -202,8 +207,8 @@ func (c *config) dispatch(command string, args []string) error {
 }
 
 // buildManifest 从留档目录生成清单：只收录普通文件，按路径稳定排序，遇到符号链接即拒绝。
-func buildManifest(platform, version string, dir string, channel string, handoff bool, includes []string) (manifest, error) {
-	m := manifest{Platform: platform, Version: version, Channel: channel, Handoff: handoff, Files: []artifact{}}
+func buildManifest(platform, version string, dir string, channel string, handoff bool, includes []string, product string) (manifest, error) {
+	m := manifest{Platform: platform, Version: version, Channel: channel, Handoff: handoff, Files: []artifact{}, Product: product}
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || path == dir {
 			return err
@@ -291,7 +296,7 @@ func (c *config) stage(args []string) error {
 	if _, err := os.Stat(dir); err != nil {
 		return err
 	}
-	m, err := buildManifest(platform, version, dir, *channel, *handoff, includes)
+	m, err := buildManifest(platform, version, dir, *channel, *handoff, includes, c.product)
 	if err != nil {
 		return err
 	}
@@ -327,7 +332,12 @@ func (c *config) name(platform, version string, handoff bool) string {
 	if handoff {
 		suffix = ".handoff"
 	}
-	return filepath.Join(c.state, platform+"-"+version+suffix)
+	// 焚诀保持原文件名不变；其他产品加前缀，避免同一 state 目录里互相覆盖。
+	prefix := ""
+	if c.product != "" && c.product != "fenjue" {
+		prefix = c.product + "-"
+	}
+	return filepath.Join(c.state, prefix+platform+"-"+version+suffix)
 }
 
 func (c *config) save(platform, version string, handoff bool, s signed) error {
@@ -442,12 +452,13 @@ func (c *config) pending() error {
 	return nil
 }
 
-// bearer 是调用 pending 时随请求携带的固定清单：服务端要求每个请求都带已签清单，
-// 这里只用于证明调用方持有发布签名密钥，任务范围由签名身份决定。
+// bearer 为待签任务查询提供已签的产品标识。服务端再按签名身份筛选可签平台。
 func (c *config) bearer() signed {
 	sum := sha256.Sum256(nil)
-	// 构造失败只可能来自清单序列化，这里的固定结构不会触发，因此忽略该错误。
-	raw, _ := json.Marshal(manifest{Platform: "pending", Version: "0", Files: []artifact{{Path: "pending", SHA256: hex.EncodeToString(sum[:])}}})
+	raw, _ := json.Marshal(manifest{
+		Product: c.product, Platform: "pending", Version: "0",
+		Files: []artifact{{Path: "pending", SHA256: hex.EncodeToString(sum[:])}},
+	})
 	return signed{Raw: raw, Sig: ed25519.Sign(c.releaseKey, raw)}
 }
 

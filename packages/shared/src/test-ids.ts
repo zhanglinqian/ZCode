@@ -603,6 +603,8 @@ export const TID_CHAT_MODE_SELECT_TRIGGER = "chat-mode-select-trigger";
 export const TID_CHAT_MODE_SELECT_ITEM = "chat-mode-select-item";
 /** 聊天工具栏 context 消耗按钮 */
 export const TID_CHAT_CONTEXT_USAGE_TRIGGER = "chat-context-usage-trigger";
+/** 聊天工具栏会话累计实际 Token 消耗标签（只读；v4 sessionActualUsage e2e 锚点） */
+export const TID_CHAT_SESSION_ACTUAL_USAGE = "chat-session-actual-usage";
 /** 思考块折叠触发按钮 */
 export const TID_CHAT_REASONING_TRIGGER = "chat-reasoning-trigger";
 /** 思考块折叠内容容器 */

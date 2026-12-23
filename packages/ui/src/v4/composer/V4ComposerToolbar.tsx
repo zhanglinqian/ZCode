@@ -48,6 +48,7 @@ import { Button } from "@/components/ui/button.js";
 import { HighspeedModelIndicator } from "@/highspeed/HighspeedModelIndicator.js";
 import { formatHighspeedRemainingTime } from "@/highspeed/highspeedTime.js";
 import { ChatContextUsage } from "@/chat-input-toolbar/display.js";
+import { SessionActualUsageLabel } from "@/chat-input-toolbar/sessionActualUsage.js";
 import {
   hasChatCodingPlanUsageRemaining,
   type ChatCodingPlanUsageRemainingConfig,
@@ -1394,6 +1395,8 @@ function V4ComposerModelControlsImpl({
           compressionDisabled={disabled || recoveryPending}
         />
       ) : null}
+      {/* 会话累计实际消耗是账本权威的独立只读指标：模型锁定与 context 圈互不影响。 */}
+      {!modelLocked ? <SessionActualUsageLabel usage={usage} locale={locale} /> : null}
       {executionEngineControl}
       {/* 加速轮的模型由本次卡决定，选型菜单此时不可用，所以指示器优先于选型加载态。 */}
       {executionEngineModelControl ? (

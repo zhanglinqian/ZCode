@@ -1,3 +1,6 @@
+import { stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { z } from "zod";
 import type { CodexModelCatalog } from "@zcode/shared/zcode-protocol-v4";
@@ -11,13 +14,17 @@ const LOCAL_OUTPUT_LIMIT = 32 * 1024 * 1024;
 
 import { codexReasoningEffortSchema as effortSchema } from "@zcode/shared/model-selection";
 
+// 0.179.0 的两种目录都可能列出 persistent，旧执行协议无法提交它。
+// 只在能力列表投影时排除这一项，未知值和默认档位仍严格校验。
+const advertisedEffort = effortSchema.or(z.literal("persistent"));
+
 const localCatalogSchema = z.object({
   models: z.array(
     z.object({
       slug: z.string().min(1),
       display_name: z.string().optional(),
       visibility: z.string().optional(),
-      supported_reasoning_levels: z.array(z.object({ effort: effortSchema })).optional(),
+      supported_reasoning_levels: z.array(z.object({ effort: advertisedEffort })).optional(),
       default_reasoning_level: effortSchema.optional(),
     }),
   ),
@@ -32,14 +39,17 @@ export interface CodexModelCatalogOptions {
 }
 
 export interface CodexModelCatalogReader {
-  /** 只读已有缓存；过期视为没有。目录到达前界面不阻塞。 */
+  /** 主动读取跳过 TTL，仍合并正在进行的查询。 */
+  reset(): Promise<CodexModelCatalog | null>;
+  refresh(): Promise<CodexModelCatalog | null>;
+  status(): { stale: boolean; failure?: "timeout" | "unavailable" | "changed" };
   peek(): CodexModelCatalog | null;
   /** 取目录：实时优先，未取得回落本地目录；并发调用合并为一次。 */
   get(): Promise<CodexModelCatalog | null>;
 }
 
 /** 实时：启动一次 app-server 取 model/list。空结果、超时、错误都按未取得处理。 */
-async function readLive(
+export async function readLive(
   runtime: { executable: string; additionalPath?: string },
   timeoutMs: number,
   onFailure: CodexModelCatalogOptions["onLiveFailure"],
@@ -79,13 +89,13 @@ async function readLive(
         } while (cursor);
         // model/list 条目形如 { id, model: "<slug>", displayName, hidden, isDefault }。
         const parsed = z
-          .array(z.object({ id: z.string().min(1), displayName: z.string().optional(), hidden: z.boolean().optional(), supportedReasoningEfforts: z.array(z.object({ reasoningEffort: effortSchema })).optional(), defaultReasoningEffort: effortSchema.optional() }))
+          .array(z.object({ id: z.string().min(1), displayName: z.string().optional(), hidden: z.boolean().optional(), supportedReasoningEfforts: z.array(z.object({ reasoningEffort: advertisedEffort })).optional(), defaultReasoningEffort: effortSchema.optional() }))
           .safeParse(entries);
         if (!parsed.success) { reason = "invalid-model"; return null; }
         reason = "empty";
         return parsed.data
           .filter((entry) => !entry.hidden)
-          .map((entry) => ({ id: entry.id, displayName: entry.displayName, ...(entry.supportedReasoningEfforts ? { reasoningEfforts: entry.supportedReasoningEfforts.map((item) => item.reasoningEffort) } : {}), ...(entry.defaultReasoningEffort ? { defaultReasoningEffort: entry.defaultReasoningEffort } : {}) }));
+          .map((entry) => ({ id: entry.id, displayName: entry.displayName, ...(entry.supportedReasoningEfforts ? { reasoningEfforts: entry.supportedReasoningEfforts.map((item) => item.reasoningEffort).filter((value) => value !== "persistent") } : {}), ...(entry.defaultReasoningEffort ? { defaultReasoningEffort: entry.defaultReasoningEffort } : {}) }));
       })(),
       timeout,
     ]);
@@ -127,7 +137,7 @@ async function readLocal(
         resolve(
           parsed.data.models
             .filter((entry) => entry.visibility !== "hide")
-            .map((entry) => ({ id: entry.slug, displayName: entry.display_name, ...(entry.supported_reasoning_levels ? { reasoningEfforts: entry.supported_reasoning_levels.map((item) => item.effort) } : {}), ...(entry.default_reasoning_level ? { defaultReasoningEffort: entry.default_reasoning_level } : {}) })),
+            .map((entry) => ({ id: entry.slug, displayName: entry.display_name, ...(entry.supported_reasoning_levels ? { reasoningEfforts: entry.supported_reasoning_levels.map((item) => item.effort).filter((value) => value !== "persistent") } : {}), ...(entry.default_reasoning_level ? { defaultReasoningEffort: entry.default_reasoning_level } : {}) })),
         );
       },
     );
@@ -152,37 +162,88 @@ export function createCodexModelCatalog(options: CodexModelCatalogOptions = {}):
   let refreshAfter = -Infinity;
   let inFlight: Promise<CodexModelCatalog | null> | null = null;
 
-  const refresh = async (): Promise<CodexModelCatalog | null> => {
-    const fetchedAt = now();
+  let scope: string | undefined;
+  let stale = false;
+  let failure: "timeout" | "unavailable" | "changed" | undefined;
+
+  // 外部登录会在同一个 CODEX_HOME 替换登录材料。仅比较元数据，不读取凭据。
+  async function identity(executable: string) {
+    const home = process.env.CODEX_HOME?.trim() || join(homedir(), ".codex");
+    const stamps = await Promise.all([executable, join(home, "config.toml"), join(home, "auth.json")].map(async (path) => {
+      try {
+        const file = await stat(path, { bigint: true });
+        return [file.ino, file.mtimeNs, file.ctimeNs, file.size].join(":");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+        throw error;
+      }
+    }));
+    return { key: JSON.stringify([executable, home, ...stamps]), known: Boolean(stamps[2]) };
+  }
+
+  async function read() {
     try {
       const runtime = await resolveRuntime();
-      const live = await readLive(runtime, liveTimeoutMs, options.onLiveFailure);
-      const entries = live ?? (await readLocal(runtime, liveTimeoutMs));
-      // 目录为空与未取得等价：界面不能把「没有任何模型」当成一份有效目录。
-      cached =
-        entries && entries.length > 0
-          ? { source: live ? "live" : "local", fetchedAt, models: entries }
-          : null;
-    } catch {
-      // 运行时不可解析或不可执行：目录未知，不自动安装也不切回别的引擎。
-      cached = null;
-    }
-    // 兜底后尽早复查在线目录，两路失败时避免连续拉起子进程。
-    const retryMs = cached ? 30_000 : 5_000;
-    refreshAfter = now() + (cached?.source === "live" ? ttlMs : Math.min(ttlMs, retryMs));
-    return cached;
-  };
-
-  return {
-    peek() {
-      return now() < refreshAfter ? cached : null;
-    },
-    get() {
-      if (now() < refreshAfter) return Promise.resolve(cached);
-      inFlight ??= refresh().finally(() => {
-        inFlight = null;
+      const before = await identity(runtime.executable);
+      if (scope !== before.key) {
+        cached = null;
+        refreshAfter = -Infinity;
+        scope = before.key;
+      }
+      if (!requested && now() < refreshAfter) return cached;
+      failure = undefined;
+      stale = false;
+      const live = await readLive(runtime, liveTimeoutMs, (event) => {
+        failure = event.reason === "timeout" ? "timeout" : "unavailable";
+        options.onLiveFailure?.(event);
       });
-      return inFlight;
+      const entries = live ?? (await readLocal(runtime, liveTimeoutMs));
+      if ((await identity(runtime.executable)).key !== before.key) {
+        // 换号前发起的请求不能把旧目录写回新身份。
+        cached = null;
+        failure = "changed";
+        refreshAfter = -Infinity;
+        return null;
+      }
+      if (entries?.length) {
+        cached = { source: live ? "live" : "local", fetchedAt: now(), models: entries };
+      } else {
+        if (!before.known) cached = null;
+        stale = Boolean(cached);
+        failure ??= "unavailable";
+      }
+    } catch {
+      cached = null;
+      stale = false;
+      failure = "unavailable";
+    }
+    refreshAfter = now() + (cached && !stale
+      ? cached.source === "live" ? ttlMs : Math.min(ttlMs, 30_000)
+      : Math.min(ttlMs, 5_000));
+    return cached;
+  }
+
+  // 普通读取可能还在异步核对身份。此时手动刷新也要跳过 TTL。
+  let requested = false;
+  function load(force: boolean) {
+    if (force) requested = true;
+    inFlight ??= read().finally(() => {
+      inFlight = null;
+      requested = false;
+    });
+    return inFlight;
+  }
+  return {
+    peek: () => now() < refreshAfter ? cached : null,
+    get: () => load(false),
+    async reset() {
+      // 账号可能只存在系统钥匙串。等待旧查询结束，再清空旧身份缓存，防止失败时沿用旧目录。
+      await inFlight;
+      cached = null;
+      scope = undefined;
+      return load(true);
     },
+    refresh: () => load(true),
+    status: () => ({ stale, failure }),
   };
 }

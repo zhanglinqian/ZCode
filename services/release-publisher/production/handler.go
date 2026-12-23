@@ -17,19 +17,25 @@ import (
 )
 
 type Service struct {
+	// 顶层授权表按平台列出焚诀的权限。其他产品各自使用 Products 内的授权表。
 	Operators  map[string]map[string][]string
 	Signers    map[string][]string
 	Root, Web  string
 	Key        ed25519.PublicKey
 	Identities map[string][]string
+	// Products 承载新产品的授权范围与清单验签公钥；为空时服务只有焚诀。
+	Products map[string]*ProductConfig
 	// Store 配置后，seal/promote/rollback 改为写对象存储（§4.6b）；为空时保持本地目录行为。
 	Store   *StoreConfig
 	objects objectStore
 	writer  sync.Mutex
 }
 
-// ConfigureStore 在加载配置后调用：有 Store 配置时建立对象存储客户端。
+// ConfigureStore 在启动时校验产品配置，有 Store 配置时建立对象存储客户端。
 func (s *Service) ConfigureStore() error {
+	if err := s.normalizeProducts(); err != nil {
+		return err
+	}
 	if s.Store == nil || strings.TrimSpace(s.Store.Endpoint) == "" {
 		return nil
 	}
@@ -44,38 +50,44 @@ func (s *Service) ConfigureStore() error {
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 身份头由受限 socket 对端的 Nginx 覆盖。每次请求携带同一份已签清单。
 	actor := r.Header.Get("X-Publisher-Identity")
-	platforms := s.Identities[actor]
 	// 签名身份只能发现待签任务、读取冻结文件和回传旁路文件；取回旁路文件仍属上传身份。
-	signerCall := r.URL.Path == "/pending" || r.URL.Path == "/artifact" || (r.URL.Path == "/sidecar" && r.Method == "PUT")
-	if r.URL.Path == "/promote" || r.URL.Path == "/rollback" {
-		platforms = s.Operators[actor][r.URL.Path[1:]]
-	} else if signerCall {
-		platforms = s.Signers[actor]
-	}
-	if len(platforms) == 0 {
+	// 具体哪张表由 scopeTable 按路径决定。
+	scope := s.scopeFor(scopeTable(r.URL.Path, r.Method), actor)
+	if len(scope) == 0 {
 		http.Error(w, "forbidden", 403)
 		return
 	}
 	raw, e := base64.StdEncoding.DecodeString(r.Header.Get("X-Manifest"))
 	sig, err := base64.StdEncoding.DecodeString(r.Header.Get("X-Signature"))
 	var m releaseManifest
-	if e != nil || err != nil || verifyManifest(s.Key, raw, sig) != nil || json.Unmarshal(raw, &m) != nil || !versionName.MatchString(m.Version) || len(m.Files) == 0 {
+	if e != nil || err != nil || json.Unmarshal(raw, &m) != nil || !versionName.MatchString(m.Version) || len(m.Files) == 0 {
 		http.Error(w, "invalid manifest", 400)
 		return
 	}
-	// 待签任务列表的范围由签名身份的可签平台决定，请求头清单只证明持有发布签名密钥。
-	allowed := r.URL.Path == "/pending"
-	for _, p := range platforms {
-		if p == m.Platform {
-			allowed = true
-		}
+	// 要先知道清单属于哪个产品才能取对应的验签公钥；产品名只做字符归一，不是业务判断。
+	product, productErr := productOf(m.Product)
+	if productErr != nil {
+		http.Error(w, "invalid manifest", 400)
+		return
+	}
+	m.Product = product
+	key, keyErr := s.keyFor(product)
+	if keyErr != nil || verifyManifest(key, raw, sig) != nil {
+		http.Error(w, "invalid manifest", 400)
+		return
+	}
+	var pendingPlatforms []string
+	allowed := scope.allows(product, m.Platform)
+	if r.URL.Path == "/pending" && r.Method == http.MethodGet {
+		pendingPlatforms = scope.platformsOf(product)
+		allowed = len(pendingPlatforms) > 0
 	}
 	if !allowed {
 		http.Error(w, "forbidden", 403)
 		return
 	}
 	// 没有配置签名身份的平台不存在签名往返，交接候选无处可去。
-	if m.Handoff && !signable(s.Signers, m.Platform) {
+	if m.Handoff && !s.productSignable(product, m.Platform) {
 		http.Error(w, "forbidden", 403)
 		return
 	}
@@ -116,14 +128,14 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		err = fs.ErrNotExist
 		for _, f := range m.Files {
 			if f.Path == entries[m.Platform] {
-				err = s.apply(transition{m.Platform, m.Version, expected, f.SHA256, r.URL.Path[1:], actor, channel}, false)
+				err = s.apply(transition{m.Product, m.Platform, m.Version, expected, f.SHA256, r.URL.Path[1:], actor, channel}, false)
 				break
 			}
 		}
 	case r.URL.Path == "/pending" && r.Method == "GET":
 		var list []handoffTask
 		var ids []string
-		if list, ids, err = pendingHandoffs(s.Root, platforms); err == nil {
+		if list, ids, err = pendingHandoffs(s.Root, product, pendingPlatforms); err == nil {
 			json.NewEncoder(w).Encode(map[string]any{"tasks": list, "ids": ids})
 			return
 		}
@@ -158,16 +170,16 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case r.URL.Path == "/freeze" && r.Method == "POST" && m.Handoff:
-		err = FreezeHandoff(s.Root, s.Key, raw, sig)
+		err = FreezeHandoff(s.Root, s.keyFor, raw, sig)
 	case r.URL.Path == "/stage" && r.Method == "POST":
 		frozen := false
-		for _, p := range []string{dir + ".frozen", filepath.Join(s.Web, m.Version, m.Platform)} {
+		for _, p := range []string{dir + ".frozen", filepath.Join(s.Web, productPrefix(m.Product), m.Version, m.Platform)} {
 			if _, e := os.Stat(p); !os.IsNotExist(e) {
 				frozen = true
 			}
 		}
 		if !frozen && s.objects != nil {
-			sealed, existsErr := s.objects.Exists(r.Context(), joinStoreKey(s.Store.normalizedPrefix(), m.Version, m.Platform, sealMarkerName))
+			sealed, existsErr := s.objects.Exists(r.Context(), joinStoreKey(s.Store.normalizedPrefix(), productPrefix(m.Product), m.Version, m.Platform, sealMarkerName))
 			if existsErr != nil {
 				http.Error(w, "operation rejected", 409)
 				return
@@ -195,9 +207,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case r.URL.Path == "/seal" && r.Method == "POST":
 		if s.objects != nil {
-			err = SealCandidateToStore(r.Context(), s.Root, s.objects, s.Store.normalizedPrefix(), s.Key, raw, sig)
+			err = SealCandidateToStore(r.Context(), s.Root, s.objects, s.Store.normalizedPrefix(), s.keyFor, raw, sig)
 		} else {
-			err = SealCandidate(s.Root, s.Web, s.Key, raw, sig)
+			err = SealCandidate(s.Root, s.Web, s.keyFor, raw, sig)
 		}
 		if err == nil {
 			// 封存已经生效，完成标记写不进去只影响待签列表，不能把成功报成失败。

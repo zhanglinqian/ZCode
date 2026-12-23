@@ -88,7 +88,7 @@ export function resolveTurnModelAdmissionMessage(
   input: TurnModelAdmissionInput,
 ): string | undefined {
   // 当前引擎独立校验自身配置，原生 Registry 不能拒绝 Codex 的输入。
-  if (record.app.runtime?.getExecutionEngine?.().kind === "codex") return undefined;
+  if ((record.app.runtime?.getExecutionEngine?.().kind ?? "zcode") !== "zcode") return undefined;
   const { selection, modelExecution, requireQueue } = input;
   const selectionFallback = modelExecution?.selectionFallback;
   const defersSelectionValidationToCore =
@@ -178,7 +178,7 @@ export async function preflightPromptTurn(
   const usesExecutionSelection =
     params.modelExecution?.selectionScope === "execution" && !params.requireQueue;
   const inactiveNativeWarning =
-    record.app.runtime?.getExecutionEngine?.().kind === "codex" &&
+    (record.app.runtime?.getExecutionEngine?.().kind ?? "zcode") !== "zcode" &&
     record.restoreWarning?.type === RUNTIME_MODEL_UNAVAILABLE_ERROR_CODE;
   if (!usesExecutionSelection && !inactiveNativeWarning && record.restoreWarning) {
     // app 重启后冷恢复可能跑在 provider registry 推送

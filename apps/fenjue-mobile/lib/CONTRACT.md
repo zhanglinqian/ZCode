@@ -12,3 +12,9 @@ Android原生控制端，配对与远程会话仍由既有Host/runtime负责；�
 - `update/downloader.dart`仅从已安装APK复用摘要相同的gear32-v1块，所有网络内容受长度、块摘要及最终整包摘要约束；失败最多完整回退一次，完整下载流式落盘，不更改配对目录。
 - 用户确认的系统安装才改变安装版本；Flutter控制器不持有跨重启安装成功状态，不静默安装。
 - 示例：发现新versionCode → 用户下载 → 重建完整签名APK → 用户继续安装 → PackageManager核验 → 系统确认覆盖升级。完整规则及验收见`docs/mobile/android-incremental-update.md`。
+
+## 架构检查
+
+公开入口为应用启动入口 `main.dart` 和更新探针入口 `update/protocol.dart`。
+TypeScript 契约只描述 Dart 入口。工具模块通过后者验证更新协议，不接管安装状态。
+验收时运行全仓架构检查，并在本目录执行 `dart tool/verify_updates.dart`。

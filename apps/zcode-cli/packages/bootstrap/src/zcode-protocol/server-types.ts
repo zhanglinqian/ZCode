@@ -146,6 +146,7 @@ export interface ZCodeProtocolClientRequestOptions {
 }
 
 export interface ZCodeProtocolAgentServerContext {
+  codexCatalog?: import("../codex-engine/contract.js").CodexEngineOptions["codexCatalog"];
   /** 本 stdio Host 已确认能接收目录来源字段；随进程关闭失效，不存目录缓存。 */
   sessionDirectorySourceEnabled?: boolean;
   sessionWorkspaceRoutingEnabled?: boolean;

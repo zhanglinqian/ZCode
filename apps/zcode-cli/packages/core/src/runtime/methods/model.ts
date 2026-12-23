@@ -184,7 +184,7 @@ export async function runModelTextRequest(
     breakdown: contextUsageSnapshot.composition,
   });
 
-  if (!this.shouldStreamModelText() && model.providerId !== "codex-engine") {
+  if (!this.shouldStreamModelText() && model.providerId !== "codex-engine" && model.providerId !== "dsh-engine") {
     const result = await runWithModelInvocationContext(modelInvocationContext, () =>
       model.generateText(modelRequest),
     );

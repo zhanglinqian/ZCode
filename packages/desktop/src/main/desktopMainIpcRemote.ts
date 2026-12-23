@@ -384,6 +384,11 @@ export function registerRemoteIpcHandlers(options: {
       return;
     }
     void Promise.resolve(shell.openExternal(url)).catch((error: unknown) => {
+      // 系统错误可能回显完整 OAuth 链接，认证域的失败日志不能保留 URL 或异常原文。
+      if (new URL(url).hostname === "auth.openai.com") {
+        options.logger.warn("[open-external] 无法打开 Codex 授权页面");
+        return;
+      }
       options.logger.warn("[open-external] 外部 URL 打开失败", {
         url,
         error: error instanceof Error ? error.message : String(error),

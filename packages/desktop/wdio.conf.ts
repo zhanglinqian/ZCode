@@ -5066,6 +5066,8 @@ function buildUpstreamE2EAnthropicBaseUrl() {
 
 // launcher 和 worker 共用同一份文件预算规则，避免 glob 与显式文件走出两套上限。
 function resolveMochaTimeout(specs: string[]): number {
+  if (process.env.FENJUE_E2E_CODEX_INSTALL === "1" && specs.some((spec) => spec.endsWith("/codex-cli.test.ts")))
+    return 38 * 60_000;
   const pluginNoGitGitHubArchiveE2E = specs.some((spec) =>
     spec.includes(PLUGIN_NO_GIT_GITHUB_ARCHIVE_SPEC),
   );

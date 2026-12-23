@@ -647,6 +647,16 @@ adding breakpoint overrides.
 - If a new UI need appears, first decide whether it belongs to structure, surface, interaction, or state. Then choose tokens accordingly.
 - When in doubt, prefer quieter UI and stronger information hierarchy.
 
+### Settings pages
+
+Settings sections must reuse the shared primitives in `packages/ui/src/settings/` instead of hand-writing layout and controls:
+
+- Split layout (card + 56px/224px navigation + detail scroll column): `SettingsSplitLayout`.
+- Navigation pane, group and item: `SettingsNavigationPane`, `SettingsNavigationGroup`, `SettingsNavigationItem`; status dots use `StatusDot`.
+- Detail cards and card headers: `SettingsDetailCard`, `SettingsDetailCardHeader`.
+- Top-right resource actions: `SettingsResourceHeaderActions`; dropdowns: `Select` from `packages/ui/src/components/ui/select.tsx` (never a raw `<select>`); compact mode switches: `SettingsSegmentedTabs`.
+- If a shared pattern is still missing, extract it into `packages/ui/src/settings/` and make both pages use it instead of copying class names or hand-writing native controls.
+
 ## Do
 
 - use semantic color tokens consistently

@@ -103,7 +103,7 @@ export function useWorkspaceCodexModels(
       workspacePath,
       workspaceIdentity,
     })((event) => {
-      if (event.type !== "workspace_config_options_update" || !event.codexModels) return;
+      if (event.type !== "workspace_config_options_update" || event.codexModels === undefined) return;
       setCodexModels(workspacePath, event.codexModels, workspaceIdentity);
     });
     return () => subscription.dispose();

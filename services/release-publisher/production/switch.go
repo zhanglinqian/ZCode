@@ -18,7 +18,10 @@ var releasePlatforms = map[string]bool{"macos-arm64": true, "android-arm64": tru
 // channelDirs 把通道映射到入口目录；stable 缺省落 current/（兼容旧客户端），preview 落 current-preview/。
 var channelDirs = map[string]string{"stable": "current", "preview": "current-preview"}
 
-type transition struct{ Platform, Version, Expected, Digest, Operation, Actor, Channel string }
+// Product 加入后旧的 pending-switch.json 没有 product 字段，零值空串由 productOf 归一为焚诀。
+type transition struct {
+	Product, Platform, Version, Expected, Digest, Operation, Actor, Channel string
+}
 
 func hashBytes(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 func syncDir(path string) error {
@@ -58,6 +61,12 @@ func atomicFile(path string, b []byte, mode os.FileMode) error {
 	return syncDir(dir)
 }
 func (s *Service) apply(t transition, replay bool) error {
+	// 兼容升级前写下的 pending-switch.json（没有 product 字段）：归一为焚诀后再拼路径。
+	product, e := productOf(t.Product)
+	if e != nil {
+		return e
+	}
+	t.Product = product
 	entry := entries[t.Platform]
 	if entry == "" || !versionName.MatchString(t.Version) {
 		return errors.New("invalid switch target")
@@ -69,7 +78,7 @@ func (s *Service) apply(t transition, replay bool) error {
 	if s.objects != nil {
 		return s.applyThroughStore(t, replay, channelDir, entry, s.objects)
 	}
-	source := filepath.Join(s.Web, t.Version, t.Platform)
+	source := filepath.Join(s.Web, productPrefix(t.Product), t.Version, t.Platform)
 	data, e := os.ReadFile(filepath.Join(source, entry))
 	if e != nil {
 		return e
@@ -77,7 +86,7 @@ func (s *Service) apply(t transition, replay bool) error {
 	if hashBytes(data) != t.Digest {
 		return errors.New("target digest changed")
 	}
-	current := filepath.Join(s.Web, channelDir, t.Platform, entry)
+	current := filepath.Join(s.Web, productPrefix(t.Product), channelDir, t.Platform, entry)
 	old, e := os.ReadFile(current)
 	actual := ""
 	if e == nil {
@@ -98,7 +107,7 @@ func (s *Service) apply(t transition, replay bool) error {
 			return e
 		}
 	}
-	if t.Platform == "android-arm64" {
+	if needsSidecarSignature(t.Platform) {
 		rel := filepath.Join("signatures", t.Digest+".sig")
 		sig, e := os.ReadFile(filepath.Join(source, rel))
 		if e != nil {

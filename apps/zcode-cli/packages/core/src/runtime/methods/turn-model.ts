@@ -61,7 +61,7 @@ export function acceptSubmissionModelSelection(
   },
 ): Promise<void> {
   // Codex 请求里的原生选择仅为恢复快照，不得倒写闲置模型或发布伪切模事件。
-  if (runtime.getExecutionEngine().kind === "codex") return Promise.resolve();
+  if (runtime.getExecutionEngine().kind !== "zcode") return Promise.resolve();
   const selection =
     modelExecution?.selectionScope === "execution"
       ? (modelExecution.selectionFallback?.target ?? modelExecution.highspeedFallbackSelection)
@@ -152,7 +152,7 @@ export async function applySubmissionExecutionState(
   preparedModel?: Model,
 ): Promise<Model | undefined> {
   const selection =
-    runtime.getExecutionEngine().kind === "codex" ? undefined : intent?.modelSelection;
+    runtime.getExecutionEngine().kind !== "zcode" ? undefined : intent?.modelSelection;
   let model = preparedModel;
 
   if (selection) {

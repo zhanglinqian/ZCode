@@ -4,6 +4,7 @@ import { thoughtLevelLabelId } from "@/chat-input-toolbar/thoughtLevelLabels.js"
 import { parseModelPickerValue } from "@/lib/zcodeSessionProjection.js";
 import { completeNewModelSelection } from "@zcode/provider";
 import { useSubagents } from "@/hooks/useSubagents.js";
+import { useCodexModelPreferences } from "@/hooks/useCodexModelPreferences.js";
 import { useWorkspaceCodexModels } from "@/hooks/useZCodeConfig.js";
 import { ToolPresentationCapabilitiesProvider } from "@/ToolCallBlocks/presentationCapabilities.js";
 import { V4_PRIMARY_PANE_ID } from "@/v4/paneLayoutStore.js";
@@ -516,17 +517,21 @@ function ExecutionEngineSelect({
   disabled = false,
   nativeLabel,
   codexLabel,
+  dshAvailable,
+  onEngineOpen,
   onValueChange,
 }: {
-  value: "zcode" | "codex";
+  value: "zcode" | "codex" | "dsh";
   disabled?: boolean;
   nativeLabel: string;
   codexLabel: string;
-  onValueChange: (value: "zcode" | "codex") => void;
+  dshAvailable: boolean;
+  onEngineOpen: () => void;
+  onValueChange: (value: "zcode" | "codex" | "dsh") => void;
 }) {
-  const label = value === "codex" ? codexLabel : nativeLabel;
+  const label = value === "dsh" ? "DeepSeek Harness" : value === "codex" ? codexLabel : nativeLabel;
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={(open) => { if (open) onEngineOpen(); }}>
       <DropdownMenuTrigger asChild>
         <Button
           variant="ghost"
@@ -561,6 +566,11 @@ function ExecutionEngineSelect({
           >
             {codexLabel}
           </DropdownMenuRadioItem>
+          {dshAvailable && (
+            <DropdownMenuRadioItem value="dsh" data-testid="execution-engine-option-dsh" onSelect={() => onValueChange("dsh")}>
+              DeepSeek Harness
+            </DropdownMenuRadioItem>
+          )}
         </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -2257,7 +2267,7 @@ export function SessionPane({
   );
   const sessionModelUnavailable = useMemo(
     () =>
-      executionEngineKind === "codex"
+      executionEngineKind === "codex" || executionEngineKind === "dsh"
         ? null
         : resolveSessionModelUnavailable({
             sessionId,
@@ -4355,7 +4365,7 @@ export function SessionPane({
       }
       // slash 命令优先：已有 session 直接消费；draft 首发 /goal 复用同一个预热会话。
       if (
-        snapshotRef.current?.config.executionEngine?.kind !== "codex" &&
+        (snapshotRef.current?.config.executionEngine?.kind ?? "zcode") === "zcode" &&
         (slashCommand === null || slashCommand.kind === "sendGoalCommand")
       ) {
         const original = submission.modelSelection;
@@ -4487,7 +4497,7 @@ export function SessionPane({
       // 的 pending 生命周期，交给 Composer 保留输入，禁止自动换会话/command 重发。
       // 附件 ref 已在 composer 预传状态机中收口。
       const highspeed: Awaited<ReturnType<typeof prepareHighspeedSendContext>> =
-        snapshotRef.current?.config.executionEngine?.kind === "codex"
+        (snapshotRef.current?.config.executionEngine?.kind ?? "zcode") !== "zcode"
           ? { override: {} }
           : await prepareHighspeedSendContext(
               targetSessionId,
@@ -4864,7 +4874,7 @@ export function SessionPane({
         if (submission && chosen) submission = { ...submission, modelSelection: chosen };
       }
       const highspeed =
-        intent.kind === "sendText" && current.config.executionEngine?.kind !== "codex"
+        intent.kind === "sendText" && (current.config.executionEngine?.kind ?? "zcode") === "zcode"
           ? await prepareHighspeedSendContext(
               sessionId,
               prepareHighspeedTurnFrom(editOrigin),
@@ -5442,25 +5452,38 @@ export function SessionPane({
   const engineOwnerKey = JSON.stringify([workspaceKey, sessionId]);
   const engineOwnerRef = useRef(engineOwnerKey);
   engineOwnerRef.current = engineOwnerKey;
+  const [dshInstalled, setDshInstalled] = useState(false);
+  const localDsh = isDesktop && !remoteSessionId && !isRemoteWorkspaceIdentity(workspaceIdentity?.trim() || workspacePath);
+  const refreshDsh = useCallback(async () => {
+    if (!localDsh) return;
+    const result = await zcodeTaskService.manageCodex?.({action:"settings"}).catch(() => undefined);
+    setDshInstalled(result?.kind === "settings" && result.dsh?.state === "installed");
+  }, [localDsh, zcodeTaskService]);
   const currentEngine = sessionId ? snapshot?.config.executionEngine : draftConfig.executionEngine;
   // 展示只读权威投影，避免切换失败时短暂显示未生效的模型。
-  const codexModelId = currentEngine?.kind === "codex" ? currentEngine.modelId : "gpt-6.1-sol";
   const codexModelCatalog = useWorkspaceCodexModels(workspacePath, workspaceIdentity);
+  const { visible, defaultId } = useCodexModelPreferences(
+    codexModelCatalog,
+    isDesktop &&
+      !remoteSessionId &&
+      !isRemoteWorkspaceIdentity(workspaceIdentity?.trim() || workspacePath),
+  );
+  const codexModelId = currentEngine?.kind === "codex" ? currentEngine.modelId : (defaultId ?? "");
   const codexModelOptions = useMemo(() => {
     // 目录只是候选；会话当前在用的 ID 必须始终可选，老会话不因换控件丢配置。
     const labels = new Map<string, string>();
-    for (const model of codexModelCatalog?.models ?? [])
+    for (const model of visible)
       labels.set(model.id, model.displayName ?? model.id);
     if (!labels.has(codexModelId)) labels.set(codexModelId, codexModelId);
     return [...labels];
-  }, [codexModelCatalog, codexModelId]);
+  }, [visible, codexModelId]);
   const codexModel = codexModelCatalog?.models.find((model) => model.id === codexModelId);
   const codexEffort = currentEngine?.kind === "codex" ? currentEngine.reasoningEffort : undefined;
   // 未指定时 Codex 配置可能覆盖目录默认档位，界面不能把目录默认值冒充实际选择。
   const codexEffectiveEffort = codexEffort ?? "";
   const switchExecutionEngine = useCallback(
     async (
-      kind: "zcode" | "codex",
+      kind: "zcode" | "codex" | "dsh",
       modelId = codexModelId,
       reasoningEffort = codexEffort,
     ): Promise<boolean> => {
@@ -5473,7 +5496,7 @@ export function SessionPane({
           ? reasoningEffort
           : undefined;
       const selection: ExecutionEngineSelection =
-        kind === "codex"
+        kind === "dsh" ? {kind, modelId:"deepseek-v4-flash"} : kind === "codex"
           ? {
               kind,
               modelId: modelId.trim(),
@@ -6972,16 +6995,19 @@ export function SessionPane({
               !runtimeReady ||
               !remoteAvailable ||
               isRunning ||
+              (!localDsh && !defaultId && (currentEngine?.kind ?? "zcode") === "zcode") ||
               engineFlightsRef.current.has(engineOwnerKey)
             }
             nativeLabel={intl.formatMessage({ id: "chat.engine.native" })}
             codexLabel="Codex CLI"
+            dshAvailable={localDsh && dshInstalled}
+            onEngineOpen={refreshDsh}
             onValueChange={(value) => void switchExecutionEngine(value)}
           />
         ) : null
       }
       executionEngineModelControl={
-        !selectionSideChat && currentEngine?.kind === "codex" ? (
+        !selectionSideChat && currentEngine?.kind === "dsh" ? <span>{currentEngine.modelId}</span> : !selectionSideChat && currentEngine?.kind === "codex" ? (
           // 复用原生模型入口的菜单与 ghost 按钮，避免打开态底色和思考强度再次分叉。
           <ModelConfigSelect
             triggerTestId="execution-engine-model"

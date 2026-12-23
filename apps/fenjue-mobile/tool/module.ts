@@ -4,7 +4,8 @@
  */
 export const fenjueMobileToolsModule = {
   id: "fenjue-mobile-tools",
-  requires: ["desktop"],
+  // verify_updates.dart 直接导入移动端公开的更新协议。
+  requires: ["desktop", "fenjue-mobile-app"],
   provides: ["fenjue-mobile-tools"],
   publicEntrypoints: ["contract.ts"],
 } as const;

@@ -24,6 +24,7 @@ type handoffTask struct {
 // 单个旁路文件上限：签名、入口清单和校验和都远小于此，超限即视为误用。
 const sidecarLimit = 1 << 20
 
+// signable 报告是否有任何签名身份能签该平台。
 func signable(signers map[string][]string, platform string) bool {
 	for _, platforms := range signers {
 		for _, p := range platforms {
@@ -67,8 +68,8 @@ func readTask(path string) (handoffTask, releaseManifest, []byte, error) {
 	return task, m, raw, json.Unmarshal(raw, &m)
 }
 
-// pendingHandoffs 只列出尚未标记完成的待签任务，且平台须在签名身份的可签范围内。
-func pendingHandoffs(root string, platforms []string) ([]handoffTask, []string, error) {
+// pendingHandoffs 只列出指定产品内、签名身份可签且仍未完成的任务。
+func pendingHandoffs(root, product string, platforms []string) ([]handoffTask, []string, error) {
 	tasks, err := filepath.Glob(filepath.Join(root, "*.task"))
 	if err != nil {
 		return nil, nil, err
@@ -84,9 +85,17 @@ func pendingHandoffs(root string, platforms []string) ([]handoffTask, []string, 
 		if err != nil {
 			return nil, nil, err
 		}
-		for _, p := range platforms {
-			if p == m.Platform {
+		taskProduct, err := productOf(m.Product)
+		if err != nil {
+			return nil, nil, err
+		}
+		if taskProduct != product {
+			continue
+		}
+		for _, platform := range platforms {
+			if platform == m.Platform {
 				list, ids = append(list, task), append(ids, taskID(path))
+				break
 			}
 		}
 	}
@@ -173,7 +182,12 @@ func reuseFrozen(root, dir string, m releaseManifest) error {
 		if err != nil {
 			return err
 		}
-		if task.Platform != m.Platform {
+		// 只复用同产品同平台的冻结件：两个产品的同平台同版本目录互不相干。
+		taskProduct, err := productOf(task.Product)
+		if err != nil {
+			return err
+		}
+		if taskProduct != m.Product || task.Platform != m.Platform {
 			continue
 		}
 		linked := false

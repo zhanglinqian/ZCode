@@ -3294,8 +3294,14 @@ function exposeServicesOnMessagePort(
           deviceId: attachmentScope.localDeviceId ?? attachmentScope.deviceId,
         })
       : server;
+  const remoteTarget = attachmentScope.kind === "remote"
+    ? windowRemoteConnectionRegistry.getSession(attachmentScope.remoteSessionId)?.target
+    : undefined;
   exposeWindowHostAttachmentServices({
     server: pairedDeviceServer,
+    pairedTargetId: remoteTarget?.kind === "server"
+      ? parsePairedDeviceServerTarget(remoteTarget)?.deviceId
+      : undefined,
     services,
     overrides,
     clientMode,

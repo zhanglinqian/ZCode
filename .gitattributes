@@ -21,6 +21,7 @@ THIRD-PARTY-NOTICES.md -text -whitespace conflict-marker-size=32 linguist-genera
 third-party/upstream/** -text -whitespace
 third-party/native-search/licenses/** -text -whitespace
 third-party/runtime/*.txt -text -whitespace
+scripts/licenses/codex-LICENSE -text
 docs/knip/docs/LICENSE -text -whitespace
 docs/knip/docs/licenses/** -text -whitespace
 third-party/inventory.json linguist-generated=true

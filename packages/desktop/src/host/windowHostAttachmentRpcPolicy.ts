@@ -136,7 +136,11 @@ export function exposeWindowHostAttachmentServices(params: {
   services: ServiceCollection;
   clientMode: ZCodeAgentV4ClientMode;
   overrides?: ReadonlyMap<string, unknown>;
-  attachmentScope?: { kind: "local" | "remote" | "source-settings" | "paired-device" };
+  attachmentScope?: {
+    kind: "local" | "remote" | "source-settings" | "paired-device";
+    localDeviceId?: string;
+  };
+  pairedTargetId?: string;
   windowServices?: ServiceCollection;
   /** 手机窗口目录与 project 频道同样叠加实时交互，避免远端 scope 下列表缺「待处理」。 */
   decorateWindowProjectService?: (service: IProjectService) => IProjectService;
@@ -168,9 +172,24 @@ export function exposeWindowHostAttachmentServices(params: {
     resolveAttachmentOverrides(params.services, params.clientMode, params.overrides),
     {
       ...resolveWindowHostServiceExposurePolicy(params.clientMode),
+      ...(params.clientMode !== "desktop-continuous"
+        ? {}
+        : params.attachmentScope?.kind === "paired-device" && params.attachmentScope.localDeviceId
+          ? {
+              pairedCodex: {
+                side: "target" as const,
+                deviceId: params.attachmentScope.localDeviceId,
+              },
+            }
+          : params.attachmentScope?.kind === "remote" && params.pairedTargetId
+            ? { pairedCodex: { side: "relay" as const, deviceId: params.pairedTargetId } }
+            : {}),
       // 只有本机桌面 MessagePort 具备恢复权限；远端、手机和未知 scope 均默认拒绝。
       ...(params.clientMode === "desktop-continuous" && params.attachmentScope?.kind === "local"
-        ? { credentialStoreRecovery: "local-desktop" as const }
+        ? {
+            credentialStoreRecovery: "local-desktop" as const,
+            codexManagement: "local-desktop" as const,
+          }
         : {}),
     },
   );

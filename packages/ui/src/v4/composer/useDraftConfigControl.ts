@@ -188,7 +188,7 @@ interface ComposerState {
     sourceSessionId?: string;
     permissionGrantId?: string;
     planTransitionId?: string;
-    executionEngineKind?: "codex" | "zcode";
+    executionEngineKind?: "codex" | "zcode" | "dsh";
   };
   promotedSessionId?: string;
   /** 本次打开 Root 草稿时模型的来源与原选择；只有它们参与服务端草稿模型迁移。 */
@@ -413,7 +413,7 @@ export function useDraftConfigControl(params: {
       // Bug 原因：切回焚诀时 Runtime 已提交补选模型，普通会话草稿仍拿旧选择解析。
       // 只在权威引擎切回时采用同一快照的原生选型，保留正文与其他草稿配置。
       const switchedToNative =
-        previous.executionEngineKind === "codex" && observedConfig.executionEngineKind === "zcode";
+        (previous.executionEngineKind === "codex" || previous.executionEngineKind === "dsh") && observedConfig.executionEngineKind === "zcode";
       if (permissionChanged || planChanged || switchedToNative)
         draft = {
           ...draft,

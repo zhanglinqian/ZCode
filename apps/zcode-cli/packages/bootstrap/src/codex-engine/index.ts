@@ -1,4 +1,8 @@
+import { streamDsh } from "./dsh-acp.js";
 import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import {
   createModelId,
   createModelProviderId,
@@ -12,7 +16,7 @@ import type { CodexEngineOptions } from "./contract.js";
 import { resolveCodexRuntime } from "./runtime.js";
 import { projectCodexToolOutput } from "./output.js";
 import { createCodexHistory } from "./content.js";
-import { AppServer, type Rpc } from "./app-server.js";
+import { AppServer, CodexRpcError, type Rpc } from "./app-server.js";
 
 async function approval(options: CodexEngineOptions, message: Rpc, signal?: AbortSignal) {
   if (
@@ -24,10 +28,11 @@ async function approval(options: CodexEngineOptions, message: Rpc, signal?: Abor
     return { decision: "decline" };
   const p = message.params ?? {};
   const trace = getCurrentModelInvocationContext()?.traceContext ?? options.traceContext;
-  const requestId = `codex:${randomUUID()}`;
+  const dsh = message.method === "session/request_permission";
+  const requestId = `${dsh ? "dsh" : "codex"}:${randomUUID()}`;
   // providerExecuted 工具保留上游原 ID；不能再加 tool_ 前缀，否则卡片无法关联工具行。
   const toolCallId = String(p.itemId ?? message.id) as ToolCallId;
-  const toolName = message.method?.includes("fileChange")
+  const toolName = dsh ? "DshTool" : message.method?.includes("fileChange")
     ? "CodexFileChange"
     : "CodexCommandExecution";
   const reason = String(p.reason ?? "Codex requested permission");
@@ -45,7 +50,7 @@ async function approval(options: CodexEngineOptions, message: Rpc, signal?: Abor
       toolName,
       input: p,
       mode: options.mode,
-      ruleId: "codex.external-approval",
+      ruleId: dsh ? "dsh.external-approval" : "codex.external-approval",
       reason,
       riskLevel: "high",
       requestedAt: new Date(),
@@ -90,17 +95,83 @@ async function approval(options: CodexEngineOptions, message: Rpc, signal?: Abor
       );
   }
 }
+function codexThreadRuntimeIdentity(
+  runtime: Awaited<ReturnType<typeof resolveCodexRuntime>>,
+): string {
+  return JSON.stringify({
+    protocol: 1,
+    executable: runtime.executable,
+    managed: runtime.managed === true,
+    generation: runtime.generation ?? null,
+    codexHome: process.env.CODEX_HOME?.trim() || join(homedir(), ".codex"),
+  });
+}
+
+function sameWorkspacePath(left: string, right: string): boolean {
+  try {
+    return realpathSync(left) === realpathSync(right);
+  } catch {
+    return resolve(left) === resolve(right);
+  }
+}
+
+function resumeMatchesExpectedThread(
+  response: unknown,
+  threadId: string,
+  workspacePath: string,
+  approvalPolicy: string,
+  sandbox: string,
+): boolean {
+  if (!response || typeof response !== "object") return false;
+  const record = response as Record<string, unknown>;
+  const thread = record.thread;
+  if (!thread || typeof thread !== "object" || (thread as Record<string, unknown>).id !== threadId)
+    return false;
+  // 已加载线程可能返回原模型，实际选择在 turn/start 显式指定。
+  if (typeof record.cwd === "string" && !sameWorkspacePath(record.cwd, workspacePath))
+    return false;
+  if (typeof record.approvalPolicy === "string" && record.approvalPolicy !== approvalPolicy)
+    return false;
+  if (typeof record.sandbox === "string" && record.sandbox !== sandbox) return false;
+  return true;
+}
+
 async function* stream(
   options: CodexEngineOptions,
   request: ModelRequest,
   observeContextWindow: (value: unknown) => void,
 ): AsyncIterable<ModelEvent> {
-  const verifyingGoal =
-    getCurrentModelInvocationContext()?.modelCall?.operation === "goal_completion_verification";
+  const operation = getCurrentModelInvocationContext()?.modelCall?.operation;
+  const verifyingGoal = operation === "goal_completion_verification";
+  // 压缩是内部摘要请求，不能占用或标脏主会话的 Codex thread。
+  const isolatedThread = verifyingGoal || operation === "context_compaction";
   const history = await createCodexHistory(request, options);
   request.abortSignal?.throwIfAborted();
+  const { codexCatalog, reasoningEffort } = options;
+  if (reasoningEffort && codexCatalog) {
+    // 旧会话的档位可能已下架。只用当前实时目录拒绝，离线回退不能证明模型不支持。
+    const catalog = await codexCatalog.get();
+    request.abortSignal?.throwIfAborted();
+    const levels = catalog?.models.find((entry) => entry.id === options.modelId)?.reasoningEfforts;
+    if (catalog?.source === "live" && !codexCatalog.status().stale && levels && !levels.includes(reasoningEffort))
+      throw new Error(`Codex 模型 ${options.modelId} 不支持思考强度 ${reasoningEffort}，请重新选择档位。`);
+  }
   const runtime = await resolveCodexRuntime();
   request.abortSignal?.throwIfAborted();
+  const runtimeIdentity = codexThreadRuntimeIdentity(runtime);
+  const continuation = isolatedThread ? undefined : options.threadContinuation;
+  let gap: ModelRequest["messages"] = [];
+  let candidateThreadId: string | undefined;
+  if (continuation) {
+    try {
+      candidateThreadId = await continuation.claimThread(runtimeIdentity, (messages) => { gap = messages; });
+    } catch {
+      candidateThreadId = undefined;
+    }
+  }
+  const expectedApprovalPolicy = verifyingGoal || options.mode === "yolo" ? "never" : "on-request";
+  const expectedSandbox =
+    !verifyingGoal && options.mode === "yolo" ? "danger-full-access" : "read-only";
   const server = new AppServer(options.workspacePath, runtime);
   let threadId: string | undefined;
   let turnId: string | undefined;
@@ -124,25 +195,91 @@ async function* stream(
       capabilities: { experimentalApi: true },
     });
     server.send({ method: "initialized" });
-    const thread = await server.request("thread/start", {
-      cwd: options.workspacePath,
-      model: options.modelId,
-      ...(verifyingGoal ? { ephemeral: true } : {}),
-      approvalPolicy: verifyingGoal || options.mode === "yolo" ? "never" : "on-request",
-      sandbox: !verifyingGoal && options.mode === "yolo" ? "danger-full-access" : "read-only",
-    });
-    threadId = thread.thread.id;
-    if (history.items.length)
+    const startFreshThread = async (): Promise<string> => {
+      const thread = await server.request("thread/start", {
+        cwd: options.workspacePath,
+        model: options.modelId,
+        ...(isolatedThread ? { ephemeral: true } : {}),
+        approvalPolicy: expectedApprovalPolicy,
+        sandbox: expectedSandbox,
+      });
+      const id = thread?.thread?.id;
+      if (typeof id !== "string" || !id) throw new Error("Codex did not start a thread");
+      return id;
+    };
+    let resumed = false;
+    if (candidateThreadId) {
+      try {
+        const resumedThread = await server.request("thread/resume", {
+          threadId: candidateThreadId,
+          model: options.modelId,
+          excludeTurns: true,
+        });
+        if (
+          resumeMatchesExpectedThread(
+            resumedThread,
+            candidateThreadId,
+            options.workspacePath,
+            expectedApprovalPolicy,
+            expectedSandbox,
+          )
+        ) {
+          threadId = candidateThreadId;
+          resumed = true;
+        }
+      } catch (error) {
+        request.abortSignal?.throwIfAborted();
+        // 实测占用和 rollout 缺失都返回 -32600，只检查当前恢复请求及目标 thread 的错误。
+        if (error instanceof CodexRpcError && error.method === "thread/resume" && error.code === -32600) {
+          if (error.message === `thread ${candidateThreadId} already has an active writer`) {
+            throw new Error("Codex 会话正被另一客户端占用，请释放后重试。");
+          }
+          if (error.message !== `no rollout found for thread id ${candidateThreadId}`) {
+            throw new Error("暂时无法恢复 Codex 会话，请重试。");
+          }
+        } else {
+          throw new Error("暂时无法恢复 Codex 会话，请重试。");
+        }
+      }
+    }
+    if (!threadId) {
+      threadId = await startFreshThread();
+      resumed = false;
+    }
+    if (continuation && threadId) {
+      let dirty = false;
+      try {
+        dirty = await continuation.beginThread(threadId, runtimeIdentity);
+      } catch {
+        dirty = false;
+      }
+      // 无法把脏状态落盘时不能安全续接旧线程；在同一轮内重新建线程并投影历史。
+      if (resumed && !dirty) {
+        resumed = false;
+        threadId = await startFreshThread();
+        try {
+          await continuation.beginThread(threadId, runtimeIdentity);
+        } catch {
+          // 新线程尚未发送 turn/start；即使登记失败也只会让下一轮回退 fresh，不阻塞本轮。
+        }
+      }
+    }
+    if (resumed && gap.length) {
+      // 复用完整历史的附件与工具校验。占位输入仅用于划定投影边界，不进入补入项。
+      const delta = await createCodexHistory({
+        ...request, messages: [...gap, { role: "user", content: "boundary" }],
+      }, options);
+      if (delta.items.length) await server.request("thread/inject_items", { threadId, items: delta.items });
+    }
+    if (!resumed && history.items.length)
       await server.request("thread/inject_items", { threadId, items: history.items });
     request.abortSignal?.throwIfAborted();
     const started = await server.request("turn/start", {
       threadId,
+      model: options.modelId,
       input: history.input,
       // UI 的档位属于引擎选择；不传时让 Codex 使用自身配置，避免伪造默认强度。
-      // low 档实测会让模型只写计划就结束回合，因此最低按 medium 传（见 CONTRACT）。
-      ...(options.reasoningEffort
-        ? { effort: options.reasoningEffort === "low" ? "medium" : options.reasoningEffort }
-        : {}),
+      ...(reasoningEffort ? { effort: reasoningEffort } : {}),
     });
     if (!started.turn?.id) throw new Error("Codex did not start a turn");
     turnId = started.turn.id;
@@ -298,7 +435,12 @@ export function createCodexEngineModel(options: CodexEngineOptions): Model {
       supportsMidConversationSystem: true,
     },
     optionSpecs: {
-      reasoningLevel: { values: ["low", "medium", "high"], map: "{}" },
+      // Runtime 会复用模型实例，不能在构造时固化尚未加载或已过期的目录。
+      get reasoningLevel() {
+        const entry = options.codexCatalog?.peek()?.models.find((item) => item.id === options.modelId);
+        const levels = entry?.reasoningEfforts;
+        return { values: levels?.length ? [...new Set(levels)] : ["default"], map: "{}" };
+      },
       maxOutputTokens: { max: 32768, map: "{}" },
     },
     options: {},
@@ -335,3 +477,27 @@ export type {
   CodexModelCatalogOptions,
   CodexModelCatalogReader,
 } from "./model-catalog.js";
+
+export { createCodexAccount } from "./account.js";
+export { changeCodexRuntime, manageEngineSettings } from "./runtime-management.js";
+export { readCodexVersion } from "./runtime-info.js";
+export { readCodexQuota, readDshQuota, consumeResetCredit } from "./quota.js";
+
+export function createDshEngineModel(options: CodexEngineOptions): Model {
+  const model: Model = {
+    providerId:createModelProviderId("dsh-engine"),modelId:createModelId(options.modelId),
+    displayName:"DeepSeek Harness · "+options.modelId,
+    properties:{
+      requiresMfjsToolSchema:false,contextWindow:128000,
+      inputFormat:{supportsText:true,supportsImage:false,supportsAudio:false,supportsVideo:false,supportsPdf:false},
+      outputFormat:{supportsText:true},supportsToolCall:true,supportsJsonSchemaOutput:false,
+      supportsNativeWebSearch:false,supportsMidConversationSystem:false,
+    },
+    optionSpecs:{reasoningLevel:{values:["high"],map:"{}"},maxOutputTokens:{max:32768,map:"{}"}},options:{}, bind(){return model;},
+    streamText(request){
+      return streamDsh(options,request,async (msg,signal)=>(await approval(options,msg,signal)).decision==="accept");
+    },
+    async generateText(){throw Error("DeepSeek Harness requires streaming execution");},
+  };
+  return model;
+}

@@ -49,7 +49,7 @@ export type WorkspaceSlashCommand = z.infer<typeof workspaceSlashCommandSchema>;
 
 // Codex 模型目录：只由目标端 CLI 的 codex-engine 取得（实时 model/list，失败回落内置目录），
 // 经本 topic 下发；当前选择仍在 conversation topic 的 config.executionEngine.modelId。
-// live = 账号实际可用；local = 内置目录兜底。缺省表示尚未取得，界面只显示当前值。
+// live = app-server 返回的可见目录；local = 内置目录兜底。缺省表示尚未取得，界面只显示当前值。
 export const codexModelCatalogSchema = z.object({
   source: z.enum(["live", "local"]),
   fetchedAt: z.number().int().nonnegative(),
@@ -104,3 +104,59 @@ export function parseWorkspaceConfigTopic(topic: string): string | null {
   const workspaceId = topic.slice("workspace-config/".length);
   return workspaceId.length > 0 ? workspaceId : null;
 }
+
+// 管理信息单独查询，避免旧接收方拒绝带扩展字段的严格模型条目。
+const generation = z.number().int().nonnegative().safe();
+const loginId = z.string().min(1).max(256);
+const engineSource = z.union([
+  z.object({mode:z.enum(["auto","mirror","official"])}).strict(),
+  z.object({mode:z.literal("custom"),url:z.string().max(2048)}).strict(),
+]);
+export const codexManagementParamsSchema = z.union([
+  z.object({action:z.literal("dshInstall"),generation,version:z.string().min(1).max(64)}).strict(),
+  z.object({action:z.enum(["settings","candidate"])}).strict(),
+  z.object({action:z.literal("sourceSave"),expected:generation,source:engineSource}).strict(),
+  z.object({action:z.literal("sourceProbe"),source:engineSource}).strict(),
+  z.object({action:z.enum(["account","login","logout","resetCatalog"])}).strict(),
+  z.object({action:z.enum(["loginStatus","cancelLogin"]),loginId}).strict(),
+  z.object({
+    action: z.enum(["version", "check", "catalog", "refresh"]),
+  }).strict(),
+  z.object({action:z.literal("quota")}).strict(),
+  z.object({action:z.literal("dshQuota")}).strict(),
+  z.object({action:z.literal("consumeResetCredit"),idempotencyKey:z.string().min(1).max(128),creditId:z.string().min(1).max(256).nullable().optional()}).strict(),
+  z.object({ action: z.literal("install"), generation, version: z.union([z.string().regex(/^\d+\.\d+\.\d+$/u), z.literal("0.171.0-alpha.13.2")]) }).strict(),
+  z.object({ action: z.literal("rollback"), generation }).strict(),
+]);
+export type CodexManagementParams = z.infer<typeof codexManagementParamsSchema>;
+export const codexManagementResultSchema = z.discriminatedUnion("kind", [
+  z.object({kind:z.literal("settings"),dsh:z.object({state:z.enum(["missing","installed","broken"]),generation,candidate:z.string(),nodeReady:z.boolean(),version:z.string().optional()}).strict().optional(),source:engineSource,revision:generation,selection:generation,missing:z.boolean(),rollback:z.boolean(),migration:z.boolean(),candidate:z.string().optional(),mirrorOnly:z.boolean().optional()}).strict(),
+  z.object({kind:z.literal("probe"),ok:z.boolean(),stage:z.enum(["network","package","signature","archive"])}).strict(),
+  z.object({kind:z.literal("account"),auth:z.enum(["none","chatgpt","apiKey","amazonBedrock","gcp"]),email:z.string().optional(),plan:z.string().optional()}).strict(),
+  z.object({kind:z.literal("login"),loginId,url:z.string().url()}).strict(),
+  z.object({kind:z.literal("waiting")}).strict(),
+  z.object({kind:z.literal("canceled")}).strict(),
+  z.object({
+    kind: z.literal("version"),
+    version: z.string().min(1),
+    generation: generation.optional(),
+    source: z.enum(["bundle", "managed", "override", "path"]),
+    release: z.object({
+      version: z.string().min(1),
+      publishedAt: z.string().optional(),
+      status: z.enum(["ahead", "current", "update"]),
+      checkedAt: z.number(),
+    }).strict().optional(),
+  }).strict(),
+  z.object({
+    kind: z.literal("catalog"),
+    catalog: codexModelCatalogSchema.nullable(),
+    stale: z.boolean(),
+    failure: z.enum(["timeout", "unavailable", "changed"]).optional(),
+  }).strict(),
+  z.object({kind:z.literal("quota"),plan:z.string().optional(),windows:z.array(z.object({key:z.enum(["primary","secondary"]),usedPercent:z.number().min(0).max(100),windowMinutes:z.number().nonnegative().nullable(),resetsAt:z.number().nonnegative().nullable()}).strict()),credits:z.object({hasCredits:z.boolean(),unlimited:z.boolean(),balance:z.string().nullable()}).strict().optional(),resetCredits:z.object({availableCount:z.number().int().nonnegative(),credits:z.array(z.object({id:z.string(),resetType:z.string(),status:z.string(),grantedAt:z.number().nonnegative(),expiresAt:z.number().nonnegative().nullable(),title:z.string().nullable(),description:z.string().nullable()}).strict()).nullable()}).strict().optional(),checkedAt:z.number()}).strict(),
+  z.object({kind:z.literal("resetCredit"),outcome:z.enum(["reset","nothingToReset","noCredit","alreadyRedeemed"])}).strict(),
+  z.object({kind:z.literal("dshQuota"),available:z.boolean(),balances:z.array(z.object({currency:z.string(),totalBalance:z.number(),grantedBalance:z.number(),toppedUpBalance:z.number()}).strict()),checkedAt:z.number()}).strict(),
+  z.object({ kind: z.literal("error"), reason: z.enum(["runtime", "registry", "unsupported", "changed", "installFailed", "rollbackFailed", "accountFailed", "quotaFailed", "quotaUnavailable", "quotaConsumeFailed"]) }).strict(),
+]);
+export type CodexManagementResult = z.infer<typeof codexManagementResultSchema>;

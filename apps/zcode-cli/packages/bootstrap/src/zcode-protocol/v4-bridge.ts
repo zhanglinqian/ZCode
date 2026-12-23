@@ -49,7 +49,7 @@ import {
   mergeColdConversationEvents,
 } from "../zcode-protocol-v4/cold-event-merge.js";
 import { lookupGlobalCreateSessionCommand } from "../zcode-protocol-v4/create-session-command-fact.js";
-import { createCodexModelCatalog } from "../codex-engine/index.js";
+import { createCodexAccount, createCodexModelCatalog, readCodexVersion, readCodexQuota, readDshQuota, consumeResetCredit, changeCodexRuntime, manageEngineSettings } from "../codex-engine/index.js";
 import type {
   V4CommandCoreHost,
   V4QueuedTurnExecution,
@@ -154,6 +154,81 @@ function sessionUsageSeedFromRuntimeContextUsage(
       ...(contextUsage.breakdown ? { breakdown: contextUsage.breakdown } : {}),
     },
   };
+}
+
+/**
+ * 会话累计实际消耗：只读聚合账本；store 缺 capability 或查询失败都显式 unknown，
+ * 不用 0 / partial 伪装。revision 从聚合自身派生（请求数单调递增 + 覆盖标记位），
+ * 调用方按绝对值发布，不需要额外单调计数器。
+ */
+async function sessionActualUsageFromStore(
+  context: ZCodeProtocolAgentServerContext,
+  sessionId: string,
+): Promise<NonNullable<SessionUsageSeed["sessionActualUsage"]>> {
+  // SessionStorePort 未收编 UsageStorePort（runtime 同样以 capability 探测），缺方法即降级 unknown。
+  const query = (
+    context.deps.sessionStore as Partial<{
+      querySessionActualUsage: (input: {
+        sessionID: import("@zcode/contracts").SessionId;
+      }) => Promise<{
+        inputTokens: number;
+        outputTokens: number;
+        reasoningTokens: number;
+        cacheReadTokens: number;
+        cacheWriteTokens: number;
+        totalTokens: number;
+        modelRequestCount: number;
+        completeness: "complete" | "partial" | "unknown";
+      }>;
+    }> | undefined
+  )?.querySessionActualUsage?.bind(context.deps.sessionStore);
+  if (!query) {
+    return {
+      inputTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      totalTokens: 0,
+      modelRequestCount: 0,
+      completeness: "unknown",
+      revision: 0,
+    };
+  }
+  try {
+    const usage = await query({ sessionID: sessionId as SessionId });
+    return {
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      reasoningTokens: usage.reasoningTokens,
+      cacheReadTokens: usage.cacheReadTokens,
+      cacheWriteTokens: usage.cacheWriteTokens,
+      totalTokens: usage.totalTokens,
+      modelRequestCount: usage.modelRequestCount,
+      completeness: usage.completeness,
+      // 单事实单归属：请求数只增不减；覆盖标记翻转为 complete 时同位递增。
+      revision: usage.modelRequestCount * 2 + (usage.completeness === "complete" ? 1 : 0),
+    };
+  } catch (error) {
+    context.logger?.warn("Session actual usage query failed", {
+      sessionId,
+      errorMessage: error instanceof Error ? error.message : String(error),
+      event: "v4.sessionActualUsage.queryFailed",
+      module: "bootstrap.v4",
+      status: "failed",
+    });
+    return {
+      inputTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      totalTokens: 0,
+      modelRequestCount: 0,
+      completeness: "unknown",
+      revision: 0,
+    };
+  }
 }
 
 const STABLE_FORK_MODES = new Set<CollaborationMode>([
@@ -733,9 +808,11 @@ export function createConversationV4Gateway(
   });
   let nativeExecutor: V4CommandExecutor;
   // Codex 模型目录的进程内缓存所有者：workspace-config 订阅触发读取，目录模块负责合并与过期。
+  const manageAccount = createCodexAccount();
   const codexModelCatalog = createCodexModelCatalog({
     onLiveFailure: (event) => context.logger?.warn("Codex live model catalog unavailable", event),
   });
+  context.codexCatalog = codexModelCatalog;
   const autoDrainRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   // Highspeed 执行材料含临时凭据：只按 session/sourceCommandId 驻留内存，绝不进入
   // TurnSteerQueued、snapshot 或 transcript。CLI 重启后缺失时队列提升自动走原模型。
@@ -1947,11 +2024,19 @@ export function createConversationV4Gateway(
       const contextUsage = await readSessionContextUsage(context, sessionId, persistedMessages);
       // usage seed 会在 hydration 后再次覆盖首帧分母；必须与合成事件
       // 使用同一份当前模型 registry 真值，不能把旧 runtime projection 的窗口写回来。
-      return sessionUsageSeedFromRuntimeContextUsage(
+      const seed = sessionUsageSeedFromRuntimeContextUsage(
         contextUsage,
         resolveSessionModelContextWindow(context, record),
       );
+      // 会话累计实际消耗与窗口水位同批补种：账本失败只降级 unknown，不阻塞会话打开。
+      const sessionActualUsage = await sessionActualUsageFromStore(context, sessionId);
+      return {
+        contextWindow:
+          seed?.contextWindow ?? { usedTokens: 0, maxTokens: null, autoCompactThresholdTokens: null },
+        sessionActualUsage,
+      };
     },
+    getSessionActualUsage: (sessionId) => sessionActualUsageFromStore(context, sessionId),
     // ── sessions-index hooks（workspace 分桶 + 冷启动 store 种子）──────────
     getSessionWorkspaceId: (sessionId) => {
       const record = context.sessions.get(sessionId);
@@ -1982,6 +2067,23 @@ export function createConversationV4Gateway(
     // ── workspace-config hook（配置目录订阅种子；live session 快路径，避免临时 app）──
     getWorkspaceConfig: (workspaceId) => buildLiveWorkspaceConfigStateV4(context, workspaceId),
     getCodexModels: () => codexModelCatalog.get(),
+    async manageCodex(params) {
+      if (["settings","candidate","sourceSave","sourceProbe","dshInstall"].includes(params.action)) return manageEngineSettings(params);
+      if (params.action === "resetCatalog") {
+        const catalog = await codexModelCatalog.reset();
+        return {kind:"catalog",catalog,...codexModelCatalog.status()};
+      }
+      if (params.action === "account" || params.action === "login" || params.action === "logout" ||
+          params.action === "loginStatus" || params.action === "cancelLogin") return manageAccount(params);
+      if (params.action === "install" || params.action === "rollback") return changeCodexRuntime(params);
+      if (params.action === "quota") return readCodexQuota();
+      if (params.action === "dshQuota") return readDshQuota();
+      if (params.action === "consumeResetCredit") return consumeResetCredit(params);
+      const {action} = params;
+      if (action === "version" || action === "check") return readCodexVersion(action === "check");
+      const catalog = await (action === "refresh" ? codexModelCatalog.refresh() : codexModelCatalog.get());
+      return { kind: "catalog", catalog, ...codexModelCatalog.status() };
+    },
     getStoredSessionSummaries: loadStoredSessionSummaries,
     getWorktreeSessionSummaries: loadWorktreeSessionSummaries,
     refreshLegacySessionSummaries: (workspaceId, legacyTaskIds) =>

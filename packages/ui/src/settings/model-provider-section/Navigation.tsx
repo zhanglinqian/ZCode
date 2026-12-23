@@ -27,6 +27,10 @@ import {
 import { TID_MODEL_PROVIDER_NAV_ITEM, testId } from "@zcode/shared/test-ids";
 import { useCallback, useMemo, type KeyboardEvent } from "react";
 import { ControlHintTooltip } from "@/ControlHintTooltip.js";
+import {
+  SettingsNavigationItem,
+  settingsNavigationItemClassName,
+} from "@/settings/SettingsNavigationItem.js";
 import type { ModelProviderNavGroup, ModelProviderNavItem } from "./constants.js";
 import { useOptimisticReorder } from "./useOptimisticReorder.js";
 import { renderModelProviderNavIcon } from "./utils.js";
@@ -95,44 +99,34 @@ function ModelProviderNavigationButton({
 }) {
   const isSelected = item.key === selectedNodeKey;
   const isLoadingItem = item.type === "codingPlanLoading";
-  const inactiveItemClassName = "border-transparent text-foreground hover:border-border-hover/60";
 
   return (
-    <ControlHintTooltip title={label} side="right">
-      <button
-        type="button"
-        disabled={isLoadingItem}
-        aria-label={label}
-        aria-selected={isSelected}
-        data-state={isSelected ? "selected" : "idle"}
-        data-testid={testId(TID_MODEL_PROVIDER_NAV_ITEM, item.key)}
-        onClick={() => {
-          if (isLoadingItem) {
-            return;
-          }
-          onSelectNavItem(item);
-        }}
-        className={`relative box-border flex h-8 w-full items-center gap-2 rounded-lg border px-2 py-1 text-left text-ui-base font-medium transition-colors max-md:size-8 max-md:justify-center max-md:gap-0 max-md:px-0 ${
-          isSelected
-            ? "border-border-hover bg-card-selected text-foreground"
-            : inactiveItemClassName
-        } disabled:cursor-not-allowed disabled:opacity-60`}
-      >
-        {isLoadingItem ? (
+    <SettingsNavigationItem
+      label={label}
+      selected={isSelected}
+      disabled={isLoadingItem}
+      testId={testId(TID_MODEL_PROVIDER_NAV_ITEM, item.key)}
+      onSelect={() => {
+        if (isLoadingItem) {
+          return;
+        }
+        onSelectNavItem(item);
+      }}
+      icon={
+        isLoadingItem ? (
           <LoaderCircle className="size-4 shrink-0 animate-spin text-foreground-subtlest" />
         ) : showIcon ? (
-          <span className="shrink-0 text-current">{renderModelProviderNavIcon(item)}</span>
-        ) : null}
-        <span className="flex min-w-0 flex-1 items-center gap-1.5 max-md:sr-only">
-          <span className="min-w-0 truncate">{label}</span>
-        </span>
-        {"provider" in item ? (
+          renderModelProviderNavIcon(item)
+        ) : undefined
+      }
+      trailing={
+        "provider" in item ? (
           <ProviderStatusIndicator
             provider={item.type === "preset" ? item.statusProvider : item.provider}
           />
-        ) : null}
-      </button>
-    </ControlHintTooltip>
+        ) : undefined
+      }
+    />
   );
 }
 
@@ -174,7 +168,6 @@ function SortableModelProviderNavigationButton({
     transition,
   };
   const isSelected = item.key === selectedNodeKey;
-  const inactiveItemClassName = "border-transparent text-foreground hover:border-border-hover/60";
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     listeners?.onKeyDown?.(event);
     if (event.defaultPrevented) return;
@@ -194,11 +187,9 @@ function SortableModelProviderNavigationButton({
         {...attributes}
         {...listeners}
         onKeyDown={handleKeyDown}
-        className={`relative box-border flex h-8 w-full cursor-grab touch-pan-y select-none items-center gap-2 rounded-lg border px-2 py-1 text-left text-ui-base font-medium transition-colors active:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 max-md:size-8 max-md:justify-center max-md:gap-0 max-md:px-0 ${
-          isSelected
-            ? "border-border-hover bg-card-selected text-foreground"
-            : inactiveItemClassName
-        } ${isDragging ? "z-20 opacity-70" : ""}`}
+        className={`${settingsNavigationItemClassName(isSelected)} cursor-grab touch-pan-y select-none active:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 ${
+          isDragging ? "z-20 opacity-70" : ""
+        }`}
       >
         <span className="shrink-0 text-current" aria-hidden="true">
           {renderModelProviderNavIcon(item)}

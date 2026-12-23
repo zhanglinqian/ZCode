@@ -1,3 +1,4 @@
+import { readSelection, runtimeStore } from "./runtime-selection.js";
 import { access, readFile, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
@@ -15,21 +16,43 @@ const bundleSchema = z
   })
   .strict();
 
-/** Desktop 注入内置目录后必须使用它，缺资源不能无声回落到另一个系统版本。 */
+/** Desktop 注入内置目录后仅允许它或已激活的独立版本，缺资源不能无声回落到另一个系统版本。 */
 export async function resolveCodexRuntime(
   input: {
     env?: NodeJS.ProcessEnv;
     platform?: NodeJS.Platform;
     arch?: string;
   } = {},
-): Promise<{ executable: string; additionalPath?: string }> {
+): Promise<{
+  executable: string;
+  additionalPath?: string;
+  managed?: boolean;
+  generation?: number;
+}> {
   const env = input.env ?? process.env;
   const override = env.ZCODE_CODEX_BIN?.trim();
-  if (override) return { executable: override };
+  if (override && !env.ZCODE_CODEX_LICENSE_PATH?.trim()) return { executable: override };
   const root = env.ZCODE_CODEX_BUNDLE_ROOT?.trim();
-  if (!root) return { executable: "codex" };
+  // 焚诀移除内置包后仍由桌面管理，不能误用系统中的同名程序。
+  if (!root && !env.ZCODE_CODEX_LICENSE_PATH?.trim()) return { executable: "codex" };
   const platform = input.platform ?? process.platform;
   const arch = input.arch ?? process.arch;
+  const store = runtimeStore(env, platform, arch);
+  const { current, generation } = await readSelection(store);
+  if (!current && !root) throw new Error("Codex not installed");
+  if (!current) return { ...(await resolveBundle(root!, platform, arch)), generation };
+  return {
+    ...(await resolveBundle(join(store, current, "runtime"), platform, arch)),
+    managed: true,
+    generation,
+  };
+}
+
+export async function resolveBundle(
+  root: string,
+  platform = process.platform,
+  arch: string = process.arch,
+) {
   const manifest = bundleSchema.parse(
     JSON.parse(await readFile(join(root, "codex-runtime.json"), "utf8")),
   );

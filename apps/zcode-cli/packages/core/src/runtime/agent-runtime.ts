@@ -185,7 +185,7 @@ export class AgentRuntime {
   private executionEngineModel?: { modelId: string; mode: CollaborationMode; model: Model };
   getExecutionEngine() { return { ...this.executionEngine }; }
   getExecutionEngineModel(): Model | undefined {
-    if (this.executionEngine.kind !== "codex" || !this.executionEngineModelFactory) return undefined;
+    if (this.executionEngine.kind === "zcode" || !this.executionEngineModelFactory) return undefined;
     const mode = this.config.mode ?? "build";
     // 每次重建适配模型会丢掉 Codex 实测窗口；缓存仅属于当前 runtime/模型/mode。
     if (
@@ -205,7 +205,7 @@ export class AgentRuntime {
     const stored = entries?.at(-1)?.data;
     const value = stored === undefined ? undefined : executionEngineSelectionSchema.parse(stored);
     this.executionEngineModel = undefined;
-    if (value?.kind === "codex") {
+    if (value && value.kind !== "zcode") {
       if (typeof value.modelId !== "string" || !value.modelId.trim() || !this.executionEngineModelFactory)
         throw new Error("Stored Codex execution engine is unavailable");
       // 冷恢复必须保留显式思考强度，否则重启后实际执行会回到 Codex 默认值。
@@ -226,7 +226,7 @@ export class AgentRuntime {
       throw reject("engine.operationConflict", "Execution engine switch conflicts with another operation");
     if (this.hasActiveOrQueuedTurnWork() || this.hasRunningBackgroundTasks())
       throw reject("engine.sessionBusy", "Execution engine switch requires a stopped, idle session");
-    if (selection.kind === "codex" && (!selection.modelId.trim() || !this.executionEngineModelFactory))
+    if (selection.kind !== "zcode" && (!selection.modelId.trim() || !this.executionEngineModelFactory))
       throw reject("engine.codexUnavailable", "Codex execution engine is unavailable");
     const leaseId = `engine-switch:${crypto.randomUUID()}`;
     const lease = this.acquireForegroundPromotionLease({ leaseId, mode: "idle-only", promotedInputId: leaseId });
@@ -243,7 +243,7 @@ export class AgentRuntime {
         throw reject("engine.sessionBusy", "Execution engine switch requires a stopped, idle session");
 
       // 先构造模型与发布材料，避免选型或工厂失败时留下已经持久化的半次切换。
-      const model = selection.kind === "codex"
+      const model = selection.kind !== "zcode"
         ? command && this.executionEngineModelFactory?.(selection, this.config.mode ?? "build")
         : nativeSelection && createRuntimeModel(runtime, { selection: nativeSelection });
       const projectedNativeSelection = nativeSelection ?? this.getSessionModelSelection();
@@ -270,7 +270,7 @@ export class AgentRuntime {
       }
       if (nativeSelection) this.setSessionModelSelection(nativeSelection);
       this.executionEngine = { ...selection };
-      this.executionEngineModel = selection.kind === "codex" && model
+      this.executionEngineModel = selection.kind !== "zcode" && model
         ? { modelId: selection.modelId, mode: this.config.mode ?? "build", model }
         : undefined;
       if (command) {
@@ -776,6 +776,8 @@ export interface AgentRuntime {
     input: { mode?: string; planEnabled?: boolean },
     traceContext?: TraceContext,
   ): Promise<void>;
+  claimEngineThreadContinuation(runtimeIdentity: string, onGap?: (messages: import("@zcode/contracts").ModelInputMessage[]) => void): Promise<string | undefined>;
+  beginEngineThreadExecution(threadId: string, runtimeIdentity: string): Promise<boolean>;
   getSessionModelSelection(): ModelSelection | undefined;
   setSessionModelSelection(selection: ModelSelection | undefined): void;
   getProjectId(): ProjectId;
