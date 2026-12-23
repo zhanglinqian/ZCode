@@ -7197,7 +7197,7 @@ const zhCN: Record<string, string> = {
   "chat.contextUsage.breakdown.mcpTools": "MCP 工具",
   "chat.contextUsage.compress": "压缩",
   "chat.contextUsage.compressDescription": "发送 {command} 压缩当前上下文",
-  "chat.sessionActualUsage.label": "{tokens} tokens",
+  "chat.sessionActualUsage.label": "{tokens} 词元",
   "chat.sessionActualUsage.unknown": "用量未知",
   "chat.sessionActualUsage.detail":
     "输入 {input} · 输出 {output} · 思考 {reasoning}\n缓存读 {cacheRead} · 缓存写 {cacheWrite} · 请求 {requests} 次",
