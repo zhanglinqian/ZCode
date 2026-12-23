@@ -1,4 +1,5 @@
 import { beginLocalTurnPreparation } from "@zcode/contracts";
+import { isExternalEngineProviderId } from "@zcode/shared/model-selection";
 import { runWithModelInvocationContext, traceContextToLogContext } from "../deps.js";
 import type {
   ModelReasoningContentBlock,
@@ -184,7 +185,7 @@ export async function runModelTextRequest(
     breakdown: contextUsageSnapshot.composition,
   });
 
-  if (!this.shouldStreamModelText() && model.providerId !== "codex-engine" && model.providerId !== "dsh-engine") {
+  if (!this.shouldStreamModelText() && !isExternalEngineProviderId(model.providerId)) {
     const result = await runWithModelInvocationContext(modelInvocationContext, () =>
       model.generateText(modelRequest),
     );

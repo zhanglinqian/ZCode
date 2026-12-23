@@ -178,6 +178,13 @@ const MCP_SESSION_OAUTH_WAIT_MS = 15_000;
 /** child 创建时等待范围内仍在连接的 server 的上限。 */
 const MCP_CHILD_SERVER_WAIT_MS = 30_000;
 
+const executionEngineLabels: Record<string, string> = {
+  codex: "Codex",
+  dsh: "DSH",
+  workbuddy: "WorkBuddy CLI",
+  minimax: "MiniMax Code",
+};
+
 // oxlint-disable typescript-eslint/no-unsafe-declaration-merging
 export class AgentRuntime {
   private executionEngine: ExecutionEngineSelection = { kind: "zcode" };
@@ -207,8 +214,8 @@ export class AgentRuntime {
     this.executionEngineModel = undefined;
     if (value && value.kind !== "zcode") {
       if (typeof value.modelId !== "string" || !value.modelId.trim() || !this.executionEngineModelFactory)
-        throw new Error("Stored Codex execution engine is unavailable");
-      // 冷恢复必须保留显式思考强度，否则重启后实际执行会回到 Codex 默认值。
+        throw new Error(`Stored ${value.kind} execution engine is unavailable`);
+      // 冷恢复必须保留显式思考强度，否则重启后实际执行会回到引擎默认值。
       this.executionEngine = value;
     } else this.executionEngine = { kind: "zcode" };
   }
@@ -227,7 +234,13 @@ export class AgentRuntime {
     if (this.hasActiveOrQueuedTurnWork() || this.hasRunningBackgroundTasks())
       throw reject("engine.sessionBusy", "Execution engine switch requires a stopped, idle session");
     if (selection.kind !== "zcode" && (!selection.modelId.trim() || !this.executionEngineModelFactory))
-      throw reject("engine.codexUnavailable", "Codex execution engine is unavailable");
+      // Codex/DSH 沿用既有错误码；新增引擎各自一个码，UI 才能按引擎提示。
+      throw reject(
+        selection.kind === "workbuddy" || selection.kind === "minimax"
+          ? `engine.${selection.kind}Unavailable`
+          : "engine.codexUnavailable",
+        `${executionEngineLabels[selection.kind] ?? selection.kind} execution engine is unavailable`,
+      );
     const leaseId = `engine-switch:${crypto.randomUUID()}`;
     const lease = this.acquireForegroundPromotionLease({ leaseId, mode: "idle-only", promotedInputId: leaseId });
     if (lease.kind !== "acquired")

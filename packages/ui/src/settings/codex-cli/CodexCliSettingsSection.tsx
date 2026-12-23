@@ -1,4 +1,5 @@
 import { Terminal, Cpu, Bot, LoaderCircle } from "lucide-react";
+import { TID_MINIMAX_ENGINE, TID_WORKBUDDY_ENGINE } from "@zcode/shared/test-ids";
 import type { CodexManagementParams, CodexManagementResult } from "@zcode/shared/zcode-protocol-v4";
 import { useState, useEffect } from "react";
 import { Input } from "@/components/ui/input.js";
@@ -26,6 +27,57 @@ import {
   SettingsDetailCardHeader,
 } from "@/settings/SettingsDetailCard.js";
 import { CodexQuotaSection, DshQuotaSection } from "./EngineQuota.js";
+
+type LocalEngineStatusView = NonNullable<
+  Extract<CodexManagementResult, { kind: "settings" }>["workbuddy"]
+>;
+
+/** 复用本机 CLI 的引擎（WorkBuddy / MiniMax Code）：只展示检测到的版本、路径与模型数，不提供安装。 */
+function LocalEngineStatusCard({
+  testId,
+  status,
+  missingHint,
+  onRefresh,
+}: {
+  testId: string;
+  status: LocalEngineStatusView | undefined;
+  missingHint: string;
+  onRefresh: () => void;
+}) {
+  const { intl } = useZCodeIntl();
+  const t = (key: string) => intl.formatMessage({ id: `settings.codex.${key}` });
+  const version = [status?.appVersion, status?.cliVersion].filter(Boolean).join(" · ");
+  return (
+    <SettingsDetailCard data-testid={testId} data-state={status?.state ?? "unsupported"}>
+      <SettingsDetailCardHeader
+        title={t("version")}
+        action={
+          <Button variant="ghost" size="sm" onClick={onRefresh}>
+            {t("localEngineRefresh")}
+          </Button>
+        }
+      />
+      <p>
+        {!status
+          ? t("localEngineUnsupported")
+          : status.state === "installed"
+            ? version || t("localEngineBroken")
+            : status.state === "missing"
+              ? missingHint
+              : t("localEngineBroken")}
+      </p>
+      {status?.path && <p className="break-all text-ui-sm text-foreground-subtle">{status.path}</p>}
+      {status && status.models.length > 0 && (
+        <p>
+          {intl.formatMessage(
+            { id: "settings.codex.localEngineModels" },
+            { count: status.models.length, name: status.defaultModelId ?? status.models[0]!.name },
+          )}
+        </p>
+      )}
+    </SettingsDetailCard>
+  );
+}
 
 export function CodexCliSettingsSection() {
   const { intl } = useZCodeIntl();
@@ -129,6 +181,13 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
       active = false;
     };
   }, [peer, request, runtime?.generation]);
+  // WorkBuddy / MiniMax Code 面板的「重新检测」：只重读本机 settings，不触发安装或下载。
+  const refreshSettings = () =>
+    void request({ action: "settings" })
+      .then((data) => {
+        if (data?.kind === "settings") setSettings(data);
+      })
+      .catch(() => undefined);
   const draft = mode === "custom" ? ({ mode, url: url.trim() } as const) : { mode };
   const dirty =
     settings &&
@@ -154,6 +213,8 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
     }
   }
   const dsh = settings?.dsh;
+  const workbuddy = settings?.workbuddy;
+  const minimax = settings?.minimax;
   const missing = !runtime && settings?.missing;
   const readQuota = quota.read;
   const readDshQuota = dshQuota.read;
@@ -193,6 +254,18 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
       ? []
       : [
           { key: "dsh", name: "DeepSeek Harness", Icon: Bot, ready: dsh?.state === "installed" },
+          {
+            key: "workbuddy",
+            name: "WorkBuddy CLI",
+            Icon: Bot,
+            ready: workbuddy?.state === "installed",
+          },
+          {
+            key: "minimax",
+            name: "MiniMax Code",
+            Icon: Bot,
+            ready: minimax?.state === "installed",
+          },
           { key: "native", name: "ZCode CLI", Icon: Cpu, ready: true },
         ]),
   ];
@@ -270,6 +343,22 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
           quota={dshQuota.result?.kind === "dshQuota" ? dshQuota.result : undefined}
           error={dshQuota.error}
           loading={dshQuota.busy}
+        />
+      )}
+      {engine === "workbuddy" && (
+        <LocalEngineStatusCard
+          testId={TID_WORKBUDDY_ENGINE}
+          status={workbuddy}
+          missingHint={t("workbuddyMissing")}
+          onRefresh={refreshSettings}
+        />
+      )}
+      {engine === "minimax" && (
+        <LocalEngineStatusCard
+          testId={TID_MINIMAX_ENGINE}
+          status={minimax}
+          missingHint={t("minimaxMissing")}
+          onRefresh={refreshSettings}
         />
       )}
       <div hidden={engine !== "codex"} className="space-y-3">

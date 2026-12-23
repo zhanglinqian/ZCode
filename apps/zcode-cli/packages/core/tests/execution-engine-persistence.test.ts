@@ -217,6 +217,46 @@ describe("执行引擎选择的持久化时序", () => {
     expect(restored.runtime.getExecutionEngine()).toEqual(codex);
   });
 
+  // 规格：documents/方案设计/焚诀WorkBuddy与MiniMaxCode执行引擎接入方案.md §6.2–6.3。
+  it("WorkBuddy / MiniMax Code 的选择可切换、持久化并冷恢复读回", async () => {
+    for (const external of [
+      { kind: "workbuddy", modelId: "custom-local:group/v2" },
+      { kind: "minimax", modelId: "minimax/MiniMax-M3#thinking" },
+    ] as const) {
+      const { runtime, sessionStore, entries } = createRuntime();
+      await runtime.setExecutionEngine(external);
+      await ensureSessionPersisted.call(internal(runtime), "first input", trace);
+      expect(engineEntries(entries)).toMatchObject([{ data: external }]);
+
+      const restored = createRuntime();
+      Object.assign(internal(restored.runtime), { sessionStore, sessionId: runtime.getSessionId() });
+      await restored.runtime.restoreExecutionEngine();
+      expect(restored.runtime.getExecutionEngine()).toEqual(external);
+    }
+  });
+
+  it("WorkBuddy / MiniMax Code 运行时不可用时按引擎给出错误码", async () => {
+    for (const [external, reasonCode, label] of [
+      [{ kind: "workbuddy", modelId: "custom-local:group/v2" }, "engine.workbuddyUnavailable", "WorkBuddy CLI"],
+      [{ kind: "minimax", modelId: "minimax/MiniMax-M3" }, "engine.minimaxUnavailable", "MiniMax Code"],
+    ] as const) {
+      const saveSessionEntry = vi.fn(async () => {});
+      const runtime = createTestAgentRuntime(createSessionId(`execution-engine-${external.kind}`), { modelSelection: selection }, {
+        eventStore: createTestSessionEventStore(),
+        sessionStore: { saveSessionEntry } as unknown as SessionStorePort,
+      });
+      let caught: unknown;
+      try {
+        await runtime.setExecutionEngine(external);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toMatchObject({ message: `${label} execution engine is unavailable`, reasonCode });
+      expect(runtime.getExecutionEngine()).toEqual({ kind: "zcode" });
+      expect(saveSessionEntry).not.toHaveBeenCalled();
+    }
+  });
+
   it("已持久化会话切换立即覆盖写 entry", async () => {
     const { runtime, saveSessionEntry, entries } = createRuntime();
     internal(runtime).sessionPersisted = true;

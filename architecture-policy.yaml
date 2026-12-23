@@ -2197,6 +2197,30 @@ modules:
     layers:
       adapters: .
     owner: conversation
+  # cli-workbuddy-engine：WorkBuddy CLI（CodeBuddy Code）执行引擎适配，复用 cli-codex-engine 的 ACP 客户端与审批桥
+  - id: cli-workbuddy-engine
+    roots:
+      - apps/zcode-cli/packages/bootstrap/src/workbuddy-engine
+    managed: true
+    requires: [ shared, zcode-cli, cli-codex-engine ]
+    publicEntrypoints:
+      - apps/zcode-cli/packages/bootstrap/src/workbuddy-engine/index.ts
+      - apps/zcode-cli/packages/bootstrap/src/workbuddy-engine/contract.ts
+    layers:
+      adapters: .
+    owner: conversation
+  # cli-minimax-engine：MiniMax Code（mcode）执行引擎适配，复用 cli-codex-engine 的 ACP 客户端与审批桥
+  - id: cli-minimax-engine
+    roots:
+      - apps/zcode-cli/packages/bootstrap/src/minimax-engine
+    managed: true
+    requires: [ shared, zcode-cli, cli-codex-engine ]
+    publicEntrypoints:
+      - apps/zcode-cli/packages/bootstrap/src/minimax-engine/index.ts
+      - apps/zcode-cli/packages/bootstrap/src/minimax-engine/contract.ts
+    layers:
+      adapters: .
+    owner: conversation
   # desktop-paired-wsl：由 architecture:adopt 登记
   - id: desktop-paired-wsl
     roots:

@@ -2776,8 +2776,11 @@ function ConversationComposerImpl({
       }),
     [onSelectModel],
   );
+  // 任何外部执行引擎（Codex / DSH / WorkBuddy / MiniMax Code）激活时都锁定原生模型入口。
   const codexEngineActive =
-    Boolean(executionEngineModelControl) || snapshot?.config.executionEngine?.kind === "codex" || snapshot?.config.executionEngine?.kind === "dsh";
+    Boolean(executionEngineModelControl) ||
+    (snapshot?.config.executionEngine !== undefined &&
+      snapshot.config.executionEngine.kind !== "zcode");
   const submitControlNode = useMemo(
     () => (
       <div className="flex min-w-0 items-center gap-1">

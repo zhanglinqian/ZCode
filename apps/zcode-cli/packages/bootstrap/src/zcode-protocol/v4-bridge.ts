@@ -50,6 +50,8 @@ import {
 } from "../zcode-protocol-v4/cold-event-merge.js";
 import { lookupGlobalCreateSessionCommand } from "../zcode-protocol-v4/create-session-command-fact.js";
 import { createCodexAccount, createCodexModelCatalog, readCodexVersion, readCodexQuota, readDshQuota, consumeResetCredit, changeCodexRuntime, manageEngineSettings } from "../codex-engine/index.js";
+import { workbuddyStatus } from "../workbuddy-engine/index.js";
+import { minimaxStatus } from "../minimax-engine/index.js";
 import type {
   V4CommandCoreHost,
   V4QueuedTurnExecution,
@@ -2062,7 +2064,16 @@ export function createConversationV4Gateway(
     getWorkspaceConfig: (workspaceId) => buildLiveWorkspaceConfigStateV4(context, workspaceId),
     getCodexModels: () => codexModelCatalog.get(),
     async manageCodex(params) {
-      if (["settings","candidate","sourceSave","sourceProbe","dshInstall"].includes(params.action)) return manageEngineSettings(params);
+      if (["settings","candidate","sourceSave","sourceProbe","dshInstall"].includes(params.action)) {
+        const result = await manageEngineSettings(params);
+        if (result.kind !== "settings") return result;
+        // WorkBuddy / MiniMax Code 只做本机只读发现；任一失败只降级自身状态，不影响 Codex/DSH 设置。
+        const [workbuddy, minimax] = await Promise.all([
+          workbuddyStatus().catch(() => ({ state: "broken" as const, models: [] })),
+          minimaxStatus().catch(() => ({ state: "broken" as const, models: [] })),
+        ]);
+        return { ...result, workbuddy, minimax };
+      }
       if (params.action === "resetCatalog") {
         const catalog = await codexModelCatalog.reset();
         return {kind:"catalog",catalog,...codexModelCatalog.status()};
