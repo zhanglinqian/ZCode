@@ -1,7 +1,6 @@
 package publisher
 
 import (
-	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -28,6 +27,8 @@ type releaseManifest struct {
 	// Channel 标记发布通道：stable（缺省，兼容旧清单）落 current/，preview 落 current-preview/。
 	// 写进已签名清单防止通道被未签名参数篡改；未知值由服务端拒绝。
 	Channel string `json:"channel,omitempty"`
+	// Product 标记清单属于哪个产品：空值兼容旧清单视为焚诀。其他产品的键前缀由 productPrefix 给出。
+	Product string `json:"product,omitempty"`
 	// Handoff 标记待签交接候选：只承载安装包与 blockmap，冻结后供签名身份读取，不能封存上线。
 	Handoff bool `json:"handoff,omitempty"`
 }
@@ -45,8 +46,8 @@ func NormalizeChannel(channel string) (string, error) {
 }
 
 // SealCandidate freezes a service-owned upload directory before inspecting its contents.
-func SealCandidate(root, web string, key ed25519.PublicKey, raw, sig []byte) error {
-	m, frozen, err := freezeCandidate(root, key, raw, sig)
+func SealCandidate(root, web string, keys keyResolver, raw, sig []byte) error {
+	m, frozen, err := freezeCandidate(root, keys, raw, sig)
 	if err != nil {
 		return err
 	}
@@ -54,7 +55,7 @@ func SealCandidate(root, web string, key ed25519.PublicKey, raw, sig []byte) err
 	if m.Handoff {
 		return errors.New("handoff candidate is not releasable")
 	}
-	parent := filepath.Join(web, m.Version)
+	parent := filepath.Join(web, productPrefix(m.Product), m.Version)
 	if err = os.MkdirAll(parent, 0755); err != nil {
 		return err
 	}
@@ -68,8 +69,8 @@ func SealCandidate(root, web string, key ed25519.PublicKey, raw, sig []byte) err
 }
 
 // FreezeHandoff 校验交接候选后保持冻结，并写入待签任务记录供签名身份发现。
-func FreezeHandoff(root string, key ed25519.PublicKey, raw, sig []byte) error {
-	m, _, err := freezeCandidate(root, key, raw, sig)
+func FreezeHandoff(root string, keys keyResolver, raw, sig []byte) error {
+	m, _, err := freezeCandidate(root, keys, raw, sig)
 	if err != nil {
 		return err
 	}
@@ -91,16 +92,26 @@ func FreezeHandoff(root string, key ed25519.PublicKey, raw, sig []byte) error {
 }
 
 // freezeCandidate 把上传目录改名为冻结目录后再核验内容；核验通过前不开放读权限。
-func freezeCandidate(root string, key ed25519.PublicKey, raw, sig []byte) (releaseManifest, string, error) {
+func freezeCandidate(root string, keys keyResolver, raw, sig []byte) (releaseManifest, string, error) {
 	var m releaseManifest
-	if err := verifyManifest(key, raw, sig); err != nil {
-		return m, "", err
-	}
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return m, "", err
 	}
 	if !versionName.MatchString(m.Version) || len(m.Files) == 0 {
 		return m, "", errors.New("invalid manifest")
+	}
+	product, productErr := productOf(m.Product)
+	if productErr != nil {
+		return m, "", productErr
+	}
+	m.Product = product
+	// 按清单声明的产品取验签公钥；业务判断（平台、通道、文件）必须在验签通过之后。
+	key, keyErr := keys(product)
+	if keyErr != nil {
+		return m, "", keyErr
+	}
+	if err := verifyManifest(key, raw, sig); err != nil {
+		return m, "", err
 	}
 	// source-server 平台只封存远端 Source Server 制品，没有 current 入口：
 	// /promote 找不到入口清单文件（entries 无此键）而拒绝，apply 也会以 invalid switch target 兜底。

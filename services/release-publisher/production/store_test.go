@@ -216,7 +216,7 @@ func TestSealCandidateToStoreWritesMarkerLastAndCleansUp(t *testing.T) {
 	root := t.TempDir()
 	pub, priv, raw, sig := makeSealFixture(t, root, map[string]string{"app.exe": "abc"})
 	store := &fakeStore{objects: map[string]fakeObject{}}
-	if err := SealCandidateToStore(context.Background(), root, store, "prefix", pub, raw, sig); err != nil {
+	if err := SealCandidateToStore(context.Background(), root, store, "prefix", func(string) (ed25519.PublicKey, error) { return pub, nil }, raw, sig); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := store.objects["prefix/1/windows-x64/app.exe"]; !ok {
@@ -226,7 +226,7 @@ func TestSealCandidateToStoreWritesMarkerLastAndCleansUp(t *testing.T) {
 		t.Fatalf("seal marker missing")
 	}
 	// 再次封存应报告已存在（frozen 目录保留，marker 已存在）。
-	if err := SealCandidateToStore(context.Background(), root, store, "prefix", pub, raw, sig); err == nil {
+	if err := SealCandidateToStore(context.Background(), root, store, "prefix", func(string) (ed25519.PublicKey, error) { return pub, nil }, raw, sig); err == nil {
 		t.Fatalf("expected duplicate seal error")
 	}
 
@@ -234,14 +234,14 @@ func TestSealCandidateToStoreWritesMarkerLastAndCleansUp(t *testing.T) {
 	root2 := t.TempDir()
 	pub2, _, raw2, sig2 := makeSealFixture(t, root2, map[string]string{"app.exe": "abc"})
 	store2 := &fakeStore{objects: map[string]fakeObject{}, failOn: "prefix/1/windows-x64/app.exe"}
-	if err := SealCandidateToStore(context.Background(), root2, store2, "prefix", pub2, raw2, sig2); err == nil {
+	if err := SealCandidateToStore(context.Background(), root2, store2, "prefix", func(string) (ed25519.PublicKey, error) { return pub2, nil }, raw2, sig2); err == nil {
 		t.Fatalf("expected upload failure")
 	}
 	if len(store2.objects) != 0 {
 		t.Fatalf("expected partial uploads cleaned up, got %d objects", len(store2.objects))
 	}
 	store2.failOn = ""
-	if err := SealCandidateToStore(context.Background(), root2, store2, "prefix", pub2, raw2, sig2); err != nil {
+	if err := SealCandidateToStore(context.Background(), root2, store2, "prefix", func(string) (ed25519.PublicKey, error) { return pub2, nil }, raw2, sig2); err != nil {
 		t.Fatalf("retry should succeed after frozen candidate is preserved: %v", err)
 	}
 	_ = priv
@@ -269,7 +269,7 @@ func TestSourceServerPlatformSealsWithoutEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := &fakeStore{objects: map[string]fakeObject{}}
-	if err = SealCandidateToStore(context.Background(), root, store, "", pub, raw, ed25519.Sign(priv, raw)); err != nil {
+	if err = SealCandidateToStore(context.Background(), root, store, "", func(string) (ed25519.PublicKey, error) { return pub, nil }, raw, ed25519.Sign(priv, raw)); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := store.objects["4.2.1/source-server/source-server-release.json"]; !ok {

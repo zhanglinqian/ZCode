@@ -25,7 +25,7 @@ func TestSealCandidate(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(dir, "app.exe"), []byte("abc"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = SealCandidate(root, web, pub, raw, ed25519.Sign(priv, raw)); err != nil {
+	if err = SealCandidate(root, web, func(string) (ed25519.PublicKey, error) { return pub, nil }, raw, ed25519.Sign(priv, raw)); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(filepath.Join(web, "1", "windows-x64", "app.exe"))

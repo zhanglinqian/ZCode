@@ -15,7 +15,7 @@ func (s *Service) applyThroughStore(t transition, replay bool, channelDir, entry
 	ctx := context.Background()
 	prefix := s.Store.normalizedPrefix()
 
-	sourceKey := joinStoreKey(prefix, t.Version, t.Platform, entry)
+	sourceKey := joinStoreKey(prefix, productPrefix(t.Product), t.Version, t.Platform, entry)
 	data, e := objects.GetBytes(ctx, sourceKey)
 	if e != nil {
 		return e
@@ -24,7 +24,7 @@ func (s *Service) applyThroughStore(t transition, replay bool, channelDir, entry
 		return errors.New("target digest changed")
 	}
 
-	currentKey := joinStoreKey(prefix, channelDir, t.Platform, entry)
+	currentKey := joinStoreKey(prefix, productPrefix(t.Product), channelDir, t.Platform, entry)
 	actual := ""
 	old, e := objects.GetBytes(ctx, currentKey)
 	if e == nil {
@@ -46,14 +46,14 @@ func (s *Service) applyThroughStore(t transition, replay bool, channelDir, entry
 		}
 	}
 
-	if t.Platform == "android-arm64" {
+	if needsSidecarSignature(t.Platform) {
 		sigRel := joinStoreKey("signatures", t.Digest+".sig")
-		sigKey := joinStoreKey(prefix, t.Version, t.Platform, sigRel)
+		sigKey := joinStoreKey(prefix, productPrefix(t.Product), t.Version, t.Platform, sigRel)
 		sig, e := objects.GetBytes(ctx, sigKey)
 		if e != nil {
 			return e
 		}
-		if e = objects.PutBytes(ctx, joinStoreKey(prefix, channelDir, t.Platform, sigRel), sig, contentTypeFor(sigRel)); e != nil {
+		if e = objects.PutBytes(ctx, joinStoreKey(prefix, productPrefix(t.Product), channelDir, t.Platform, sigRel), sig, contentTypeFor(sigRel)); e != nil {
 			return e
 		}
 	}
