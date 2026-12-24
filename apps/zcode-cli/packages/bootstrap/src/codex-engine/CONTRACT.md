@@ -50,6 +50,8 @@ Main 通过 ZCODE_CODEX_LICENSE_PATH 标识焚诀托管环境，构建独立保�
 
 过渡版旧包为 0.171.0-alpha.13.2。共享 install 参数仅额外接受该固定值，目标 CLI 必须核实当前来源是同版 bundle，禁止无安装、其他版本或 managed 进入该预发布版。许可摘要沿用 scripts/codex-runtime-lock.json。通过原下载器重新获取签名归档。
 
+状态报告统一使用 `state / version / source / installDirectory`：bundle 与 active selection 目录都取已解析 runtime root；缺失时设置结果返回受管 store 根；PATH runtime 不推测目录。版本查询与会话启动共用 `resolveCodexRuntime`。
+
 ## P4 执行引擎设置
 
 复用 codexCli 导航标识、manageCodex 及原有账号和模型区。本机设置 → Host 本机权限校验 → CLI 查询源与安装能力、探测草稿或按期望代次保存 → 重读配置。远端仍只允许原六项。未安装与损坏分开；Codex missing settings 自动读取当前下载源的 candidate，UI 可直接安装显示版本；candidate 网络失败不阻断 settings，仍保留显式检查入口。镜像单方结果展示提示后允许安装。DSH 由固定快照提供 candidate。验收覆盖切换后重开、非法地址、安装与回滚可见性。
@@ -60,7 +62,7 @@ CLI 持有随代码审核的固定依赖树。目标平台 → 校验快照与�
 
 ### P6 隔离生命周期
 
-CLI 管理器 → DSH 独立平台目录 → 已验候选写入精确 Node 与发行版本 → 原子发布 selection 和回执。复用 runtime-selection 的目录事务，分别严格校验两种目录名。重启核对 Node、包清单和入口。重复请求不重装，拒绝过时代次、同版本升级、首装回滚。卸载须由调用方确认并持有跨窗口独占使用权，缺失时拒绝；仅撤销选择，保留可能仍被引用的目录。未接通使用权与授权前不对用户开放。
+CLI 管理器 → DSH 独立平台目录 → 已验候选写入精确 Node 与发行版本 → 原子发布 selection 和回执。复用 runtime-selection 的目录事务，分别严格校验两种目录名。重启核对 Node、包清单和入口。重复请求不重装，拒绝过时代次、同版本升级、首装回滚。卸载须由调用方确认并持有跨窗口独占使用权，缺失时拒绝；仅撤销选择，保留可能仍被引用的目录。未接通使用权与授权前不对用户开放。状态统一报告 `state / version / source / installDirectory`，`source=managed`；active 显示当前 selection 目录，missing / broken 显示受管 DSH 根。
 
 ## P7 协议准入
 

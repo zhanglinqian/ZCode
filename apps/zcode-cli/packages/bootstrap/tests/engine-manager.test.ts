@@ -56,10 +56,19 @@ it("reports missing and damaged DSH selections without activating an unapproved 
   const root = await mkdtemp(join(tmpdir(), "dsh-settings-"));
   try {
     const engine = desktopDsh(root, process.execPath);
-    expect(await engine.status()).toMatchObject({state:"missing", generation:0});
+    expect(await engine.status()).toMatchObject({
+      state: "missing",
+      generation: 0,
+      source: "managed",
+      installDirectory: root,
+    });
     await expect(engine.install(0,"invalid")).rejects.toThrow();
     await publishSelection(root, await readSelection(root,"dsh"), "dsh-ABC123", "install:test","dsh");
-    expect(await engine.status()).toMatchObject({state:"broken"});
+    expect(await engine.status()).toMatchObject({
+      state: "broken",
+      source: "managed",
+      installDirectory: root,
+    });
   } finally {
     await rm(root,{recursive:true,force:true});
   }

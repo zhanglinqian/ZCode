@@ -147,6 +147,7 @@ export async function manageEngineSettings(
       kind: "settings",
       source,
       revision,
+      installDirectory: runtimeStore(),
       dsh: {
         ...(await localDsh.status()),
         // 与 dsh-acp.ts 运行路径同源：DeepSeek 凭据只认进程环境变量，不读取 DSH 凭据存储。

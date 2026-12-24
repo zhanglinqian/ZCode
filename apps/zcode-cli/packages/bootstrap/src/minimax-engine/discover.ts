@@ -7,7 +7,12 @@ import {
   runCliVersion,
   scriptCommand,
 } from "../codex-engine/index.js";
-import { minimaxInstallInfo, minimaxManagedCliPath, mcodeNodeSatisfies } from "./install.js";
+import {
+  minimaxInstallInfo,
+  minimaxInstallPrefix,
+  minimaxManagedCliPath,
+  mcodeNodeSatisfies,
+} from "./install.js";
 export { mcodeNodeSatisfies, minimaxInstallPrefix, minimaxManagedCliPath } from "./install.js";
 import { readMinimaxAccountState, type MinimaxAccountState } from "./account.js";
 import type { LocalEngineModel, LocalEngineStatus } from "./contract.js";
@@ -63,9 +68,14 @@ export interface MiniMaxRuntime {
 
 export function resolveMiniMaxRuntimeSync(
   env: NodeJS.ProcessEnv = process.env,
-): { runtime: MiniMaxRuntime; cliPath: string } | undefined {
+): { runtime: MiniMaxRuntime; cliPath: string; source: "managed" | "override" | "path" } | undefined {
   const cliPath = findMcode(env);
   if (!cliPath) return undefined;
+  const source = env.FENJUE_MCODE_BIN?.trim()
+    ? "override"
+    : cliPath === minimaxManagedCliPath(env)
+      ? "managed"
+      : "path";
   const node = resolveAcpNode({
     override: env.FENJUE_MCODE_NODE,
     satisfies: mcodeNodeSatisfies,
@@ -75,6 +85,7 @@ export function resolveMiniMaxRuntimeSync(
   return {
     runtime: { command, args, dataDir: minimaxDataDir(env), env: acpChildEnv(env) },
     cliPath,
+    source,
   };
 }
 
@@ -233,7 +244,20 @@ export async function minimaxStatus(
   const { models, defaultModelId } = readMiniMaxModelsSync(dataDir);
   const resolved = resolveMiniMaxRuntimeSync(env);
   const account = await readMinimaxAccountState(dataDir);
-  const base = { dataDir, models, defaultModelId, account };
+  const resolvedCliPath = resolved?.cliPath;
+  const installDirectory = resolvedCliPath
+    ? resolvedCliPath === minimaxManagedCliPath(env)
+      ? minimaxInstallPrefix(env)
+      : dirname(resolvedCliPath)
+    : minimaxInstallPrefix(env);
+  const base = {
+    dataDir,
+    models,
+    defaultModelId,
+    account,
+    installDirectory,
+    source: resolved?.source ?? ("managed" as const),
+  };
   if (!resolved) return { ...base, state: "missing", ...(await minimaxInstallInfo(env, install)) };
   const { runtime, cliPath } = resolved;
   // 缓存键带 CLI 文件的 mtime：升级或替换后必须重新读版本，不能沿用旧结果。
@@ -245,7 +269,7 @@ export async function minimaxStatus(
         ? cached.value
         : await runCliVersion(runtime.command, [...runtime.args, "--version"], runtime.env);
     versionCache.set(key, { value: cliVersion, at: Date.now() });
-    return { ...base, state: "installed", cliVersion, path: cliPath };
+    return { ...base, state: "installed", version: cliVersion, cliVersion, path: cliPath };
   } catch {
     return { ...base, state: "broken", path: cliPath };
   }

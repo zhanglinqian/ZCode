@@ -1,6 +1,6 @@
 import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   findMcode,
@@ -169,7 +169,10 @@ describe("MiniMax Code（mcode）发现", () => {
     const installed = await minimaxStatus({ ...process.env, ...base, PATH: bin });
     expect(installed).toMatchObject({
       state: "installed",
+      version: "0.9.2",
       cliVersion: "0.9.2",
+      source: "path",
+      installDirectory: dirname(cli),
       path: cli,
       dataDir,
       defaultModelId: "minimax/MiniMax-M3#thinking",
@@ -180,7 +183,17 @@ describe("MiniMax Code（mcode）发现", () => {
       ...base,
       PATH: await mkdtemp(join(tmpdir(), "minimax-empty-bin-")),
     });
-    expect(missing.state).toBe("missing");
+    expect(missing).toMatchObject({
+      state: "missing",
+      source: "managed",
+      installDirectory: join(base.ZCODE_FENJUE_TOOLS_ROOT, "minimax-code"),
+    });
+    const override = await minimaxStatus({ ...process.env, ...base, FENJUE_MCODE_BIN: cli, PATH: "" });
+    expect(override).toMatchObject({
+      state: "installed",
+      source: "override",
+      installDirectory: dirname(cli),
+    });
     await writeFile(cli, "#!/usr/bin/env node\nprocess.exit(9);\n");
     await mkdir(join(bin, "sub"), { recursive: true });
     expect((await minimaxStatus({ ...process.env, ...base, PATH: bin })).state).toBe("broken");

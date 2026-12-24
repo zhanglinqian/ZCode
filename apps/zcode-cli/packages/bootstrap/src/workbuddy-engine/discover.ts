@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import {
   acpChildEnv,
@@ -10,7 +10,11 @@ import {
   runCliVersion,
   scriptCommand,
 } from "../codex-engine/index.js";
-import { workbuddyInstallInfo, workbuddyManagedCliPath } from "./install.js";
+import {
+  workbuddyInstallInfo,
+  workbuddyInstallPrefix,
+  workbuddyManagedCliPath,
+} from "./install.js";
 export {
   workbuddyInstallInfo,
   workbuddyInstallPrefix,
@@ -101,43 +105,57 @@ export interface WorkbuddyRuntime {
 /** 定位 CLI 与运行它所需的 Node；找不到返回 undefined，由状态与回合各自给出文案。 */
 export function resolveWorkbuddyRuntimeSync(
   env: NodeJS.ProcessEnv = process.env,
-): { runtime: WorkbuddyRuntime; cliPath: string; appPath?: string } | undefined {
+): { runtime: WorkbuddyRuntime; cliPath: string; appPath?: string; source: "app" | "managed" | "override" } | undefined {
   const configDir = workbuddyConfigDir(env);
   const explicitCli = env.FENJUE_WORKBUDDY_CLI?.trim();
   const explicitApp = env.FENJUE_WORKBUDDY_APP?.trim();
   let appPath: string | undefined;
   let cliPath: string | undefined;
+  let source: "app" | "managed" | "override" | undefined;
   if (explicitCli) {
-    if (isAbsolute(explicitCli)) cliPath = explicitCli;
+    if (isAbsolute(explicitCli)) {
+      cliPath = explicitCli;
+      source = "override";
+    }
   } else if (explicitApp) {
     appPath = appCandidates(env).find((candidate) =>
       existsSync(join(candidate, "Contents", "Info.plist")),
     );
-    if (appPath) cliPath = workbuddyCliPath(appPath);
+    if (appPath) {
+      cliPath = workbuddyCliPath(appPath);
+      source = "app";
+    }
     if (!cliPath || !existsSync(cliPath)) {
       const managed = workbuddyManagedCliPath(env);
       if (existsSync(managed)) {
         appPath = undefined;
         cliPath = managed;
+        source = "managed";
       }
     }
   } else {
     const managed = workbuddyManagedCliPath(env);
-    if (existsSync(managed)) cliPath = managed;
-    else {
+    if (existsSync(managed)) {
+      cliPath = managed;
+      source = "managed";
+    } else {
       appPath = appCandidates(env).find((candidate) =>
         existsSync(join(candidate, "Contents", "Info.plist")),
       );
-      if (appPath) cliPath = workbuddyCliPath(appPath);
+      if (appPath) {
+        cliPath = workbuddyCliPath(appPath);
+        source = "app";
+      }
     }
   }
-  if (!cliPath || !existsSync(cliPath)) return undefined;
+  if (!cliPath || !existsSync(cliPath) || !source) return undefined;
   const node = resolveAcpNode({ override: env.FENJUE_WORKBUDDY_NODE, env });
   const { command, args } = scriptCommand(cliPath, node);
   return {
     runtime: { command, args, configDir, env: acpChildEnv(env) },
     cliPath,
     appPath,
+    source,
   };
 }
 
@@ -226,19 +244,32 @@ export async function workbuddyStatus(
   const configDir = workbuddyConfigDir(env);
   const models = readWorkbuddyModelsSync(configDir);
   const resolved = await resolveWorkbuddyRuntime(env);
-  const base = { dataDir: configDir, models, defaultModelId: models[0]?.id };
+  const installDirectory = resolved
+    ? resolved.cliPath === workbuddyManagedCliPath(env)
+      ? workbuddyInstallPrefix(env)
+      : resolved.appPath ?? dirname(resolved.cliPath)
+    : workbuddyInstallPrefix(env);
+  const base = {
+    dataDir: configDir,
+    models,
+    defaultModelId: models[0]?.id,
+    installDirectory,
+    source: resolved?.source ?? ("managed" as const),
+  };
   if (!resolved) return { ...base, state: "missing", ...(await workbuddyInstallInfo(env)) };
-  const { runtime, cliPath, appPath } = resolved;
+  const { runtime, appPath, cliPath } = resolved;
   const extra = {
     path: cliPath,
     ...(appPath ? { appVersion: await appVersion(appPath) } : {}),
   };
   try {
+    const cliVersion = await cachedVersion(runtime, cliPath);
     return {
       ...base,
       ...extra,
       state: "installed",
-      cliVersion: await cachedVersion(runtime, cliPath),
+      version: cliVersion,
+      cliVersion,
     };
   } catch {
     return { ...base, ...extra, state: "broken" };

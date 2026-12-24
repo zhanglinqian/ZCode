@@ -9,6 +9,7 @@ WorkBuddy CLI（腾讯 WorkBuddy.app 内置的 CodeBuddy Code）作为焚诀执�
 - `nodeReady`：有可运行的 Node 与同一安装内 npm 才为 true；false 时 UI 显示前置要求而不发安装命令。registry candidate 读取失败时仍显示通用安装按钮，点击后再查一次。仍注入 `CODEBUDDY_FORCE_HEADLESS_BUNDLE=1`、`CODEBUDDY_CONFIG_DIR`、`WORKBUDDY_CONFIG_DIR`，复用 `~/.workbuddy`。
 - 配置目录：`CODEBUDDY_CONFIG_DIR` / `WORKBUDDY_CONFIG_DIR` → `~/.workbuddy`。子进程必须注入 `CODEBUDDY_FORCE_HEADLESS_BUNDLE=1` 与上述两个目录变量，否则 CLI 自建 `~/.codebuddy`，看不到自定义模型。
 - Node：`FENJUE_WORKBUDDY_NODE` → 非 Electron 进程自身 → 用户 mise 安装（`resolveAcpNode`）。CLI 已找到但运行时不可执行时状态为 `broken`；CLI missing 且 Node/npm 不可用时仍返回 `missing`、`nodeReady:false`，不自动下载 Node。
+- 管理状态同时报告 `state / version / source / installDirectory`：`version` 取 CLI `--version`，`source` 区分 `managed / app / override`；受管安装显示 npm prefix，App 内置 CLI 显示 App 根，显式 CLI 显示 CLI 所在目录。missing 时 `source=managed` 且目录为受管安装目标根。
 - HOME 不隔离：共用 `~/.workbuddy` 是需求本身。
 
 ## 模型目录

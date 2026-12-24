@@ -117,11 +117,15 @@ const localEngineModel = z.object({
   supportsImages: z.boolean().optional(),
   reasoningEfforts: z.array(z.string().min(1)),
 }).strict();
+const engineRuntimeSource = z.enum(["bundle", "managed", "app", "override", "path"]);
 const localEngineStatus = z.object({
   state: z.enum(["missing", "installed", "broken"]),
+  version: z.string().optional(),
+  source: engineRuntimeSource.optional(),
   appVersion: z.string().optional(),
   cliVersion: z.string().optional(),
   path: z.string().optional(),
+  installDirectory: z.string().optional(),
   dataDir: z.string().optional(),
   defaultModelId: z.string().optional(),
   models: z.array(localEngineModel),
@@ -160,7 +164,7 @@ export const codexManagementParamsSchema = z.union([
 ]);
 export type CodexManagementParams = z.infer<typeof codexManagementParamsSchema>;
 export const codexManagementResultSchema = z.discriminatedUnion("kind", [
-  z.object({kind:z.literal("settings"),dsh:z.object({state:z.enum(["missing","installed","broken"]),generation,candidate:z.string(),nodeReady:z.boolean(),version:z.string().optional(),credential:z.enum(["configured","missing"]).optional()}).strict().optional(),workbuddy:localEngineStatus.extend({nodeReady:z.boolean().optional(),candidate:z.string().optional()}).optional(),minimax:localEngineStatus.extend({nodeReady:z.boolean().optional(),candidate:z.string().optional(),account:localEngineAccount.optional()}).optional(),source:engineSource,revision:generation,selection:generation,missing:z.boolean(),rollback:z.boolean(),migration:z.boolean(),candidate:z.string().optional(),mirrorOnly:z.boolean().optional()}).strict(),
+  z.object({kind:z.literal("settings"),dsh:z.object({state:z.enum(["missing","installed","broken"]),generation,candidate:z.string(),nodeReady:z.boolean(),version:z.string().optional(),source:engineRuntimeSource.optional(),installDirectory:z.string().optional(),credential:z.enum(["configured","missing"]).optional()}).strict().optional(),workbuddy:localEngineStatus.extend({nodeReady:z.boolean().optional(),candidate:z.string().optional()}).optional(),minimax:localEngineStatus.extend({nodeReady:z.boolean().optional(),candidate:z.string().optional(),account:localEngineAccount.optional()}).optional(),source:engineSource,revision:generation,selection:generation,installDirectory:z.string().optional(),missing:z.boolean(),rollback:z.boolean(),migration:z.boolean(),candidate:z.string().optional(),mirrorOnly:z.boolean().optional()}).strict(),
   z.object({kind:z.literal("probe"),ok:z.boolean(),stage:z.enum(["network","package","signature","archive"])}).strict(),
   z.object({kind:z.literal("account"),auth:z.enum(["none","chatgpt","apiKey","amazonBedrock","gcp"]),email:z.string().optional(),plan:z.string().optional()}).strict(),
   z.object({kind:z.literal("login"),loginId,url:z.string().url()}).strict(),
@@ -170,7 +174,8 @@ export const codexManagementResultSchema = z.discriminatedUnion("kind", [
     kind: z.literal("version"),
     version: z.string().min(1),
     generation: generation.optional(),
-    source: z.enum(["bundle", "managed", "override", "path"]),
+    source: engineRuntimeSource,
+    installDirectory: z.string().optional(),
     release: z.object({
       version: z.string().min(1),
       publishedAt: z.string().optional(),

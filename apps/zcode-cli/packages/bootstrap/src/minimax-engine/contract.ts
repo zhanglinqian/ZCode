@@ -12,9 +12,12 @@ export interface LocalEngineModel {
 }
 export interface LocalEngineStatus {
   state: "missing" | "installed" | "broken";
+  version?: string;
+  source?: "managed" | "override" | "path";
   appVersion?: string;
   cliVersion?: string;
   path?: string;
+  installDirectory?: string;
   dataDir?: string;
   defaultModelId?: string;
   models: LocalEngineModel[];

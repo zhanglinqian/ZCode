@@ -12,9 +12,12 @@ export interface LocalEngineModel {
 /** WorkBuddy CLI status shared with MiniMax settings; install fields exist only when state is missing. */
 export interface LocalEngineStatus {
   state: "missing" | "installed" | "broken";
+  version?: string;
+  source?: "managed" | "app" | "override";
   appVersion?: string;
   cliVersion?: string;
   path?: string;
+  installDirectory?: string;
   dataDir?: string;
   defaultModelId?: string;
   models: LocalEngineModel[];

@@ -1,7 +1,7 @@
 import { readSelection, runtimeStore } from "./runtime-selection.js";
 import { access, readFile, stat } from "node:fs/promises";
 import { constants } from "node:fs";
-import { delimiter, join, resolve } from "node:path";
+import { dirname, delimiter, join, resolve } from "node:path";
 import { z } from "zod";
 
 const bundleSchema = z
@@ -25,13 +25,15 @@ export async function resolveCodexRuntime(
   } = {},
 ): Promise<{
   executable: string;
+  installDirectory?: string;
   additionalPath?: string;
   managed?: boolean;
   generation?: number;
 }> {
   const env = input.env ?? process.env;
   const override = env.ZCODE_CODEX_BIN?.trim();
-  if (override && !env.ZCODE_CODEX_LICENSE_PATH?.trim()) return { executable: override };
+  if (override && !env.ZCODE_CODEX_LICENSE_PATH?.trim())
+    return { executable: override, installDirectory: dirname(resolve(override)) };
   const root = env.ZCODE_CODEX_BUNDLE_ROOT?.trim();
   // 焚诀移除内置包后仍由桌面管理，不能误用系统中的同名程序。
   if (!root && !env.ZCODE_CODEX_LICENSE_PATH?.trim()) return { executable: "codex" };
@@ -70,7 +72,7 @@ export async function resolveBundle(
   await access(executable, platform === "win32" ? constants.F_OK : constants.X_OK);
   await access(join(root, "LICENSE"));
   await access(join(additionalPath, platform === "win32" ? "rg.exe" : "rg"));
-  return { executable, additionalPath };
+  return { executable, installDirectory: root, additionalPath };
 }
 export function codexProcessEnv(runtime: { additionalPath?: string }): NodeJS.ProcessEnv {
   if (!runtime.additionalPath) return process.env;

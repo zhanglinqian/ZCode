@@ -1,12 +1,27 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { CodexModelCatalog } from "@zcode/shared/zcode-protocol-v4";
 
-const key = "fenjue.codex.model-preferences.v1";
-const fallback = "gpt-6.1-sol";
-type Preferences = { custom: string[]; hidden: string[]; preferred?: string };
-const empty: Preferences = { custom: [], hidden: [] };
+const codexFallback = "gpt-6.1-sol";
+const emptyPreferences: ModelPreferences = { custom: [], hidden: [] };
+const skipSubscribe = () => () => {};
+const inactiveSnapshot = () => null;
 
-function read() {
+export type EngineModelPreferenceScope = "codex" | "dsh" | "workbuddy" | "minimax";
+export type EngineModelPreferenceModel = {
+  id: string;
+  name?: string;
+  displayName?: string;
+  reasoningEfforts?: readonly string[];
+  defaultReasoningEffort?: string;
+};
+
+type ModelPreferences = { custom: string[]; hidden: string[]; preferred?: string };
+
+function preferenceKey(scope: EngineModelPreferenceScope) {
+  return `fenjue.${scope}.model-preferences.v1`;
+}
+
+function read(key: string) {
   try {
     return localStorage.getItem(key);
   } catch {
@@ -14,7 +29,7 @@ function read() {
   }
 }
 
-function subscribe(listener: () => void) {
+function subscribeTo(key: string, listener: () => void) {
   const reload = (event: StorageEvent) => {
     if (!event.key || event.key === key) listener();
   };
@@ -30,49 +45,67 @@ function validId(id: unknown): id is string {
   return typeof id === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}$/u.test(id);
 }
 
-function parse(raw: string | null): Preferences {
-  if (!raw) return empty;
+function parse(raw: string | null): ModelPreferences {
+  if (!raw) return emptyPreferences;
   try {
     const value = JSON.parse(raw);
+    const custom = value.custom === undefined ? [] : value.custom;
     if (
-      Array.isArray(value.custom) &&
-      value.custom.every(validId) &&
+      Array.isArray(custom) &&
+      custom.every(validId) &&
       Array.isArray(value.hidden) &&
       value.hidden.every((id: unknown) => typeof id === "string") &&
       (value.preferred === undefined || typeof value.preferred === "string")
     )
-      return value;
+      return { custom, hidden: value.hidden, preferred: value.preferred };
   } catch {
-    return empty;
+    return emptyPreferences;
   }
-  return empty;
+  return emptyPreferences;
 }
 
-const skip = () => () => {};
-const inactive = () => null;
-export function useCodexModelPreferences(
-  catalog: CodexModelCatalog | null | undefined,
-  local = true,
+/** 四种执行引擎共用本机模型偏好规则；Codex 继续保留原 storage key。 */
+export function useEngineModelPreferences<T extends EngineModelPreferenceModel>(
+  scope: EngineModelPreferenceScope,
+  sourceModels: readonly T[] | undefined,
+  fallbackDefault: string | undefined,
+  local: boolean,
+  allowCustom = false,
 ) {
-  const raw = useSyncExternalStore(local ? subscribe : skip, local ? read : inactive, inactive);
+  const key = preferenceKey(scope);
+  const subscribe = useCallback(
+    (listener: () => void) => (local ? subscribeTo(key, listener) : skipSubscribe()),
+    [key, local],
+  );
+  const getSnapshot = useCallback(() => (local ? read(key) : null), [key, local]);
+  const raw = useSyncExternalStore(subscribe, getSnapshot, inactiveSnapshot);
+
   return useMemo(() => {
     const prefs = parse(raw);
-    const models = new Map((catalog?.models ?? []).map((model) => [model.id, model]));
+    const list = sourceModels ?? [];
+    const models = new Map(list.map((model) => [model.id, model]));
     const official = new Set(models.keys());
-    for (const id of prefs.custom) if (!models.has(id)) models.set(id, { id });
+    if (allowCustom) {
+      for (const id of prefs.custom) if (!models.has(id)) models.set(id, { id } as T);
+    }
     const hidden = new Set(prefs.hidden);
     const visible = [...models.values()].filter((model) => !hidden.has(model.id));
     const preferred = prefs.preferred;
     const defaultId = !local
-      ? fallback
-      : preferred && !hidden.has(preferred) && (models.has(preferred) || !catalog)
+      ? fallbackDefault
+      : preferred &&
+          !hidden.has(preferred) &&
+          (models.has(preferred) || (allowCustom && sourceModels === undefined))
         ? preferred
-        : !hidden.has(fallback) && (!catalog || models.has(fallback))
-          ? fallback
+        : fallbackDefault &&
+            !hidden.has(fallbackDefault) &&
+            (models.has(fallbackDefault) || (allowCustom && sourceModels === undefined))
+          ? fallbackDefault
           : visible[0]?.id;
-    function save(next: Preferences) {
+
+    function save(next: ModelPreferences) {
       try {
-        if (!local || raw !== read()) return false;
+        if (!local || raw !== read(key)) return false;
         localStorage.setItem(key, JSON.stringify(next));
         window.dispatchEvent(new Event(key));
         return true;
@@ -80,17 +113,19 @@ export function useCodexModelPreferences(
         return false;
       }
     }
+
     function canAdd(id: string) {
-      return validId(id) && !models.has(id);
+      return allowCustom && validId(id) && !models.has(id);
     }
+
     return {
       models: [...models.values()],
       visible,
       hidden,
       preferred,
       defaultId,
+      custom: new Set(allowCustom ? prefs.custom : []),
       canAdd,
-      custom: new Set(prefs.custom),
       add: (id: string) =>
         canAdd(id) &&
         save({
@@ -123,118 +158,21 @@ export function useCodexModelPreferences(
         });
       },
     };
-  }, [catalog, local, raw]);
+  }, [allowCustom, fallbackDefault, key, local, raw, sourceModels]);
 }
 
-
-// ── 第三方执行引擎（WorkBuddy / MiniMax Code）本机模型偏好 ─────────────────────────
-// 与 Codex 同规则，但不支持自定义模型 ID（模型目录由 CLI/App 持有）。按引擎使用独立
-// localStorage 键，互不影响。
-export type LocalEngineModelPreference = { id: string; name?: string };
-
-type EnginePreferences = { hidden: string[]; preferred?: string };
-const emptyEnginePreferences: EnginePreferences = { hidden: [] };
-
-function engineKey(scope: "workbuddy" | "minimax") {
-  return `fenjue.${scope}.model-preferences.v1`;
-}
-
-function readEnginePreferences(key: string) {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function subscribeEnginePreferences(key: string, listener: () => void) {
-  const reload = (event: StorageEvent) => {
-    if (!event.key || event.key === key) listener();
-  };
-  window.addEventListener("storage", reload);
-  window.addEventListener(key, listener);
-  return () => {
-    window.removeEventListener("storage", reload);
-    window.removeEventListener(key, listener);
-  };
-}
-
-function parseEnginePreferences(raw: string | null): EnginePreferences {
-  if (!raw) return emptyEnginePreferences;
-  try {
-    const value = JSON.parse(raw);
-    if (
-      Array.isArray(value.hidden) &&
-      value.hidden.every((id: unknown) => typeof id === "string") &&
-      (value.preferred === undefined || typeof value.preferred === "string")
-    )
-      return { hidden: value.hidden, preferred: value.preferred };
-  } catch {
-    return emptyEnginePreferences;
-  }
-  return emptyEnginePreferences;
+export function useCodexModelPreferences(
+  catalog: CodexModelCatalog | null | undefined,
+  local = true,
+) {
+  return useEngineModelPreferences("codex", catalog?.models, codexFallback, local, true);
 }
 
 export function useLocalEngineModelPreferences(
-  scope: "workbuddy" | "minimax",
-  models: readonly LocalEngineModelPreference[] | undefined,
+  scope: Exclude<EngineModelPreferenceScope, "codex">,
+  models: readonly EngineModelPreferenceModel[] | undefined,
   fallbackDefault?: string,
   local = true,
 ) {
-  const key = engineKey(scope);
-  const subscribe = useMemo(
-    () => (local ? (listener: () => void) => subscribeEnginePreferences(key, listener) : skip),
-    [key, local],
-  );
-  const getSnapshot = useMemo(
-    () => (local ? () => readEnginePreferences(key) : inactive),
-    [key, local],
-  );
-  const raw = useSyncExternalStore(subscribe, getSnapshot, inactive);
-  return useMemo(() => {
-    const prefs = parseEnginePreferences(raw);
-    const list = models ?? [];
-    const byId = new Map(list.map((model) => [model.id, model]));
-    const hidden = new Set(prefs.hidden);
-    const visible = list.filter((model) => !hidden.has(model.id));
-    const preferred = prefs.preferred;
-    const defaultId =
-      preferred && !hidden.has(preferred) && byId.has(preferred)
-        ? preferred
-        : fallbackDefault && !hidden.has(fallbackDefault) && byId.has(fallbackDefault)
-          ? fallbackDefault
-          : visible[0]?.id;
-    function save(next: EnginePreferences) {
-      try {
-        if (!local || raw !== readEnginePreferences(key)) return false;
-        localStorage.setItem(key, JSON.stringify(next));
-        window.dispatchEvent(new Event(key));
-        return true;
-      } catch {
-        return false;
-      }
-    }
-    return {
-      models: list,
-      visible,
-      hidden,
-      preferred,
-      defaultId,
-      select: (id?: string) =>
-        (id === undefined || (byId.has(id) && !hidden.has(id))) &&
-        save({ ...prefs, preferred: id }),
-      toggle(id: string) {
-        if (hidden.has(id))
-          return save({ ...prefs, hidden: prefs.hidden.filter((item) => item !== id) });
-        return (
-          visible.length > 1 &&
-          save({
-            ...prefs,
-            hidden: [...prefs.hidden, id],
-            preferred: preferred === id ? undefined : preferred,
-          })
-        );
-      },
-    };
-  }, [fallbackDefault, key, local, models, raw]);
+  return useEngineModelPreferences(scope, models, fallbackDefault, local);
 }

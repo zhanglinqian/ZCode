@@ -1,6 +1,6 @@
 import { readdir, stat, mkdtemp, mkdir, writeFile, chmod, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   downloadCodexArchive,
@@ -15,7 +15,7 @@ describe("bundled Codex selection", () => {
       await resolveCodexRuntime({
         env: { ZCODE_CODEX_BIN: "/explicit", ZCODE_CODEX_BUNDLE_ROOT: "/missing" },
       }),
-    ).toEqual({ executable: "/explicit" });
+    ).toMatchObject({ executable: "/explicit", installDirectory: dirname(resolve("/explicit")) });
     await expect(
       resolveCodexRuntime({ env: { ZCODE_CODEX_BUNDLE_ROOT: "/missing-codex-bundle" } }),
     ).rejects.toThrow();
@@ -47,6 +47,7 @@ describe("bundled Codex selection", () => {
       };
       const selected = await resolveCodexRuntime(input);
       expect(selected.executable).toBe(executable);
+      expect(selected.installDirectory).toBe(root);
       expect(
         Object.entries(codexProcessEnv(selected)).find(
           ([key]) => key.toUpperCase() === "PATH",

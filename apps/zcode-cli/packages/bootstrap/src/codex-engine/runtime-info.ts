@@ -18,14 +18,16 @@ export function compareStable(current: string, stable: string) {
   return order < 0 ? "update" : order > 0 ? "ahead" : "current";
 }
 
-export async function readCodexVersion(check: boolean, source?:Source): Promise<CodexManagementResult> {
+export async function readCodexVersion(check: boolean, source?: Source): Promise<CodexManagementResult> {
   let version: string;
   let generation: number | undefined;
   let managed = false;
+  let installDirectory: string | undefined;
   try {
     const runtime = await resolveCodexRuntime();
     generation = runtime.generation;
     managed = runtime.managed === true;
+    installDirectory = runtime.installDirectory;
     const shell = process.platform === "win32" && /\.(cmd|bat)$/iu.test(runtime.executable);
     const { stdout } = await promisify(execFile)(shell ? `"${runtime.executable}"` : runtime.executable, ["--version"], {
       shell, env: codexProcessEnv(runtime), timeout: 5000, windowsHide: true, maxBuffer: 4096,
@@ -36,7 +38,14 @@ export async function readCodexVersion(check: boolean, source?:Source): Promise<
   }
   const info = {
     kind: "version", version, ...(generation === undefined ? {} : {generation}),
-    source: managed ? "managed" : !process.env.ZCODE_CODEX_LICENSE_PATH?.trim() && process.env.ZCODE_CODEX_BIN?.trim() ? "override" : process.env.ZCODE_CODEX_BUNDLE_ROOT?.trim() ? "bundle" : "path",
+    source: managed
+      ? "managed"
+      : !process.env.ZCODE_CODEX_LICENSE_PATH?.trim() && process.env.ZCODE_CODEX_BIN?.trim()
+        ? "override"
+        : process.env.ZCODE_CODEX_BUNDLE_ROOT?.trim()
+          ? "bundle"
+          : "path",
+    ...(installDirectory ? { installDirectory } : {}),
   } as const;
   if (!check) return info;
   try {

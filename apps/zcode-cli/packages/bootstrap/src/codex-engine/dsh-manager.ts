@@ -133,12 +133,20 @@ export function desktopDsh(
   return {
     async status() {
       const nodeReady = await ready();
-      const base = { candidate: dshVersion, nodeReady };
+      const base = { candidate: dshVersion, nodeReady, source: "managed" as const, installDirectory: root };
       try {
-        const {current,generation} = await readSelection(root,"dsh");
-        if (!current) return {...base,generation,state:"missing" as const};
+        const { current, generation } = await readSelection(root, "dsh");
+        const installDirectory = current ? join(root, current) : root;
+        if (!current) return { ...base, installDirectory, generation, state: "missing" as const };
         const status = nodeReady && manager ? await manager.status("dsh") : undefined;
-        if (status?.active) return {...base,generation:status.generation,state:"installed" as const,version:status.active.version};
+        if (status?.active)
+          return {
+            ...base,
+            installDirectory,
+            generation: status.generation,
+            state: "installed" as const,
+            version: status.active.version,
+          };
       } catch {
         // 损坏的选择记录不能被当作首次安装，也不能阻断 Codex 设置。
       }

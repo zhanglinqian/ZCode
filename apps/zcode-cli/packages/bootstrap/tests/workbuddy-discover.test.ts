@@ -1,6 +1,6 @@
 import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   readWorkbuddyModelsSync,
@@ -60,6 +60,7 @@ function env(overrides: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     FENJUE_WORKBUDDY_APP: "",
     FENJUE_WORKBUDDY_NODE: "",
     FENJUE_WORKBUDDY_CANDIDATE: "0",
+    ZCODE_FENJUE_TOOLS_ROOT: "/no-managed-tools",
     ...overrides,
   };
 }
@@ -95,7 +96,10 @@ describe("WorkBuddy CLI 发现", () => {
       env({ FENJUE_WORKBUDDY_APP: app, CODEBUDDY_CONFIG_DIR: configDir }),
     );
     expect(status.state).toBe("installed");
+    expect(status.version).toBe("2.147.0");
     expect(status.cliVersion).toBe("2.147.0");
+    expect(status.source).toBe("app");
+    expect(status.installDirectory).toBe(app);
     expect(status.path).toBe(cli);
     expect(status.dataDir).toBe(configDir);
     expect(status.defaultModelId).toBe("custom-local:group/v2");
@@ -117,6 +121,8 @@ describe("WorkBuddy CLI 发现", () => {
       }),
     );
     expect(status.state).toBe("missing");
+    expect(status.source).toBe("managed");
+    expect(status.installDirectory).toBe(join("/no-managed-tools", "workbuddy-cli"));
     expect(status.path).toBeUndefined();
   });
 
@@ -140,6 +146,8 @@ describe("WorkBuddy CLI 发现", () => {
       }),
     );
     expect(status.state).toBe("installed");
+    expect(status.source).toBe("override");
+    expect(status.installDirectory).toBe(dirname(cli));
     expect(status.path).toBe(cli);
     expect(status.appVersion).toBeUndefined();
     void app;

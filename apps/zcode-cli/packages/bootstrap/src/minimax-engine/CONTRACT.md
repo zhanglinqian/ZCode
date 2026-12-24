@@ -9,6 +9,7 @@ MiniMax Code（`mcode`，npm `@minimax-ai/code`）作为焚诀执行引擎的适
 - `nodeReady`：能找到满足官方 engines 的 Node **且**配套 npm 才为 true；false 时设置页不显示按钮，改显 Node 要求文案。`candidate` 来自 registry `latest`（`FENJUE_MCODE_CANDIDATE=0` 可关闭探测，测试/离线用），探测失败只留空、不报错；Node/npm 齐备时 UI 仍显示通用安装按钮，点击后再查询 latest。
 - 数据目录：`MINIMAX_DATA_DIR` → `MAVIS_DATA_DIR` → `~/.minimax`。登录、Provider、`config.yaml` 全由用户与官方 CLI 管理；本模块不读 `auth/`、不改 `config.yaml`。
 - Node：`FENJUE_MCODE_NODE` → 满足官方 engines（`>=22.19 <23 || >=24 <27`）的非 Electron 进程自身 → 用户 mise 安装；不自动下载。
+- 管理状态统一报告 `state / version / source / installDirectory`：`version` 取 CLI `--version`，`source` 区分 `managed / path / override`；受管安装显示 npm prefix，外部 CLI 显示其所在目录。missing 时 `source=managed` 且目录为受管安装目标根。
 - HOME 不隔离：共用 `~/.minimax` 是需求本身。子进程额外设 `MCODE_DISABLE_TELEMETRY=1`、`DO_NOT_TRACK=1`，不设 `MCODE_OFFLINE`。
 
 ## 模型目录

@@ -334,6 +334,7 @@ export function WorkBuddyEnginePanel({
     <>
       <LocalEngineStatusCard
         testId={TID_WORKBUDDY_ENGINE}
+        engine="workbuddy"
         status={status}
         missingHint={missingHint}
         onRefresh={onRefresh}
@@ -375,6 +376,7 @@ export function MiniMaxEnginePanel({
     <>
       <LocalEngineStatusCard
         testId={TID_MINIMAX_ENGINE}
+        engine="minimax"
         status={status}
         missingHint={missingHint}
         onRefresh={onRefresh}
@@ -388,6 +390,7 @@ export function MiniMaxEnginePanel({
             local={local}
             onRefresh={onRefresh}
           />
+          {local && <MiniMaxQuotaSection />}
           <LocalEngineModelsCard
             testId={TID_MINIMAX_ENGINE}
             engine="minimax"
@@ -395,7 +398,6 @@ export function MiniMaxEnginePanel({
             local={local}
             onRefresh={onRefresh}
           />
-          {local && <MiniMaxQuotaSection />}
         </>
       )}
     </>

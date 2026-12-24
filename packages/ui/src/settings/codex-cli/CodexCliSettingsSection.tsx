@@ -26,6 +26,12 @@ import {
   SettingsDetailCardHeader,
 } from "@/settings/SettingsDetailCard.js";
 import { CodexQuotaSection, DshQuotaSection } from "./EngineQuota.js";
+import {
+  DshCredentialCard,
+  DshModelCard,
+  EngineRuntimeStatusCard,
+  engineManagementAdapters,
+} from "./LocalEngineStatusCard.js";
 import { MiniMaxEnginePanel, WorkBuddyEnginePanel } from "./LocalEnginePanels.js";
 
 export function CodexCliSettingsSection() {
@@ -164,6 +170,8 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
   const dsh = settings?.dsh;
   const workbuddy = settings?.workbuddy;
   const minimax = settings?.minimax;
+  const dshRuntimeStatus = engineManagementAdapters.dsh.adaptRuntimeStatus(dsh);
+  const codexRuntimeStatus = engineManagementAdapters.codex.adaptRuntimeStatus({ runtime, settings });
   const missing = !runtime && settings?.missing;
   const readQuota = quota.read;
   const readDshQuota = dshQuota.read;
@@ -254,10 +262,12 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
         </SettingsDetailCard>
       )}
       {engine === "dsh" && (
-        <SettingsDetailCard data-testid="dsh-engine" data-state={dsh?.state}>
-          <SettingsDetailCardHeader title={t("version")} />
-          <p>
-            {installing ? (
+        <EngineRuntimeStatusCard
+          testId="dsh-engine"
+          installDirectoryTestId="dsh-install-directory"
+          status={dshRuntimeStatus}
+          statusText={
+            installing ? (
               <span role="status" className="flex items-center gap-2">
                 <LoaderCircle className="size-4 animate-spin" />
                 {t("installing")}
@@ -268,20 +278,10 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
               dsh.version
             ) : (
               t(dsh.state === "missing" ? "missing" : "dshBroken")
-            )}
-          </p>
-          {dsh?.state === "installed" && (
-            <p data-testid="dsh-model">{t("dshModel")}</p>
-          )}
-          {dsh?.credential && (
-            <p data-testid="dsh-credential" data-state={dsh.credential}>
-              {t(
-                dsh.credential === "configured"
-                  ? "dshCredentialConfigured"
-                  : "dshCredentialMissing",
-              )}
-            </p>
-          )}
+            )
+          }
+          sourceLabel={dshRuntimeStatus?.source ? t(dshRuntimeStatus.source) : undefined}
+        >
           {dsh && !dsh.nodeReady && <p>{t("dshNode")}</p>}
           {dsh?.state === "missing" && (
             <Button
@@ -297,7 +297,10 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
               {t("dshInstall")} {dsh.candidate}
             </Button>
           )}
-        </SettingsDetailCard>
+        </EngineRuntimeStatusCard>
+      )}
+      {engine === "dsh" && dsh?.state === "installed" && (
+        <DshCredentialCard credential={dsh.credential} />
       )}
       {engine === "dsh" && dsh?.state === "installed" && (
         <DshQuotaSection
@@ -306,6 +309,7 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
           loading={dshQuota.busy}
         />
       )}
+      {engine === "dsh" && <DshModelCard visible={dsh?.state === "installed"} />}
       {engine === "workbuddy" && (
         <WorkBuddyEnginePanel
           status={workbuddy}
@@ -359,28 +363,37 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
         />
       )}
       <div hidden={engine !== "codex"} className="space-y-3">
-        <SettingsDetailCard>
-          <SettingsDetailCardHeader
-            title={t("version")}
-            action={
-              <Button
-                data-testid="codex-check"
-                variant="outline"
-                size="sm"
-                disabled={version.busy || !!pending || authBusy || working || dirty}
-                onClick={() =>
-                  missing ? void configure({ action: "candidate" }) : void version.read("check")
-                }
-              >
-                {t(version.busy ? "loading" : "check")}
-              </Button>
-            }
-          />
+        <EngineRuntimeStatusCard
+          testId="codex-runtime"
+          installDirectoryTestId="codex-install-directory"
+          status={codexRuntimeStatus}
+          statusText={
+            missing && settings
+              ? `${t("missing")} ${settings.candidate ?? "—"}`
+              : runtime
+                ? <span data-testid="codex-version">{runtime.version}</span>
+                : version.error
+                  ? t(version.error)
+                  : t("localEngineUnsupported")
+          }
+          sourceLabel={codexRuntimeStatus?.source ? t(codexRuntimeStatus.source) : undefined}
+          headerAction={
+            <Button
+              data-testid="codex-check"
+              variant="outline"
+              size="sm"
+              disabled={version.busy || !!pending || authBusy || working || dirty}
+              onClick={() =>
+                missing ? void configure({ action: "candidate" }) : void version.read("check")
+              }
+            >
+              {t(version.busy ? "loading" : "check")}
+            </Button>
+          }
+        >
+          {runtime?.version.split("+")[0]?.includes("-") && <p>{t("prerelease")}</p>}
           {missing && settings && (
             <div className="space-y-2">
-              <p>
-                {t("missing")} {settings.candidate}
-              </p>
               {settings.mirrorOnly && <p>{t("mirrorOnly")}</p>}
               {settings.candidate && (
                 <Button
@@ -400,12 +413,6 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
               )}
               {pending && <p role="status">{t("installing")}</p>}
             </div>
-          )}
-          {runtime && (
-            <p data-testid="codex-version">
-              {runtime.version} · {t(runtime.source)}
-              {runtime.version.split("+")[0]?.includes("-") && <> · {t("prerelease")}</>}
-            </p>
           )}
           {release && (
             <div data-testid="codex-release" className="space-y-1">
@@ -481,7 +488,7 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
           {runtime?.source === "bundle" && (
             <p className="text-remote-foreground-muted">{t("bundled")}</p>
           )}
-        </SettingsDetailCard>
+        </EngineRuntimeStatusCard>
         {!missing && (
           <>
             {!peer && (
