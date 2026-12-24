@@ -246,7 +246,7 @@ sequenceDiagram
 3. MiniMax 真机（需用户先安装 `mcode`）：设置页检测到 `mcode` 版本与 `config.yaml` 模型（如 `minimax/MiniMax-M3`）；切到 MiniMax Code；发一轮真实对话（消耗用户 Token Plan / Provider 额度，**发送前先征得同意**）；验证工具审批与取消耗进程；未安装/未登录时明确报错不伪造可用。
 4. 通过后按需发 mac 预览版。
 
-## 9. 实施记录（2026-12-24，分支 `feat/20261223-workbuddy-minimax-engines`，未提交）
+## 9. 实施记录（2026-12-24，分支 `feat/20261223-workbuddy-minimax-engines`，已合入 main `4dfe3170`，随 mac 预览版 `4.2.7-a.21` 发布）
 
 - **shared**：`executionEngineSelectionSchema` 增加 `workbuddy` / `minimax`（`modelId` 自由字符串）；`codexManagementResultSchema.settings` 增加可选 `workbuddy` / `minimax`（`localEngineStatus`）；新增 `externalExecutionEngineKinds` / `isExternalEngineProviderId`；test-ids 登记两个下拉项、两个模型下拉与两个设置卡片。
 - **core**：`AgentRuntimeDeps.executionEngineModelFactory` 联合改为 `ExternalExecutionEngineKind`；切换不可用按引擎给 `engine.workbuddyUnavailable` / `engine.minimaxUnavailable`（Codex/DSH 沿用 `engine.codexUnavailable` 与原文案）；`model.ts` / `turn-model-step.ts` 的外部 provider 判断改用 `isExternalEngineProviderId`。
