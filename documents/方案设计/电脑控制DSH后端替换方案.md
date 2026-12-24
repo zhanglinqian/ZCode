@@ -94,3 +94,9 @@ app 启动（create-app.ts）
 接线：`manageCodex({action:"dshCuaPermission"})`（与 `dshQuota` 同构，仅本机桌面可调，配对端白名单不含该动作）→ CLI `codex-engine/dsh-cua-permission.ts` 的 `readDshCuaPermission()`：门 = darwin + 焚诀身份 + 受管 DSH 就绪；helper 路径由 `desktopDsh().runtime().entry` 上溯到 `node_modules`，读 `@deepseek-ai/dsh-cua-macos/native/bin/darwin-<arch>/current.json` 的 `bundle`；查询超时 5s，失败/畸形回复返回 `available:false`（UI 保持「未知」，不伪造）。UI 在焚诀 DSH 模式按布尔映射 `granted`/`denied`；「打开辅助功能设置 / 打开屏幕录制设置」按钮改为 `platform.openExternal` 直接开系统设置对应面板（原 onboarding 链会安装/校验/拖拽 ZCode Helper，不适用）。上游 ZCode（非焚诀身份）代码路径不变。
 
 验收：本机受管 DSH 实测 helper 返回 `{accessibility:true, screenRecording:true}`（与 `dsh web` 引导授权一致）；单测 `bootstrap/tests/dsh-cua-permission.test.ts` 5 项通过（解析/错误/畸形/超时/门控）；打包版设置页两行显示真实状态与按钮跳转为未验项。
+
+## 9. DSH CUA 授权卡中文化（2026-12-24 补充）
+
+DSH 官方 cua-mcp 的 elicitation 请求文案固定为英文，应用授权实现还固定读取 `display.detail.en`；DSH 的界面语言不会传入 MCP elicitation。ZCode 在 `interaction-broker.ts` 收到 request 后，仅当 `serverName === "fenjue_dsh_cua"` 且 schema 是已知 DSH 授权表单时，将问题/说明/标题/选项展示名改成中文；四个英文 enum 值（`Allow for this session`、`Deny`、`Always allow`、`Always deny`）和 `Got it` 原值保留在 `enum` 中，中文仅写入 `enumNames`。因此 UI 展示中文，提交给 DSH 的 decision 仍是官方原值。普通 MCP 的 elicitation 原样通过；合成事件携带同一份中文化 payload，live 与 v4 投影一致。
+
+验收：纯函数测试覆盖四项应用授权、首次说明、原始 decision 值回传与非目标 MCP 不变；真实审批卡需重新触发验证。

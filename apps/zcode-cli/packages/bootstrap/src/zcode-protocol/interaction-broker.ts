@@ -55,6 +55,86 @@ import {
 } from "./permission-options.js";
 import { withWorkflowSettingsAdjustment } from "./workflow-settings-answer.js";
 
+const DSH_CUA_SERVER_NAME = "fenjue_dsh_cua";
+const DSH_CUA_APP_ACCESS_OPTIONS = [
+  "Allow for this session",
+  "Deny",
+  "Always allow",
+  "Always deny",
+] as const;
+const DSH_CUA_APP_ACCESS_LABELS = ["仅本次会话允许", "拒绝本次请求", "始终允许", "始终拒绝"];
+
+/** 仅翻译焚诀 DSH CUA 的已知授权请求，enum 原值不变，中文只作展示。 */
+export function localizeDshCuaElicitation(
+  serverName: string,
+  message: string,
+  requestedSchema: unknown,
+): { message: string; requestedSchema: unknown } {
+  if (serverName !== DSH_CUA_SERVER_NAME || !isRecord(requestedSchema))
+    return { message, requestedSchema };
+  const properties = requestedSchema.properties;
+  if (!isRecord(properties) || !isRecord(properties.decision))
+    return { message, requestedSchema };
+  const decision = properties.decision;
+  const values = Array.isArray(decision.enum) ? decision.enum : [];
+  let enumNames: string[] | undefined;
+  let title = decision.title;
+  if (values.length === 1 && values[0] === "Got it") {
+    enumNames = ["知道了"];
+    title = "确认";
+  } else if (
+    (values.length === 2 || values.length === 4) &&
+    DSH_CUA_APP_ACCESS_OPTIONS.slice(0, values.length).every((value, index) => values[index] === value)
+  ) {
+    enumNames = DSH_CUA_APP_ACCESS_LABELS.slice(0, values.length);
+    title = "授权选择";
+  }
+  if (!enumNames) return { message, requestedSchema };
+
+  return {
+    message: localizeDshCuaMessage(message),
+    requestedSchema: {
+      ...requestedSchema,
+      properties: {
+        ...properties,
+        decision: { ...decision, title, enumNames },
+      },
+    },
+  };
+}
+
+function localizeDshCuaMessage(message: string): string {
+  const appAccess = /^Allow computer use to launch if needed, read, capture, and control (.+?)\?\n\n([\s\S]+)$/u.exec(
+    message,
+  );
+  if (appAccess) {
+    const detail =
+      appAccess[2] ===
+      "Once allowed, the agent can view and operate this app. You can manage app permissions anytime in plugin settings."
+        ? "允许后，智能体可以查看并操作此应用。你可以随时在插件设置中管理应用权限。"
+        : appAccess[2] === "Once allowed, the agent can view and operate this app for this session."
+          ? "允许后，智能体可以在本次会话中查看并操作此应用。"
+          : undefined;
+    if (detail)
+      return `是否允许电脑控制在需要时启动、读取、截取并操作「${appAccess[1]}」？\n\n${detail}`;
+  }
+
+  return message
+    .replace("New feature: computer use", "新功能：电脑控制")
+    .replace(
+      "DeepSeek Harness can now operate desktop apps for you.",
+      "DeepSeek Harness 现在可以为你操作桌面应用。",
+    )
+    .replace(
+      "Computer use needs the Accessibility and Screen Recording permissions. Open Plugin settings and grant them before you start.",
+      "电脑控制需要辅助功能和屏幕录制权限。请先打开插件设置并完成授权。",
+    )
+    .replace(
+      "You will be asked to approve any app before the agent accesses it, actions run in the background whenever possible without taking over your mouse or keyboard unless you allow it, and pressing Stop in the conversation stops all operations. In Plugins → Computer use, you can turn this feature on or off and configure app permissions and preferences.",
+      "智能体访问应用前会先征求你的同意；操作会尽可能在后台进行，不会接管鼠标或键盘，除非你明确允许。在对话中按下「停止」会终止所有操作。你可以在「插件 → 电脑控制」中启用或关闭此功能，并管理应用权限和偏好设置。",
+    );
+}
+
 const EXIT_PLAN_MODE_APPROVAL_QUESTION = "Review this implementation plan.";
 const EXIT_PLAN_MODE_APPROVAL_APPROVE = "approve";
 const INTERACTION_REQUEST_REANNOUNCE_INTERVAL_MS = 1_000;
@@ -263,11 +343,16 @@ export async function requestMcpElicitation(
   }
   const interactionId = `mcp-elicit-${randomUUID()}`;
   const toolCallId = request.trace?.toolCallId ?? interactionId;
-  const questions = mcpElicitationQuestions(request.message, request.requestedSchema);
+  const elicitation = localizeDshCuaElicitation(
+    request.serverName,
+    request.message,
+    request.requestedSchema,
+  );
+  const questions = mcpElicitationQuestions(elicitation.message, elicitation.requestedSchema);
   const input = {
     serverName: request.serverName,
-    message: request.message,
-    requestedSchema: request.requestedSchema,
+    message: elicitation.message,
+    requestedSchema: elicitation.requestedSchema,
   };
   const traceId = request.trace?.traceId ?? String(record.traceContext.traceId);
   const ingestSynthetic = async (
@@ -295,7 +380,7 @@ export async function requestMcpElicitation(
     toolCallId,
     toolName: MCP_ELICITATION_TOOL_NAME,
     riskLevel: "low",
-    reason: request.message,
+    reason: elicitation.message,
     input,
   });
   let response: ZCodeUserInputResponse;
@@ -309,13 +394,13 @@ export async function requestMcpElicitation(
           zcodeProtocolMethods.interactionRequestUserInput,
           {
             input,
-            prompt: request.message,
+            prompt: elicitation.message,
             questions,
             requestId: interactionId,
             schema: {
               interaction: MCP_ELICITATION_INTERACTION,
               serverName: request.serverName,
-              requestedSchema: request.requestedSchema,
+              requestedSchema: elicitation.requestedSchema,
             },
             sessionId,
             toolCallId,
@@ -338,7 +423,11 @@ export async function requestMcpElicitation(
   if (response.action !== "accept") return { action: response.action };
   return {
     action: "accept",
-    content: mcpElicitationContentFromAnswers(request.requestedSchema, questions, response.content),
+    content: mcpElicitationContentFromAnswers(
+      elicitation.requestedSchema,
+      questions,
+      response.content,
+    ),
   };
 }
 
