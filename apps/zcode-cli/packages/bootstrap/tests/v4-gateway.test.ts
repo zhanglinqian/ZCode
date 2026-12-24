@@ -2119,6 +2119,94 @@ describe("订阅与帧调度", () => {
     gateway.dispose();
   });
 
+  it.each([
+    { kind: "workbuddy", modelId: "custom-local:group/v2" },
+    { kind: "minimax", modelId: "minimax/MiniMax-M3#thinking" },
+  ] as const)(
+    "switchExecutionEngine 切到 $kind：CAS 通过后接受并写入回执，重复与过期 commandId 有确定回执",
+    async (selection) => {
+      const host = makeHost();
+      const gateway = makeGateway(host);
+      const log = new EventLog();
+      gateway.ingest("session-1", sessionCreated(log));
+      const frame = (await gateway.subscribe(subscribeParams())).initialFrame;
+      if (frame?.payload.kind !== "snapshot") throw new Error("Expected snapshot");
+      const baseRevision = frame.payload.snapshot.revision;
+      const receipts: unknown[] = [];
+      const setExecutionEngine = vi.fn(
+        async (_selection: unknown, command?: { receipt?: (native: undefined) => unknown }) => {
+          receipts.push(command?.receipt?.(undefined));
+        },
+      );
+      const record = {
+        app: { sessionId: "session-1", runtime: { setExecutionEngine } },
+        workspace: { workspacePath: "/work" },
+        persistence: "immediate",
+        traceContext: { traceId: "trace-1" },
+      } as unknown as V4SessionRecordView;
+      const executor = new V4CommandExecutor({
+        getRecord: (sessionId) => (sessionId === "session-1" ? record : undefined),
+        afterLegacyStateMutation: async () => {},
+      });
+      host.executeImpl = (envelope, admission) => executor.execute(envelope, admission);
+
+      const commandId = `cmd-engine-${selection.kind}`;
+      const params = commandParams({
+        commandId,
+        type: "switchExecutionEngine",
+        baseRevision,
+        payload: { selection },
+      });
+      const ack = await gateway.handleCommand(params);
+      expect(ack).toMatchObject({
+        commandId,
+        status: "accepted",
+        revisionAtDecision: baseRevision,
+      });
+      expect(host.executed).toHaveLength(1);
+      expect(host.executed[0]).toMatchObject({
+        type: "switchExecutionEngine",
+        payload: { selection },
+      });
+      expect(setExecutionEngine).toHaveBeenCalledWith(
+        selection,
+        expect.objectContaining({ receipt: expect.any(Function) }),
+      );
+      expect(receipts).toEqual([
+        expect.objectContaining({
+          type: "v4/command_fact",
+          data: {
+            source: "config",
+            ack: { commandId, status: "accepted", revisionAtDecision: baseRevision },
+          },
+        }),
+      ]);
+
+      // 同 commandId 重试返回 duplicate，不二次执行。
+      const duplicate = await gateway.handleCommand(params);
+      expect(duplicate).toMatchObject({
+        commandId,
+        status: "duplicate",
+        revisionAtDecision: baseRevision,
+      });
+      expect(host.executed).toHaveLength(1);
+      expect(setExecutionEngine).toHaveBeenCalledTimes(1);
+
+      // 过期 revision（CAS 不匹配）拒绝且不执行。
+      const stale = await gateway.handleCommand(
+        commandParams({
+          commandId: `cmd-engine-${selection.kind}-stale`,
+          type: "switchExecutionEngine",
+          baseRevision: baseRevision - 1,
+          payload: { selection },
+        }),
+      );
+      expect(stale).toMatchObject({ status: "stale", reasonCode: "proto.staleRevision" });
+      expect(host.executed).toHaveLength(1);
+      gateway.dispose();
+    },
+  );
+
   it("host clientMode 固定 desktop continuous / mobile replayable 调度边界", async () => {
     const host = makeHost();
     const gateway = makeGateway(host);

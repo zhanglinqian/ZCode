@@ -1,7 +1,12 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
-import { acpChildEnv, resolveAcpNode, runCliVersion, scriptCommand } from "../codex-engine/index.js";
+import {
+  acpChildEnv,
+  resolveAcpNode,
+  runCliVersion,
+  scriptCommand,
+} from "../codex-engine/index.js";
 import type { LocalEngineModel, LocalEngineStatus } from "./contract.js";
 import { parseYamlSubset, type YamlValue } from "./yaml.js";
 
@@ -59,12 +64,16 @@ export interface MiniMaxRuntime {
   dataDir: string;
 }
 
-export function resolveMiniMaxRuntimeSync(env: NodeJS.ProcessEnv = process.env):
-  | { runtime: MiniMaxRuntime; cliPath: string }
-  | undefined {
+export function resolveMiniMaxRuntimeSync(
+  env: NodeJS.ProcessEnv = process.env,
+): { runtime: MiniMaxRuntime; cliPath: string } | undefined {
   const cliPath = findMcode(env);
   if (!cliPath) return undefined;
-  const node = resolveAcpNode({ override: env.FENJUE_MCODE_NODE, satisfies: mcodeNodeSatisfies, env });
+  const node = resolveAcpNode({
+    override: env.FENJUE_MCODE_NODE,
+    satisfies: mcodeNodeSatisfies,
+    env,
+  });
   const { command, args } = scriptCommand(cliPath, node);
   return {
     runtime: { command, args, dataDir: minimaxDataDir(env), env: acpChildEnv(env) },
@@ -72,7 +81,9 @@ export function resolveMiniMaxRuntimeSync(env: NodeJS.ProcessEnv = process.env):
   };
 }
 
-export async function miniMaxRuntimeOrThrow(env: NodeJS.ProcessEnv = process.env): Promise<MiniMaxRuntime> {
+export async function miniMaxRuntimeOrThrow(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<MiniMaxRuntime> {
   const resolved = resolveMiniMaxRuntimeSync(env);
   if (!resolved) throw Error("MiniMax Code (mcode) is not installed");
   return resolved.runtime;
@@ -83,6 +94,7 @@ type ModelEntry = {
   limit?: { context?: unknown; output?: unknown };
   modalities?: { input?: unknown };
   variants?: unknown;
+  thinking_config?: { mode?: unknown; default_value?: unknown };
 };
 type ProviderEntry = { models?: Record<string, ModelEntry>; model_order?: unknown };
 type MiniMaxConfig = {
@@ -91,15 +103,29 @@ type MiniMaxConfig = {
   defaultModelVariant?: unknown;
 };
 
-const numberOrUndefined = (value: unknown) => (typeof value === "number" && value > 0 ? value : undefined);
+const numberOrUndefined = (value: unknown) =>
+  typeof value === "number" && value > 0 ? value : undefined;
 
-/** config.yaml → 模型目录；带 variants 的模型按 `#variant` 展开成多个可选 ID（与 ACP 的 modelId 一致）。 */
-export function minimaxModelsFromConfig(config: YamlValue): { models: LocalEngineModel[]; defaultModelId?: string } {
+/**
+ * config.yaml → 模型目录。是否展开 `#variant` 以 `thinking_config.mode` 为准（2026-12-24 用真实
+ * config.yaml 与 mcode 0.9.2 的 ACP 实测逐条对照）：只有 `switchable` 的模型（MiniMax-M3）在 ACP
+ * 里出现 `#none-thinking` / `#thinking`；`forced_on` 的模型（MiniMax-M4、MiniMax-M3.1-Flash、
+ * DeepSeek-Flash）即使配置了 variants，ACP 也只返回裸 `provider/model`。
+ * `whitelist` 不用于过滤：ACP 返回的 5 个里含不在 whitelist 的 DeepSeek-Flash，顺序与 model_order 一致。
+ */
+export function minimaxModelsFromConfig(config: YamlValue): {
+  models: LocalEngineModel[];
+  defaultModelId?: string;
+} {
   const root = (config ?? {}) as MiniMaxConfig;
   const providers = root.provider ?? {};
   const models: LocalEngineModel[] = [];
+  const isSwitchable = (entry: ModelEntry | undefined) =>
+    entry?.thinking_config?.mode === "switchable";
   const variantNames = (entry: ModelEntry | undefined) =>
-    entry?.variants && typeof entry.variants === "object" ? Object.keys(entry.variants) : [];
+    isSwitchable(entry) && entry?.variants && typeof entry.variants === "object"
+      ? Object.keys(entry.variants)
+      : [];
   const defaultVariant = (entry: ModelEntry | undefined) => {
     const names = variantNames(entry);
     // mcode 的 thinking_config 默认开启思考：有名为 thinking 的变体时与官方 ACP 的 currentModelId 一致。
@@ -129,23 +155,34 @@ export function minimaxModelsFromConfig(config: YamlValue): { models: LocalEngin
       } else models.push({ id: base, name, ...common });
     }
   }
-  let defaultModelId = typeof root.defaultModel === "string" && root.defaultModel.trim() ? root.defaultModel.trim() : undefined;
+  let defaultModelId =
+    typeof root.defaultModel === "string" && root.defaultModel.trim()
+      ? root.defaultModel.trim()
+      : undefined;
   if (defaultModelId) {
     const [providerId, modelId] = defaultModelId.split("/");
     const entry = providers[providerId]?.models?.[modelId];
     const variant = defaultVariant(entry);
     if (variant) {
-      const preferred = typeof root.defaultModelVariant === "string" && variantNames(entry).includes(root.defaultModelVariant)
-        ? root.defaultModelVariant
-        : variant;
+      const preferred =
+        typeof root.defaultModelVariant === "string" &&
+        variantNames(entry).includes(root.defaultModelVariant)
+          ? root.defaultModelVariant
+          : variant;
       defaultModelId = `${defaultModelId}#${preferred}`;
     }
   }
   return { models, defaultModelId };
 }
 
-const modelsCache = new Map<string, { mtimeMs: number; models: LocalEngineModel[]; defaultModelId?: string }>();
-export function readMiniMaxModelsSync(dataDir = minimaxDataDir()): { models: LocalEngineModel[]; defaultModelId?: string } {
+const modelsCache = new Map<
+  string,
+  { mtimeMs: number; models: LocalEngineModel[]; defaultModelId?: string }
+>();
+export function readMiniMaxModelsSync(dataDir = minimaxDataDir()): {
+  models: LocalEngineModel[];
+  defaultModelId?: string;
+} {
   const file = join(dataDir, "config.yaml");
   let text: string;
   let mtimeMs: number;
@@ -168,7 +205,9 @@ export function readMiniMaxModelsSync(dataDir = minimaxDataDir()): { models: Loc
 }
 
 export function minimaxContextWindow(modelId: string): number {
-  return readMiniMaxModelsSync().models.find((model) => model.id === modelId)?.maxInputTokens ?? 512_000;
+  return (
+    readMiniMaxModelsSync().models.find((model) => model.id === modelId)?.maxInputTokens ?? 512_000
+  );
 }
 
 function mtimeOf(path: string): number {
@@ -180,7 +219,9 @@ function mtimeOf(path: string): number {
 }
 
 const versionCache = new Map<string, { value: string; at: number }>();
-export async function minimaxStatus(env: NodeJS.ProcessEnv = process.env): Promise<LocalEngineStatus> {
+export async function minimaxStatus(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<LocalEngineStatus> {
   const dataDir = minimaxDataDir(env);
   const { models, defaultModelId } = readMiniMaxModelsSync(dataDir);
   const resolved = resolveMiniMaxRuntimeSync(env);
@@ -191,9 +232,10 @@ export async function minimaxStatus(env: NodeJS.ProcessEnv = process.env): Promi
   const key = `${runtime.args.join(" ")}@${runtime.command}@${mtimeOf(cliPath)}`;
   try {
     const cached = versionCache.get(key);
-    const cliVersion = cached && Date.now() - cached.at < 60_000
-      ? cached.value
-      : await runCliVersion(runtime.command, [...runtime.args, "--version"], runtime.env);
+    const cliVersion =
+      cached && Date.now() - cached.at < 60_000
+        ? cached.value
+        : await runCliVersion(runtime.command, [...runtime.args, "--version"], runtime.env);
     versionCache.set(key, { value: cliVersion, at: Date.now() });
     return { ...base, state: "installed", cliVersion, path: cliPath };
   } catch {

@@ -28,7 +28,10 @@ async function fakeWorkbuddyApp(root: string, version: string) {
     '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>5.6.2</string></dict></plist>',
   );
   const cli = join(bin, "codebuddy");
-  await writeFile(cli, `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(version + "\n")});\n`);
+  await writeFile(
+    cli,
+    `#!/usr/bin/env node\nif (!process.argv.includes("--version")) process.exit(2);\nprocess.stdout.write(${JSON.stringify(version + "\n")});\n`,
+  );
   await chmod(cli, 0o755);
   return { app, cli };
 }
@@ -37,7 +40,10 @@ async function fakeMcode(root: string, version: string) {
   const bin = join(root, "bin");
   await mkdir(bin, { recursive: true });
   const cli = join(bin, "mcode");
-  await writeFile(cli, `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(version + "\n")});\n`);
+  await writeFile(
+    cli,
+    `#!/usr/bin/env node\nif (!process.argv.includes("--version")) process.exit(2);\nprocess.stdout.write(${JSON.stringify(version + "\n")});\n`,
+  );
   await chmod(cli, 0o755);
   return { bin, cli };
 }
@@ -45,7 +51,17 @@ async function fakeMcode(root: string, version: string) {
 beforeEach(async () => {
   tempRoot = await mkdtemp(join(tmpdir(), "local-engine-settings-"));
   store = await createSqliteSessionStore({ dbPath: join(tempRoot, "sessions.db") });
-  for (const key of ["FENJUE_WORKBUDDY_APP", "FENJUE_WORKBUDDY_CLI", "FENJUE_WORKBUDDY_NODE", "FENJUE_MCODE_BIN", "FENJUE_MCODE_NODE", "MINIMAX_DATA_DIR", "MAVIS_DATA_DIR", "CODEBUDDY_CONFIG_DIR", "PATH"]) {
+  for (const key of [
+    "FENJUE_WORKBUDDY_APP",
+    "FENJUE_WORKBUDDY_CLI",
+    "FENJUE_WORKBUDDY_NODE",
+    "FENJUE_MCODE_BIN",
+    "FENJUE_MCODE_NODE",
+    "MINIMAX_DATA_DIR",
+    "MAVIS_DATA_DIR",
+    "CODEBUDDY_CONFIG_DIR",
+    "PATH",
+  ]) {
     savedEnv[key] = process.env[key];
   }
   // 两个引擎都显式指向不存在的路径：既不回落 Spotlight / PATH，也不碰本机真实安装。
@@ -68,7 +84,10 @@ afterEach(async () => {
 
 function makeGateway() {
   const context = {
-    appRuntimePreferences: { askUserQuestionAutoResolutionEnabled: false, modelIoFullRetentionEnabled: false },
+    appRuntimePreferences: {
+      askUserQuestionAutoResolutionEnabled: false,
+      modelIoFullRetentionEnabled: false,
+    },
     deps: { sessionStore: store },
     notify: () => {},
     requestClient: async () => {
@@ -127,7 +146,11 @@ it("settings 带回两个引擎的版本、路径与模型目录", async () => {
     defaultModelId: "custom-local:group/v2",
   });
   expect(result.workbuddy?.models).toEqual([
-    expect.objectContaining({ id: "custom-local:group/v2", name: "分流", maxInputTokens: 1_000_000 }),
+    expect.objectContaining({
+      id: "custom-local:group/v2",
+      name: "分流",
+      maxInputTokens: 1_000_000,
+    }),
   ]);
   expect(result.minimax).toMatchObject({
     state: "installed",

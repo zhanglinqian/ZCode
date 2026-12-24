@@ -4,7 +4,12 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
-import { acpChildEnv, resolveAcpNode, runCliVersion, scriptCommand } from "../codex-engine/index.js";
+import {
+  acpChildEnv,
+  resolveAcpNode,
+  runCliVersion,
+  scriptCommand,
+} from "../codex-engine/index.js";
 import type { LocalEngineModel, LocalEngineStatus } from "./contract.js";
 
 /**
@@ -16,16 +21,24 @@ export const WORKBUDDY_BUNDLE_ID = "com.tencent.workbuddy.mac";
 const execFileAsync = promisify(execFile);
 
 export function workbuddyConfigDir(env: NodeJS.ProcessEnv = process.env): string {
-  return env.CODEBUDDY_CONFIG_DIR?.trim() || env.WORKBUDDY_CONFIG_DIR?.trim() || join(homedir(), ".workbuddy");
+  return (
+    env.CODEBUDDY_CONFIG_DIR?.trim() ||
+    env.WORKBUDDY_CONFIG_DIR?.trim() ||
+    join(homedir(), ".workbuddy")
+  );
 }
 
 function appCandidates(env: NodeJS.ProcessEnv): string[] {
   const explicit = env.FENJUE_WORKBUDDY_APP?.trim();
   // 显式指定 App 时只认这一份：路径错了就报 missing，不悄悄换成自动探测到的另一份。
   if (explicit) return [explicit];
-  const candidates = [join(homedir(), "Applications", "WorkBuddy.app"), "/Applications/WorkBuddy.app"];
+  const candidates = [
+    join(homedir(), "Applications", "WorkBuddy.app"),
+    "/Applications/WorkBuddy.app",
+  ];
   try {
-    for (const volume of readdirSync("/Volumes")) candidates.push(join("/Volumes", volume, "Applications", "WorkBuddy.app"));
+    for (const volume of readdirSync("/Volumes"))
+      candidates.push(join("/Volumes", volume, "Applications", "WorkBuddy.app"));
   } catch {
     // 没有外接卷目录就只查固定路径。
   }
@@ -40,7 +53,10 @@ async function spotlightApp(): Promise<string | undefined> {
       [`kMDItemCFBundleIdentifier == '${WORKBUDDY_BUNDLE_ID}'`],
       { timeout: 5000 },
     );
-    return stdout.split("\n").map((line) => line.trim()).find((line) => line.endsWith(".app"));
+    return stdout
+      .split("\n")
+      .map((line) => line.trim())
+      .find((line) => line.endsWith(".app"));
   } catch {
     return undefined;
   }
@@ -77,15 +93,18 @@ export interface WorkbuddyRuntime {
 }
 
 /** 定位 CLI 与运行它所需的 Node；找不到返回 undefined，由状态与回合各自给出文案。 */
-export function resolveWorkbuddyRuntimeSync(env: NodeJS.ProcessEnv = process.env):
-  | { runtime: WorkbuddyRuntime; cliPath: string; appPath?: string }
-  | undefined {
+export function resolveWorkbuddyRuntimeSync(
+  env: NodeJS.ProcessEnv = process.env,
+): { runtime: WorkbuddyRuntime; cliPath: string; appPath?: string } | undefined {
   const configDir = workbuddyConfigDir(env);
   const explicit = env.FENJUE_WORKBUDDY_CLI?.trim();
   let appPath: string | undefined;
   let cliPath: string | undefined;
   if (explicit && isAbsolute(explicit)) cliPath = explicit;
-  else appPath = appCandidates(env).find((candidate) => existsSync(join(candidate, "Contents", "Info.plist")));
+  else
+    appPath = appCandidates(env).find((candidate) =>
+      existsSync(join(candidate, "Contents", "Info.plist")),
+    );
   if (!cliPath && appPath) cliPath = workbuddyCliPath(appPath);
   if (!cliPath || !existsSync(cliPath)) return undefined;
   const node = resolveAcpNode({ override: env.FENJUE_WORKBUDDY_NODE });
@@ -97,7 +116,9 @@ export function resolveWorkbuddyRuntimeSync(env: NodeJS.ProcessEnv = process.env
   };
 }
 
-async function resolveWorkbuddyRuntime(env: NodeJS.ProcessEnv): Promise<ReturnType<typeof resolveWorkbuddyRuntimeSync>> {
+async function resolveWorkbuddyRuntime(
+  env: NodeJS.ProcessEnv,
+): Promise<ReturnType<typeof resolveWorkbuddyRuntimeSync>> {
   const direct = resolveWorkbuddyRuntimeSync(env);
   // 显式指定了 CLI 或 App 就不再回落 Spotlight：用户给错路径时应当看到 missing，而不是悄悄用另一份。
   if (direct || env.FENJUE_WORKBUDDY_CLI?.trim() || env.FENJUE_WORKBUDDY_APP?.trim()) return direct;
@@ -137,7 +158,8 @@ export function readWorkbuddyModelsSync(configDir = workbuddyConfigDir()): Local
         id: "custom-local:" + entry.id,
         name: typeof entry.name === "string" && entry.name.trim() ? entry.name : entry.id,
         maxInputTokens: typeof entry.maxInputTokens === "number" ? entry.maxInputTokens : undefined,
-        maxOutputTokens: typeof entry.maxOutputTokens === "number" ? entry.maxOutputTokens : undefined,
+        maxOutputTokens:
+          typeof entry.maxOutputTokens === "number" ? entry.maxOutputTokens : undefined,
         supportsImages: entry.supportsImages === true,
         reasoningEfforts: Array.isArray(reasoning?.supportedEfforts)
           ? reasoning.supportedEfforts.filter((item): item is string => typeof item === "string")
@@ -167,12 +189,15 @@ async function cachedVersion(runtime: WorkbuddyRuntime, cliPath: string): Promis
   const key = `${runtime.args.join(" ")}@${runtime.command}@${mtimeOf(cliPath)}`;
   const cached = versionCache.get(key);
   if (cached && Date.now() - cached.at < 60_000) return cached.value;
-  const value = await runCliVersion(runtime.command, runtime.args, runtime.env);
+  // 精简版 codebuddy 不带参数会以非零退出；漏掉 --version 会把 installed 误报成 broken。
+  const value = await runCliVersion(runtime.command, [...runtime.args, "--version"], runtime.env);
   versionCache.set(key, { value, at: Date.now() });
   return value;
 }
 
-export async function workbuddyStatus(env: NodeJS.ProcessEnv = process.env): Promise<LocalEngineStatus> {
+export async function workbuddyStatus(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<LocalEngineStatus> {
   const configDir = workbuddyConfigDir(env);
   const models = readWorkbuddyModelsSync(configDir);
   const resolved = await resolveWorkbuddyRuntime(env);
@@ -184,13 +209,20 @@ export async function workbuddyStatus(env: NodeJS.ProcessEnv = process.env): Pro
     ...(appPath ? { appVersion: await appVersion(appPath) } : {}),
   };
   try {
-    return { ...base, ...extra, state: "installed", cliVersion: await cachedVersion(runtime, cliPath) };
+    return {
+      ...base,
+      ...extra,
+      state: "installed",
+      cliVersion: await cachedVersion(runtime, cliPath),
+    };
   } catch {
     return { ...base, ...extra, state: "broken" };
   }
 }
 
-export async function workbuddyRuntimeOrThrow(env: NodeJS.ProcessEnv = process.env): Promise<WorkbuddyRuntime> {
+export async function workbuddyRuntimeOrThrow(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<WorkbuddyRuntime> {
   const resolved = await resolveWorkbuddyRuntime(env);
   if (!resolved) throw Error("WorkBuddy CLI is not installed");
   return resolved.runtime;

@@ -11,7 +11,9 @@ MiniMax Code（`mcode`，npm `@minimax-ai/code`）作为焚诀执行引擎的适
 
 ## 模型目录
 
-官方 CLI 没有列出模型的命令（`provider list --json` 的 `models` 为空），ACP `session/new` 会在用户会话列表留记录，所以只读 `config.yaml`：`provider.<id>.models.<modelId>` 的 `name`、`limit.context/output`、`modalities.input`；带 `variants` 的模型按 `#variant` 展开成多个 ID，与 ACP 的 `modelId` 形式一致；默认模型 = `defaultModel` + 默认变体（优先 `defaultModelVariant`，否则名为 `thinking` 的变体，否则第一个）。解析用本模块的 YAML 子集解析器（不新增依赖），失败回退为空目录。
+官方 CLI 没有列出模型的命令（`provider list --json` 的 `models` 为空），ACP `session/new` 会在用户会话列表留记录，所以只读 `config.yaml`：`provider.<id>.models.<modelId>` 的 `name`、`limit.context/output`、`modalities.input`；解析用本模块的 YAML 子集解析器（不新增依赖），失败回退为空目录。
+
+**变体展开规则（2026-12-24 用真实 `~/.minimax/config.yaml` 与 mcode 0.9.2 的 ACP 实测逐条对照）**：是否展开 `#variant` 以 `thinking_config.mode` 为准——仅 `switchable` 的模型（`MiniMax-M3`，`default_value: 'true'`）展开为 `minimax/MiniMax-M3#none-thinking`、`minimax/MiniMax-M3#thinking`；`forced_on` 的模型（`MiniMax-M4`、`MiniMax-M3.1-Flash`、`DeepSeek-Flash`）即使配置里也写了 `variants`，ACP 也只返回裸 `provider/model`。早期实现按「有 variants 就展开」产出 8 个 ID，`configure()` 会在回合前因 `minimax/MiniMax-M4#thinking` 不在 ACP 的 `model` 选项里抛 `model unavailable`，已修正。`whitelist` **不用于过滤**：ACP 返回 5 个模型（含不在 `whitelist` 里的 `DeepSeek-Flash`），顺序与 `model_order` 一致。默认模型 = `defaultModel` + 默认变体（仅 switchable 时；优先 `defaultModelVariant`，否则名为 `thinking` 的变体，否则第一个）。
 
 ## 回合协议（2026-12-23 实测 mcode 0.9.2）
 

@@ -27,7 +27,9 @@ async function fakeApp(root: string, cliBody: string) {
   return { app, cli };
 }
 
-const goodCli = '#!/usr/bin/env node\nprocess.stdout.write("2.147.0\\n");\n';
+// 只在真正传入 --version 时输出版本：漏参数时 status 会落到 broken，而不是悄悄通过。
+const goodCli =
+  '#!/usr/bin/env node\nif (!process.argv.includes("--version")) process.exit(2);\nprocess.stdout.write("2.147.0\\n");\n';
 const badCli = "#!/usr/bin/env node\nprocess.exit(7);\n";
 
 async function configDirWithModels() {
@@ -65,7 +67,10 @@ describe("WorkBuddy CLI 发现", () => {
   it("models.json 只读展示字段：加前缀、名称回退、凭据不外泄", async () => {
     const dir = await configDirWithModels();
     const models = readWorkbuddyModelsSync(dir);
-    expect(models.map((model) => model.id)).toEqual(["custom-local:group/v2", "custom-local:no-name"]);
+    expect(models.map((model) => model.id)).toEqual([
+      "custom-local:group/v2",
+      "custom-local:no-name",
+    ]);
     expect(models[0]).toMatchObject({
       name: "智能开发分流 V2",
       maxInputTokens: 1_000_000,
@@ -73,7 +78,11 @@ describe("WorkBuddy CLI 发现", () => {
       supportsImages: true,
       reasoningEfforts: ["low", "high"],
     });
-    expect(models[1]).toMatchObject({ name: "no-name", supportsImages: false, reasoningEfforts: [] });
+    expect(models[1]).toMatchObject({
+      name: "no-name",
+      supportsImages: false,
+      reasoningEfforts: [],
+    });
     expect(JSON.stringify(models)).not.toContain(SECRET);
   });
 
@@ -81,7 +90,9 @@ describe("WorkBuddy CLI 发现", () => {
     const root = await mkdtemp(join(tmpdir(), "workbuddy-app-"));
     const configDir = await configDirWithModels();
     const { app, cli } = await fakeApp(root, goodCli);
-    const status = await workbuddyStatus(env({ FENJUE_WORKBUDDY_APP: app, CODEBUDDY_CONFIG_DIR: configDir }));
+    const status = await workbuddyStatus(
+      env({ FENJUE_WORKBUDDY_APP: app, CODEBUDDY_CONFIG_DIR: configDir }),
+    );
     expect(status.state).toBe("installed");
     expect(status.cliVersion).toBe("2.147.0");
     expect(status.path).toBe(cli);
@@ -89,7 +100,9 @@ describe("WorkBuddy CLI 发现", () => {
     expect(status.defaultModelId).toBe("custom-local:group/v2");
     expect(status.models).toHaveLength(2);
     if (process.platform === "darwin") expect(status.appVersion).toBe("5.6.2");
-    const runtime = resolveWorkbuddyRuntimeSync(env({ FENJUE_WORKBUDDY_APP: app, CODEBUDDY_CONFIG_DIR: configDir }));
+    const runtime = resolveWorkbuddyRuntimeSync(
+      env({ FENJUE_WORKBUDDY_APP: app, CODEBUDDY_CONFIG_DIR: configDir }),
+    );
     expect(runtime?.runtime.args).toEqual([cli]);
     expect(runtime?.runtime.command).toBe(process.execPath);
     expect(JSON.stringify(status)).not.toContain(SECRET);
@@ -97,7 +110,10 @@ describe("WorkBuddy CLI 发现", () => {
 
   it("显式指定的 App 不存在时不回落 Spotlight，状态为 missing", async () => {
     const status = await workbuddyStatus(
-      env({ FENJUE_WORKBUDDY_APP: "/nonexistent/WorkBuddy.app", CODEBUDDY_CONFIG_DIR: await configDirWithModels() }),
+      env({
+        FENJUE_WORKBUDDY_APP: "/nonexistent/WorkBuddy.app",
+        CODEBUDDY_CONFIG_DIR: await configDirWithModels(),
+      }),
     );
     expect(status.state).toBe("missing");
     expect(status.path).toBeUndefined();
@@ -106,7 +122,9 @@ describe("WorkBuddy CLI 发现", () => {
   it("CLI 存在但无法运行时状态为 broken", async () => {
     const root = await mkdtemp(join(tmpdir(), "workbuddy-broken-"));
     const { app } = await fakeApp(root, badCli);
-    const status = await workbuddyStatus(env({ FENJUE_WORKBUDDY_APP: app, CODEBUDDY_CONFIG_DIR: await configDirWithModels() }));
+    const status = await workbuddyStatus(
+      env({ FENJUE_WORKBUDDY_APP: app, CODEBUDDY_CONFIG_DIR: await configDirWithModels() }),
+    );
     expect(status.state).toBe("broken");
   });
 
@@ -114,7 +132,11 @@ describe("WorkBuddy CLI 发现", () => {
     const root = await mkdtemp(join(tmpdir(), "workbuddy-explicit-"));
     const { app, cli } = await fakeApp(root, goodCli);
     const status = await workbuddyStatus(
-      env({ FENJUE_WORKBUDDY_CLI: cli, FENJUE_WORKBUDDY_APP: join(root, "Other.app"), CODEBUDDY_CONFIG_DIR: await configDirWithModels() }),
+      env({
+        FENJUE_WORKBUDDY_CLI: cli,
+        FENJUE_WORKBUDDY_APP: join(root, "Other.app"),
+        CODEBUDDY_CONFIG_DIR: await configDirWithModels(),
+      }),
     );
     expect(status.state).toBe("installed");
     expect(status.path).toBe(cli);

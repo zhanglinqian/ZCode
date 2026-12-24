@@ -11,7 +11,11 @@ WorkBuddy CLI（腾讯 WorkBuddy.app 内置的 CodeBuddy Code）作为焚诀执�
 
 ## 模型目录
 
-只读 `~/.workbuddy/models.json`，取 `id`（加 `custom-local:` 前缀）、`name`、`maxInputTokens`、`maxOutputTokens`、`supportsImages`、`reasoning.supportedEfforts`；`apiKey` 解析后立即删除，不进状态、协议、日志。WorkBuddy 账号官方模型依赖 App 注入的网关凭据，不在本模块范围。
+只读 `~/.workbuddy/models.json`，取 `id`（加 `custom-local:` 前缀）、`name`、`maxInputTokens`、`maxOutputTokens`、`supportsImages`、`reasoning.supportedEfforts`；`apiKey` 解析后立即删除，不进状态、协议、日志。
+
+**与 ACP 实测的对照（2026-12-24，真实 App 5.6.2 / codebuddy 2.147.0）**：`session/new` 返回 28 个模型 = 9 个内置（`auto`、`glm-5v-turbo`、`glm-5.1`、`glm-5.0-turbo`、`glm-5.0`、`glm-4.7`、`kimi-k2.5`、`minimax-m2.7`、`deepseek-v3-2-volc`）+ 19 个 `custom-local:*`；发现层只暴露 `models.json` 的 19 个自定义模型，ID 与顺序均与 ACP 的 19 个 `custom-local:*` 完全一致（默认 `custom-local:group/v2`）。9 个内置模型依赖 WorkBuddy App 启动时注入的网关凭据，外部 CLI 拿不到，不列入首期目录。
+
+**版本探测必须带 `--version`**：精简版 `codebuddy` 不带参数会以非零退出；`cachedVersion` 早期漏传该参数，真实 `workbuddyStatus()` 把 `installed` 误报成 `broken`（测试用的假 CLI 不校验参数，所以没抓到），已修正并加固夹具。
 
 ## 回合协议（2026-12-23 实测 codebuddy 2.147.0）
 

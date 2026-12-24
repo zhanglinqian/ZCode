@@ -33,6 +33,9 @@ provider:
             - image
           output:
             - text
+        thinking_config:
+          mode: switchable
+          default_value: 'true'
         variants:
           none-thinking:
             thinking:
@@ -48,14 +51,35 @@ provider:
           context: 400000
         modalities:
           input: [text, image]
+        # forced_on：即使配置了 variants，ACP 也只返回裸 ID。
+        thinking_config:
+          mode: forced_on
+        variants:
+          none-thinking:
+            thinking:
+              type: disabled
+          thinking:
+            thinking:
+              type: adaptive
       DeepSeek-Flash:
         name: DeepSeek-Flash-1214
         limit:
           context: 400000
+        thinking_config:
+          mode: forced_on
       MiniMax-M3.1-Flash:
         name: M3.1-Flash
         limit:
           context: 512000
+        thinking_config:
+          mode: forced_on
+        variants:
+          none-thinking:
+            thinking:
+              type: disabled
+          thinking:
+            thinking:
+              type: adaptive
     model_order:
       - MiniMax-M4
       - DeepSeek-Flash
@@ -70,19 +94,35 @@ beta:
 describe("MiniMax Code（mcode）发现", () => {
   it("YAML 子集解析：嵌套映射、块序列、流序列、引号键与注释", () => {
     const config = parseYamlSubset(configYaml) as {
-      provider: { minimax: { models: Record<string, { variants?: Record<string, unknown>; modalities?: { input?: unknown } }>; model_order?: string[] } };
+      provider: {
+        minimax: {
+          models: Record<
+            string,
+            { variants?: Record<string, unknown>; modalities?: { input?: unknown } }
+          >;
+          model_order?: string[];
+        };
+      };
       beta: { ptc: boolean };
     };
     expect(config.provider.minimax.models["MiniMax-M3"]?.variants).toEqual({
       "none-thinking": { thinking: { type: "disabled" } },
       thinking: { thinking: { type: "adaptive" } },
     });
-    expect(config.provider.minimax.models["MiniMax-M4"].modalities?.input).toEqual(["text", "image"]);
-    expect(config.provider.minimax.model_order).toEqual(["MiniMax-M4", "DeepSeek-Flash", "MiniMax-M3.1-Flash", "MiniMax-M3"]);
+    expect(config.provider.minimax.models["MiniMax-M4"].modalities?.input).toEqual([
+      "text",
+      "image",
+    ]);
+    expect(config.provider.minimax.model_order).toEqual([
+      "MiniMax-M4",
+      "DeepSeek-Flash",
+      "MiniMax-M3.1-Flash",
+      "MiniMax-M3",
+    ]);
     expect(config.beta.ptc).toBe(true);
   });
 
-  it("模型目录：按 model_order 展开 variants，默认模型带 thinking 变体", () => {
+  it("模型目录：仅 switchable 展开 #variant（forced_on 保留裸 ID），默认模型带 thinking 变体", () => {
     const { models, defaultModelId } = minimaxModelsFromConfig(parseYamlSubset(configYaml));
     expect(models.map((model) => model.id)).toEqual([
       "minimax/MiniMax-M4",
@@ -91,7 +131,12 @@ describe("MiniMax Code（mcode）发现", () => {
       "minimax/MiniMax-M3#none-thinking",
       "minimax/MiniMax-M3#thinking",
     ]);
-    expect(models[3]).toMatchObject({ name: "M3 (none-thinking)", maxInputTokens: 512_000, maxOutputTokens: 128_000, supportsImages: true });
+    expect(models[3]).toMatchObject({
+      name: "M3 (none-thinking)",
+      maxInputTokens: 512_000,
+      maxOutputTokens: 128_000,
+      supportsImages: true,
+    });
     expect(defaultModelId).toBe("minimax/MiniMax-M3#thinking");
     expect(JSON.stringify(models)).not.toContain(SECRET);
   });
@@ -116,9 +161,19 @@ describe("MiniMax Code（mcode）发现", () => {
     await chmod(cli, 0o755);
     const base = { FENJUE_MCODE_BIN: "", FENJUE_MCODE_NODE: "", MINIMAX_DATA_DIR: dataDir };
     const installed = await minimaxStatus({ ...process.env, ...base, PATH: bin });
-    expect(installed).toMatchObject({ state: "installed", cliVersion: "0.9.2", path: cli, dataDir, defaultModelId: "minimax/MiniMax-M3#thinking" });
+    expect(installed).toMatchObject({
+      state: "installed",
+      cliVersion: "0.9.2",
+      path: cli,
+      dataDir,
+      defaultModelId: "minimax/MiniMax-M3#thinking",
+    });
     expect(installed.models).toHaveLength(5);
-    const missing = await minimaxStatus({ ...process.env, ...base, PATH: await mkdtemp(join(tmpdir(), "minimax-empty-bin-")) });
+    const missing = await minimaxStatus({
+      ...process.env,
+      ...base,
+      PATH: await mkdtemp(join(tmpdir(), "minimax-empty-bin-")),
+    });
     expect(missing.state).toBe("missing");
     await writeFile(cli, "#!/usr/bin/env node\nprocess.exit(9);\n");
     await mkdir(join(bin, "sub"), { recursive: true });
