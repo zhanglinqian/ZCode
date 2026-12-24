@@ -1,12 +1,11 @@
 import { streamDsh } from "./dsh-acp.js";
-import { randomUUID } from "node:crypto";
+import { approval } from "./approval.js";
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   createModelId,
   createModelProviderId,
-  type ToolCallId,
   getCurrentModelInvocationContext,
   type Model,
   type ModelEvent,
@@ -18,83 +17,6 @@ import { projectCodexToolOutput } from "./output.js";
 import { createCodexHistory } from "./content.js";
 import { AppServer, CodexRpcError, type Rpc } from "./app-server.js";
 
-async function approval(options: CodexEngineOptions, message: Rpc, signal?: AbortSignal) {
-  if (
-    !options.broker ||
-    !options.publishPermissionRequested ||
-    !options.publishPermissionResolved ||
-    options.mode === "plan"
-  )
-    return { decision: "decline" };
-  const p = message.params ?? {};
-  const trace = getCurrentModelInvocationContext()?.traceContext ?? options.traceContext;
-  const dsh = message.method === "session/request_permission";
-  const requestId = `${dsh ? "dsh" : "codex"}:${randomUUID()}`;
-  // providerExecuted 工具保留上游原 ID；不能再加 tool_ 前缀，否则卡片无法关联工具行。
-  const toolCallId = String(p.itemId ?? message.id) as ToolCallId;
-  const toolName = dsh ? "DshTool" : message.method?.includes("fileChange")
-    ? "CodexFileChange"
-    : "CodexCommandExecution";
-  const reason = String(p.reason ?? "Codex requested permission");
-  const controller = new AbortController();
-  const abort = () => controller.abort();
-  signal?.addEventListener("abort", abort, { once: true });
-  if (signal?.aborted) abort();
-  const pending = options.broker.requestPermission(
-    {
-      requestId,
-      sessionId: options.sessionId,
-      traceId: trace.traceId,
-      turnId: trace.turnId,
-      toolCallId,
-      toolName,
-      input: p,
-      mode: options.mode,
-      ruleId: dsh ? "dsh.external-approval" : "codex.external-approval",
-      reason,
-      riskLevel: "high",
-      requestedAt: new Date(),
-      optionsPolicy: "no-always-allow",
-    },
-    { signal: controller.signal },
-  );
-  void pending.catch(() => {});
-  let published = false;
-  try {
-    // broker 只登记应答；登记后再发布生命周期，避免早点击丢失或始终不显示卡片。
-    if (pending.registered) await pending.registered;
-    controller.signal.throwIfAborted();
-    await options.publishPermissionRequested(
-      {
-        requestId,
-        toolCallId,
-        toolName,
-        input: p,
-        reason,
-        riskLevel: "high",
-        optionsPolicy: "no-always-allow",
-      },
-      trace,
-    );
-    published = true;
-    const answer = await pending;
-    controller.signal.throwIfAborted();
-    await options.publishPermissionResolved(
-      { requestId, toolCallId, decision: answer.decision, reason: answer.reason },
-      trace,
-    );
-    published = false;
-    return { decision: answer.decision === "allow" ? "accept" : "decline" };
-  } finally {
-    controller.abort();
-    signal?.removeEventListener("abort", abort);
-    if (published)
-      await options.publishPermissionResolved(
-        { requestId, toolCallId, decision: "deny", reason: "Codex approval cancelled" },
-        trace,
-      );
-  }
-}
 function codexThreadRuntimeIdentity(
   runtime: Awaited<ReturnType<typeof resolveCodexRuntime>>,
 ): string {
@@ -472,6 +394,19 @@ export function createCodexEngineModel(options: CodexEngineOptions): Model {
   return model;
 }
 
+export { approval, type ExternalApprovalEngine } from "./approval.js";
+export type { Rpc } from "./app-server.js";
+export { projectCodexToolOutput } from "./output.js";
+export {
+  acpChildEnv,
+  resolveAcpNode,
+  runCliVersion,
+  scriptCommand,
+  streamAcpEngine,
+  type AcpApprove,
+  type AcpConfigOption,
+  type AcpEngineAdapter,
+} from "./acp-client.js";
 export { createCodexModelCatalog } from "./model-catalog.js";
 export { resolveDshCuaMcpServers } from "./dsh-cua-server.js";
 export type {

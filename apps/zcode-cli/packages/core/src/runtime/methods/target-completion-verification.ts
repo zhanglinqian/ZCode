@@ -79,7 +79,7 @@ async function verifyTargetCompletion(
   const model = engine.kind !== "zcode"
     ? this.getExecutionEngineModel()
     : createRuntimeModel(this, { selection: this.getSessionModelSelection() });
-  if (!model) throw new Error("Codex execution engine is unavailable");
+  if (!model) throw new Error(`${engine.kind} execution engine is unavailable`);
   const modelTraceContext = createChildTraceContext(input.traceContext, {
     attributes: {
       model: `${model.providerId}/${model.modelId}`,

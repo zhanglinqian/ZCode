@@ -53,7 +53,15 @@ import {
   isRemoteWorkspaceIdentity,
   ZCODE_AGENT_PROVIDER,
 } from "@zcode/shared";
-import { TID_CHAT_EMPTY, TID_V4_SESSION_PANE, testId } from "@zcode/shared/test-ids";
+import {
+  TID_CHAT_EMPTY,
+  TID_EXECUTION_ENGINE_OPTION_MINIMAX,
+  TID_EXECUTION_ENGINE_OPTION_WORKBUDDY,
+  TID_MINIMAX_MODEL_SELECT,
+  TID_V4_SESSION_PANE,
+  TID_WORKBUDDY_MODEL_SELECT,
+  testId,
+} from "@zcode/shared/test-ids";
 import type {
   ConversationShareAccessMode,
   ConversationShareTtlOptions,
@@ -512,26 +520,55 @@ export interface SessionPaneProps {
   onSearchResultHighlightDone?: (requestId: number) => void;
 }
 
+type ExecutionEngineKind = ExecutionEngineSelection["kind"];
+/** 复用本机 CLI 的引擎状态（settings.workbuddy / settings.minimax），只取下拉需要的字段。 */
+type LocalEngineStatus = {
+  state: "missing" | "installed" | "broken";
+  models: { id: string; name: string }[];
+  defaultModelId?: string;
+};
+
 function ExecutionEngineSelect({
   value,
   disabled = false,
   nativeLabel,
   codexLabel,
+  workbuddyLabel,
+  minimaxLabel,
   dshAvailable,
+  workbuddyAvailable,
+  minimaxAvailable,
   onEngineOpen,
   onValueChange,
 }: {
-  value: "zcode" | "codex" | "dsh";
+  value: ExecutionEngineKind;
   disabled?: boolean;
   nativeLabel: string;
   codexLabel: string;
+  workbuddyLabel: string;
+  minimaxLabel: string;
   dshAvailable: boolean;
+  workbuddyAvailable: boolean;
+  minimaxAvailable: boolean;
   onEngineOpen: () => void;
-  onValueChange: (value: "zcode" | "codex" | "dsh") => void;
+  onValueChange: (value: ExecutionEngineKind) => void;
 }) {
-  const label = value === "dsh" ? "DeepSeek Harness" : value === "codex" ? codexLabel : nativeLabel;
+  const label =
+    value === "dsh"
+      ? "DeepSeek Harness"
+      : value === "codex"
+        ? codexLabel
+        : value === "workbuddy"
+          ? workbuddyLabel
+          : value === "minimax"
+            ? minimaxLabel
+            : nativeLabel;
   return (
-    <DropdownMenu onOpenChange={(open) => { if (open) onEngineOpen(); }}>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) onEngineOpen();
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <Button
           variant="ghost"
@@ -567,8 +604,30 @@ function ExecutionEngineSelect({
             {codexLabel}
           </DropdownMenuRadioItem>
           {dshAvailable && (
-            <DropdownMenuRadioItem value="dsh" data-testid="execution-engine-option-dsh" onSelect={() => onValueChange("dsh")}>
+            <DropdownMenuRadioItem
+              value="dsh"
+              data-testid="execution-engine-option-dsh"
+              onSelect={() => onValueChange("dsh")}
+            >
               DeepSeek Harness
+            </DropdownMenuRadioItem>
+          )}
+          {workbuddyAvailable && (
+            <DropdownMenuRadioItem
+              value="workbuddy"
+              data-testid={TID_EXECUTION_ENGINE_OPTION_WORKBUDDY}
+              onSelect={() => onValueChange("workbuddy")}
+            >
+              {workbuddyLabel}
+            </DropdownMenuRadioItem>
+          )}
+          {minimaxAvailable && (
+            <DropdownMenuRadioItem
+              value="minimax"
+              data-testid={TID_EXECUTION_ENGINE_OPTION_MINIMAX}
+              onSelect={() => onValueChange("minimax")}
+            >
+              {minimaxLabel}
             </DropdownMenuRadioItem>
           )}
         </DropdownMenuRadioGroup>
@@ -5452,14 +5511,33 @@ export function SessionPane({
   const engineOwnerKey = JSON.stringify([workspaceKey, sessionId]);
   const engineOwnerRef = useRef(engineOwnerKey);
   engineOwnerRef.current = engineOwnerKey;
-  const [dshInstalled, setDshInstalled] = useState(false);
-  const localDsh = isDesktop && !remoteSessionId && !isRemoteWorkspaceIdentity(workspaceIdentity?.trim() || workspacePath);
+  const [localEngines, setLocalEngines] = useState<{
+    dsh: boolean;
+    workbuddy?: LocalEngineStatus;
+    minimax?: LocalEngineStatus;
+  }>({ dsh: false });
+  const localDsh =
+    isDesktop &&
+    !remoteSessionId &&
+    !isRemoteWorkspaceIdentity(workspaceIdentity?.trim() || workspacePath);
+  // DSH / WorkBuddy / MiniMax Code 都只在本机可用；打开下拉时统一重读一次 settings。
   const refreshDsh = useCallback(async () => {
     if (!localDsh) return;
-    const result = await zcodeTaskService.manageCodex?.({action:"settings"}).catch(() => undefined);
-    setDshInstalled(result?.kind === "settings" && result.dsh?.state === "installed");
+    const result = await zcodeTaskService
+      .manageCodex?.({ action: "settings" })
+      .catch(() => undefined);
+    if (result?.kind !== "settings") return;
+    setLocalEngines({
+      dsh: result.dsh?.state === "installed",
+      workbuddy: result.workbuddy,
+      minimax: result.minimax,
+    });
   }, [localDsh, zcodeTaskService]);
   const currentEngine = sessionId ? snapshot?.config.executionEngine : draftConfig.executionEngine;
+  useEffect(() => {
+    // WorkBuddy / MiniMax Code 的模型控件需要目录，不能等用户打开下拉才第一次拿到状态。
+    if (currentEngine?.kind === "workbuddy" || currentEngine?.kind === "minimax") void refreshDsh();
+  }, [currentEngine?.kind, refreshDsh]);
   // 展示只读权威投影，避免切换失败时短暂显示未生效的模型。
   const codexModelCatalog = useWorkspaceCodexModels(workspacePath, workspaceIdentity);
   const { visible, defaultId } = useCodexModelPreferences(
@@ -5472,8 +5550,7 @@ export function SessionPane({
   const codexModelOptions = useMemo(() => {
     // 目录只是候选；会话当前在用的 ID 必须始终可选，老会话不因换控件丢配置。
     const labels = new Map<string, string>();
-    for (const model of visible)
-      labels.set(model.id, model.displayName ?? model.id);
+    for (const model of visible) labels.set(model.id, model.displayName ?? model.id);
     if (!labels.has(codexModelId)) labels.set(codexModelId, codexModelId);
     return [...labels];
   }, [visible, codexModelId]);
@@ -5481,12 +5558,30 @@ export function SessionPane({
   const codexEffort = currentEngine?.kind === "codex" ? currentEngine.reasoningEffort : undefined;
   // 未指定时 Codex 配置可能覆盖目录默认档位，界面不能把目录默认值冒充实际选择。
   const codexEffectiveEffort = codexEffort ?? "";
+  const workbuddyModels = localEngines.workbuddy?.models ?? [];
+  const minimaxModels = localEngines.minimax?.models ?? [];
+  // 会话当前在用的 ID 必须始终可选；未选过时用引擎默认模型（没有就取目录第一项）。
+  const workbuddyModelId =
+    currentEngine?.kind === "workbuddy"
+      ? currentEngine.modelId
+      : (localEngines.workbuddy?.defaultModelId ?? workbuddyModels[0]?.id ?? "");
+  const minimaxModelId =
+    currentEngine?.kind === "minimax"
+      ? currentEngine.modelId
+      : (localEngines.minimax?.defaultModelId ?? minimaxModels[0]?.id ?? "");
   const switchExecutionEngine = useCallback(
     async (
-      kind: "zcode" | "codex" | "dsh",
-      modelId = codexModelId,
+      kind: ExecutionEngineKind,
+      explicitModelId?: string,
       reasoningEffort = codexEffort,
     ): Promise<boolean> => {
+      const modelId =
+        explicitModelId ??
+        (kind === "workbuddy"
+          ? workbuddyModelId
+          : kind === "minimax"
+            ? minimaxModelId
+            : codexModelId);
       const supportedEfforts = codexModelCatalog?.models.find(
         (model) => model.id === modelId,
       )?.reasoningEfforts;
@@ -5496,13 +5591,17 @@ export function SessionPane({
           ? reasoningEffort
           : undefined;
       const selection: ExecutionEngineSelection =
-        kind === "dsh" ? {kind, modelId:"deepseek-v4-flash"} : kind === "codex"
-          ? {
-              kind,
-              modelId: modelId.trim(),
-              ...(effort ? { reasoningEffort: effort } : {}),
-            }
-          : { kind };
+        kind === "dsh"
+          ? { kind, modelId: "deepseek-v4-flash" }
+          : kind === "workbuddy" || kind === "minimax"
+            ? { kind, modelId: modelId.trim() }
+            : kind === "codex"
+              ? {
+                  kind,
+                  modelId: modelId.trim(),
+                  ...(effort ? { reasoningEffort: effort } : {}),
+                }
+              : { kind };
       if (!sessionId) {
         handleDraftSelectExecutionEngine(selection);
         return true;
@@ -5528,11 +5627,16 @@ export function SessionPane({
                 ? "chat.engine.busy"
                 : reason === "engine.codexUnavailable"
                   ? "chat.engine.codexUnavailable"
-                  : reason === "engine.nativeSelectionInvalid" || reason === "provider.notInRegistry"
-                    ? "chat.engine.nativeSelectionInvalid"
-                    : reason === "engine.operationConflict" || ack?.status === "stale"
-                      ? "chat.engine.conflict"
-                      : "chat.engine.switchFailed";
+                  : reason === "engine.workbuddyUnavailable"
+                    ? "chat.engine.workbuddyUnavailable"
+                    : reason === "engine.minimaxUnavailable"
+                      ? "chat.engine.minimaxUnavailable"
+                      : reason === "engine.nativeSelectionInvalid" ||
+                          reason === "provider.notInRegistry"
+                        ? "chat.engine.nativeSelectionInvalid"
+                        : reason === "engine.operationConflict" || ack?.status === "stale"
+                          ? "chat.engine.conflict"
+                          : "chat.engine.switchFailed";
           toast(intl.formatMessage({ id: messageId }), { variant: "warning" });
           return false;
         }
@@ -5552,6 +5656,8 @@ export function SessionPane({
       codexModelId,
       codexEffort,
       codexModelCatalog,
+      workbuddyModelId,
+      minimaxModelId,
       handleDraftSelectExecutionEngine,
       configCommandBarrier,
       dispatchConfigCas,
@@ -7000,14 +7106,71 @@ export function SessionPane({
             }
             nativeLabel={intl.formatMessage({ id: "chat.engine.native" })}
             codexLabel="Codex CLI"
-            dshAvailable={localDsh && dshInstalled}
+            workbuddyLabel={intl.formatMessage({ id: "chat.engine.workbuddy" })}
+            minimaxLabel={intl.formatMessage({ id: "chat.engine.minimax" })}
+            dshAvailable={localDsh && localEngines.dsh}
+            workbuddyAvailable={localDsh && localEngines.workbuddy?.state === "installed"}
+            minimaxAvailable={localDsh && localEngines.minimax?.state === "installed"}
             onEngineOpen={refreshDsh}
             onValueChange={(value) => void switchExecutionEngine(value)}
           />
         ) : null
       }
       executionEngineModelControl={
-        !selectionSideChat && currentEngine?.kind === "dsh" ? <span>{currentEngine.modelId}</span> : !selectionSideChat && currentEngine?.kind === "codex" ? (
+        !selectionSideChat && currentEngine?.kind === "dsh" ? (
+          <span>{currentEngine.modelId}</span>
+        ) : !selectionSideChat && currentEngine?.kind === "workbuddy" ? (
+          <ModelConfigSelect
+            triggerTestId={TID_WORKBUDDY_MODEL_SELECT}
+            normalizedValue={workbuddyModelId}
+            triggerLabel={
+              workbuddyModels.find((model) => model.id === workbuddyModelId)?.name ??
+              workbuddyModelId
+            }
+            modelGroups={[
+              {
+                key: "workbuddy",
+                label: intl.formatMessage({ id: "chat.engine.workbuddy" }),
+                items: workbuddyModels.map((model) => ({
+                  key: model.id,
+                  value: model.id,
+                  name: model.name,
+                })),
+              },
+            ]}
+            showManageModelsAction={false}
+            lockReasonMessage=""
+            isItemLocked={() => false}
+            onValueChange={(modelId) => void switchExecutionEngine("workbuddy", modelId)}
+            disabled={!runtimeReady || !remoteAvailable || isRunning}
+            pending={engineFlightsRef.current.has(engineOwnerKey)}
+          />
+        ) : !selectionSideChat && currentEngine?.kind === "minimax" ? (
+          <ModelConfigSelect
+            triggerTestId={TID_MINIMAX_MODEL_SELECT}
+            normalizedValue={minimaxModelId}
+            triggerLabel={
+              minimaxModels.find((model) => model.id === minimaxModelId)?.name ?? minimaxModelId
+            }
+            modelGroups={[
+              {
+                key: "minimax",
+                label: intl.formatMessage({ id: "chat.engine.minimax" }),
+                items: minimaxModels.map((model) => ({
+                  key: model.id,
+                  value: model.id,
+                  name: model.name,
+                })),
+              },
+            ]}
+            showManageModelsAction={false}
+            lockReasonMessage=""
+            isItemLocked={() => false}
+            onValueChange={(modelId) => void switchExecutionEngine("minimax", modelId)}
+            disabled={!runtimeReady || !remoteAvailable || isRunning}
+            pending={engineFlightsRef.current.has(engineOwnerKey)}
+          />
+        ) : !selectionSideChat && currentEngine?.kind === "codex" ? (
           // 复用原生模型入口的菜单与 ghost 按钮，避免打开态底色和思考强度再次分叉。
           <ModelConfigSelect
             triggerTestId="execution-engine-model"

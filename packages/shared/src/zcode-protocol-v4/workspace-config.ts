@@ -108,6 +108,24 @@ export function parseWorkspaceConfigTopic(topic: string): string | null {
 // 管理信息单独查询，避免旧接收方拒绝带扩展字段的严格模型条目。
 const generation = z.number().int().nonnegative().safe();
 const loginId = z.string().min(1).max(256);
+// WorkBuddy / MiniMax Code 这类复用本机 CLI 的外部引擎状态：只读发现，不下载、不安装。
+const localEngineModel = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  maxInputTokens: z.number().int().positive().optional(),
+  maxOutputTokens: z.number().int().positive().optional(),
+  supportsImages: z.boolean().optional(),
+  reasoningEfforts: z.array(z.string().min(1)),
+}).strict();
+const localEngineStatus = z.object({
+  state: z.enum(["missing", "installed", "broken"]),
+  appVersion: z.string().optional(),
+  cliVersion: z.string().optional(),
+  path: z.string().optional(),
+  dataDir: z.string().optional(),
+  defaultModelId: z.string().optional(),
+  models: z.array(localEngineModel),
+}).strict();
 const engineSource = z.union([
   z.object({mode:z.enum(["auto","mirror","official"])}).strict(),
   z.object({mode:z.literal("custom"),url:z.string().max(2048)}).strict(),
@@ -130,7 +148,7 @@ export const codexManagementParamsSchema = z.union([
 ]);
 export type CodexManagementParams = z.infer<typeof codexManagementParamsSchema>;
 export const codexManagementResultSchema = z.discriminatedUnion("kind", [
-  z.object({kind:z.literal("settings"),dsh:z.object({state:z.enum(["missing","installed","broken"]),generation,candidate:z.string(),nodeReady:z.boolean(),version:z.string().optional()}).strict().optional(),source:engineSource,revision:generation,selection:generation,missing:z.boolean(),rollback:z.boolean(),migration:z.boolean(),candidate:z.string().optional(),mirrorOnly:z.boolean().optional()}).strict(),
+  z.object({kind:z.literal("settings"),dsh:z.object({state:z.enum(["missing","installed","broken"]),generation,candidate:z.string(),nodeReady:z.boolean(),version:z.string().optional()}).strict().optional(),workbuddy:localEngineStatus.optional(),minimax:localEngineStatus.optional(),source:engineSource,revision:generation,selection:generation,missing:z.boolean(),rollback:z.boolean(),migration:z.boolean(),candidate:z.string().optional(),mirrorOnly:z.boolean().optional()}).strict(),
   z.object({kind:z.literal("probe"),ok:z.boolean(),stage:z.enum(["network","package","signature","archive"])}).strict(),
   z.object({kind:z.literal("account"),auth:z.enum(["none","chatgpt","apiKey","amazonBedrock","gcp"]),email:z.string().optional(),plan:z.string().optional()}).strict(),
   z.object({kind:z.literal("login"),loginId,url:z.string().url()}).strict(),

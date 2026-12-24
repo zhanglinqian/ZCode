@@ -188,7 +188,7 @@ interface ComposerState {
     sourceSessionId?: string;
     permissionGrantId?: string;
     planTransitionId?: string;
-    executionEngineKind?: "codex" | "zcode" | "dsh";
+    executionEngineKind?: ExecutionEngineSelection["kind"];
   };
   promotedSessionId?: string;
   /** 本次打开 Root 草稿时模型的来源与原选择；只有它们参与服务端草稿模型迁移。 */

@@ -375,7 +375,7 @@ export type McpStartupPolicy = "blocking" | "background";
 
 export interface AgentRuntimeDeps {
   /** 外部完整执行引擎的模型事件适配；只供主用户 turn 使用。 */
-  executionEngineModelFactory?: (selection: Extract<import("@zcode/shared/model-selection").ExecutionEngineSelection, { kind: "codex" | "dsh" }>, mode: CollaborationMode) => Model;
+  executionEngineModelFactory?: (selection: Extract<import("@zcode/shared/model-selection").ExecutionEngineSelection, { kind: import("@zcode/shared/model-selection").ExternalExecutionEngineKind }>, mode: CollaborationMode) => Model;
   /** 只读目录入口；必须同步读取内存，不在请求收集阶段进行 I/O。 */
   getAgentDefinitions?: GetAgentDefinitions;
   /** 新父上下文读取一次；子执行不得继承此加载器。 */

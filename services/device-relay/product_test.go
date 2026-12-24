@@ -20,6 +20,9 @@ import (
 
 const otherProduct = "yiyuan"
 
+// boundID 按非缺省产品的规则从 SPKI 派生设备 ID（首登记时中继要求两者一致）。
+func boundID(spki string) string { return deviceIDFromSPKI(spki) }
+
 // 带产品的鉴权消息：签名按 authSigningPayload（非缺省产品为 v2 载荷）。
 func productAuth(product, deviceID string, key ed25519.PrivateKey, spki, role string) authMsg {
 	nonce := fbFreshNonce()
@@ -134,9 +137,9 @@ func TestProductAuthRegistersScopedWithV2Payload(t *testing.T) {
 	s := fixtureServer()
 	s.products = map[string]bool{defaultProduct: true, otherProduct: true}
 	s.statePath = filepath.Join(t.TempDir(), "state.json")
-	msg := productAuth(otherProduct, fbDeviceID, fbKey(), fbSPKI(), "main")
+	msg := productAuth(otherProduct, boundID(fbSPKI()), fbKey(), fbSPKI(), "main")
 	dev, buf := authDevice(t, s, msg)
-	scoped := otherProduct + ":" + fbDeviceID
+	scoped := otherProduct + ":" + boundID(fbSPKI())
 	if dev.id != scoped || dev.product != otherProduct {
 		t.Fatalf("device keyed as %q (%q), want %q", dev.id, dev.product, scoped)
 	}
@@ -153,7 +156,7 @@ func TestProductAuthRegistersScopedWithV2Payload(t *testing.T) {
 		t.Error("nonce replay guard is not keyed by scoped id")
 	}
 	msgs := fbMessages(t, buf)
-	if msgs[0]["type"] != "auth_ack" || msgs[0]["deviceId"] != fbDeviceID {
+	if msgs[0]["type"] != "auth_ack" || msgs[0]["deviceId"] != boundID(fbSPKI()) {
 		t.Fatalf("auth_ack must carry the bare device id: %v", msgs)
 	}
 	if persisted := loadState(s.statePath); persisted.Devices[scoped].Product != otherProduct {
@@ -163,7 +166,7 @@ func TestProductAuthRegistersScopedWithV2Payload(t *testing.T) {
 	if err := s.handleAuth(freshDevice(), fbAuth("host")); err != nil {
 		t.Fatalf("default product device with the same bare id should still register: %v", err)
 	}
-	again := productAuth(otherProduct, fbDeviceID, fbPeerKey(), fbPeerSPKI(), "host")
+	again := productAuth(otherProduct, boundID(fbSPKI()), fbPeerKey(), fbPeerSPKI(), "host")
 	if err := s.handleAuth(freshDevice(), again); err == nil {
 		t.Fatal("a different key authenticated as the registered product device")
 	}
@@ -184,7 +187,7 @@ func TestProductReplayedDefaultAuthCannotSwitchProduct(t *testing.T) {
 }
 
 func TestProductAllowlist(t *testing.T) {
-	msg := productAuth(otherProduct, fbDeviceID, fbKey(), fbSPKI(), "main")
+	msg := productAuth(otherProduct, boundID(fbSPKI()), fbKey(), fbSPKI(), "main")
 	cases := map[string]map[string]bool{
 		"nil (unconfigured)": nil,
 		"zcode only":         {defaultProduct: true},
@@ -205,7 +208,7 @@ func TestProductAllowlist(t *testing.T) {
 	for _, bad := range []string{"Yiyuan", "yiyuan:x", "-yiyuan"} {
 		s := fixtureServer()
 		s.products = map[string]bool{defaultProduct: true, otherProduct: true, bad: true}
-		msg := productAuth(bad, fbDeviceID, fbKey(), fbSPKI(), "main")
+		msg := productAuth(bad, boundID(fbSPKI()), fbKey(), fbSPKI(), "main")
 		if err := s.handleAuth(freshDevice(), msg); err == nil {
 			t.Errorf("invalid product name %q accepted", bad)
 		}
@@ -221,13 +224,93 @@ func TestProductRequiresHexDeviceID(t *testing.T) {
 	}
 }
 
+func TestWireIDRejectsInternalSeparators(t *testing.T) {
+	for _, ok := range []string{fbDeviceID, strings.Repeat("a", 64), "ABC-def_123.x", strings.Repeat("a", 128)} {
+		if !validWireID(ok) {
+			t.Errorf("validWireID(%q) = false, want true", ok)
+		}
+	}
+	for _, bad := range []string{"", otherProduct + ":" + fbDeviceID, "a|b", "a>b", "a<b", "a b", "a\nb", "中文", strings.Repeat("a", 129)} {
+		if validWireID(bad) {
+			t.Errorf("validWireID(%q) = true, want false", bad)
+		}
+	}
+	if deviceIDFromSPKI(fbSPKI()) == "" || deviceIDFromSPKI("not base64") != "" {
+		t.Error("deviceIDFromSPKI must derive from a valid SPKI only")
+	}
+}
+
+// 缺省产品保留历史格式（生产里有 64 位十六进制的冒烟身份），但任何产品都不能拿
+// 「产品:ID」这类内部键形状当设备 ID，否则能在缺省命名空间里占到别的产品的键。
+func TestDefaultProductKeepsLegacyHexButRejectsScopedShape(t *testing.T) {
+	s := fixtureServer()
+	legacy := strings.Repeat("ab", 32)
+	dev, _ := authDevice(t, s, productAuth("", legacy, fbKey(), fbSPKI(), "main"))
+	if dev.id != legacy || dev.productName() != defaultProduct {
+		t.Fatalf("legacy 64-hex id rejected or re-keyed: %q", dev.id)
+	}
+	for _, bad := range []string{otherProduct + ":" + fbDeviceID, "a|b", "a b"} {
+		if err := s.handleAuth(freshDevice(), productAuth("", bad, fbKey(), fbSPKI(), "host")); err == nil {
+			t.Errorf("default product accepted device id %q", bad)
+		}
+	}
+	if len(s.state.Devices) != 1 {
+		t.Errorf("rejected auths registered devices: %v", s.state.Devices)
+	}
+}
+
+// 非缺省产品首次登记：设备 ID 必须等于登记公钥的摘要，别人不能用自己的钥匙冒用这个 ID。
+func TestProductDeviceIDBoundToPublicKey(t *testing.T) {
+	s := fixtureServer()
+	s.products = map[string]bool{defaultProduct: true, otherProduct: true}
+	if err := s.handleAuth(freshDevice(), productAuth(otherProduct, fbDeviceID, fbKey(), fbSPKI(), "main")); err == nil {
+		t.Fatal("device id not derived from the public key was registered")
+	}
+	bound := deviceIDFromSPKI(fbSPKI())
+	if bound == fbDeviceID {
+		t.Fatal("fixture collision: fbDeviceID must differ from the derived id for this test to mean anything")
+	}
+	dev, _ := authDevice(t, s, productAuth(otherProduct, bound, fbKey(), fbSPKI(), "main"))
+	if dev.id != otherProduct+":"+bound || s.state.Devices[dev.id].PublicKey != fbSPKI() {
+		t.Fatalf("bound device registered wrongly: %+v", s.state.Devices)
+	}
+}
+
+// 寻址字段（开流 / 撤销 / 配对声明）同样不能带内部键分隔符。
+func TestAddressingRejectsScopedShapeTargets(t *testing.T) {
+	s := fixtureServer()
+	host := productDevice(otherProduct, fbDeviceID, "host")
+	target := productDevice(otherProduct, fbTargetID, "main")
+	s.online[onlineKey(host.id, "host")] = host
+	s.online[onlineKey(target.id, "main")] = target
+	s.state.Pairs[pairKey(host.id, target.id)] = true
+	s.handleStreamOpen(host, "stream-bad", otherProduct+":"+fbTargetID)
+	if s.streams[otherProduct+":stream-bad"] != nil {
+		t.Fatal("scoped-shaped target opened a stream")
+	}
+	if codes := fbErrorCodes(fbMessages(t, buffer(host))); len(codes) != 1 || codes[0] != "PROTOCOL" {
+		t.Fatalf("scoped-shaped target error = %v, want [PROTOCOL]", codes)
+	}
+	s.handleRevoke(host, otherProduct+":"+fbTargetID)
+	if !s.state.Pairs[pairKey(host.id, target.id)] {
+		t.Error("scoped-shaped revoke touched the pairing")
+	}
+	s.handlePairSync(host, "a:b")
+	if len(s.pairClaims) != 0 {
+		t.Error("scoped-shaped pair-sync left a claim")
+	}
+	if buffer(target).Len() != 0 {
+		t.Error("scoped-shaped addressing reached the target")
+	}
+}
+
 // 两台不同密钥的设备用同一个裸 ID 分别登记在两个产品里，互不干扰、互不顶替；
 // 缺省产品的离线通报只发给缺省产品的对端，且线上只出现裸 ID。
 func TestProductSameBareIDInTwoProductsCoexist(t *testing.T) {
 	s := fixtureServer()
 	s.products = map[string]bool{defaultProduct: true, otherProduct: true}
 	legacy, _ := authDevice(t, s, fbAuth("main"))
-	scoped, scopedBuf := authDevice(t, s, productAuth(otherProduct, fbDeviceID, fbPeerKey(), fbPeerSPKI(), "main"))
+	scoped, scopedBuf := authDevice(t, s, productAuth(otherProduct, boundID(fbPeerSPKI()), fbPeerKey(), fbPeerSPKI(), "main"))
 	if legacy.id == scoped.id || len(s.state.Devices) != 2 || len(s.online) != 2 {
 		t.Fatalf("devices collided: legacy=%q scoped=%q devices=%d online=%d", legacy.id, scoped.id, len(s.state.Devices), len(s.online))
 	}
@@ -264,7 +347,7 @@ func TestProductStreamOpenIsScopedToSenderProduct(t *testing.T) {
 	// 缺省产品里 fbDeviceID 与 fbTargetID 已配对；产品里尚未配对。
 	s.state.Pairs[pairKey(fbDeviceID, fbTargetID)] = true
 	s.handleStreamOpen(host, "stream-unpaired", fbTargetID)
-	if s.streams["stream-unpaired"] != nil {
+	if s.streams[otherProduct+":stream-unpaired"] != nil {
 		t.Fatal("stream opened without a pair in the sender's product namespace")
 	}
 	if codes := fbErrorCodes(fbMessages(t, buffer(host))); len(codes) != 1 || codes[0] != "NOT_PAIRED" {
@@ -275,7 +358,7 @@ func TestProductStreamOpenIsScopedToSenderProduct(t *testing.T) {
 	}
 	s.state.Pairs[pairKey(host.id, target.id)] = true
 	s.handleStreamOpen(host, "stream-paired", fbTargetID)
-	st := s.streams["stream-paired"]
+	st := s.streams[otherProduct+":stream-paired"]
 	if st == nil || st.A != host || st.B != target {
 		t.Fatalf("paired product stream not bound to the product target: %+v", st)
 	}
@@ -297,7 +380,7 @@ func TestProductStreamOpenIsScopedToSenderProduct(t *testing.T) {
 		t.Error("product frame did not reach the product target exclusively")
 	}
 	s.handleStreamClose(host, "stream-paired")
-	if s.streams["stream-paired"] != nil || !strings.Contains(buffer(target).String(), `"type":"stream-close"`) {
+	if s.streams[otherProduct+":stream-paired"] != nil || !strings.Contains(buffer(target).String(), `"type":"stream-close"`) {
 		t.Error("product stream close did not propagate")
 	}
 	if strings.Contains(buffer(legacyTarget).String(), `"type":"stream-close"`) {
@@ -373,8 +456,8 @@ func TestProductPairRequestRejectsCrossProductCode(t *testing.T) {
 	s.online[onlineKey(legacyHost.id, "host")] = legacyHost
 	s.pairCodes[fbPairCode] = &pairCode{Code: fbPairCode, DeviceID: legacyTarget.id, ExpiresAt: time.Now().Add(time.Minute)}
 
-	requester, _ := authDevice(t, s, productAuth(otherProduct, fbDeviceID, fbKey(), fbSPKI(), "host"))
-	s.handlePairRequest(requester, productPairRequest(t, fbDeviceID, fbKey(), fbSPKI(), "pair-x"), "req-pair-x")
+	requester, _ := authDevice(t, s, productAuth(otherProduct, boundID(fbSPKI()), fbKey(), fbSPKI(), "host"))
+	s.handlePairRequest(requester, productPairRequest(t, boundID(fbSPKI()), fbKey(), fbSPKI(), "pair-x"), "req-pair-x")
 	if codes := fbErrorCodes(fbMessages(t, buffer(requester))); len(codes) != 1 || codes[0] != "PAIR_CODE_INVALID" {
 		t.Fatalf("cross-product pair-request error = %v, want [PAIR_CODE_INVALID]", codes)
 	}
@@ -397,11 +480,11 @@ func TestProductPairRequestWithinProduct(t *testing.T) {
 	s.pairCodes = map[string]*pairCode{}
 	s.products = map[string]bool{defaultProduct: true, otherProduct: true}
 	s.statePath = filepath.Join(t.TempDir(), "state.json")
-	target, _ := authDevice(t, s, productAuth(otherProduct, fbTargetID, fbPeerKey(), fbPeerSPKI(), "main"))
+	target, _ := authDevice(t, s, productAuth(otherProduct, boundID(fbPeerSPKI()), fbPeerKey(), fbPeerSPKI(), "main"))
 	s.pairCodes[fbPairCode] = &pairCode{Code: fbPairCode, DeviceID: target.id, ExpiresAt: time.Now().Add(time.Minute)}
-	host, _ := authDevice(t, s, productAuth(otherProduct, fbDeviceID, fbKey(), fbSPKI(), "host"))
+	host, _ := authDevice(t, s, productAuth(otherProduct, boundID(fbSPKI()), fbKey(), fbSPKI(), "host"))
 
-	s.handlePairRequest(host, productPairRequest(t, fbDeviceID, fbKey(), fbSPKI(), "pair-y"), "req-pair-y")
+	s.handlePairRequest(host, productPairRequest(t, boundID(fbSPKI()), fbKey(), fbSPKI(), "pair-y"), "req-pair-y")
 	incoming := fbMessages(t, buffer(target))
 	if types := fbTypes(incoming); len(types) != 2 || types[1] != "pair-incoming" {
 		t.Fatalf("target messages = %v", types)
@@ -420,9 +503,65 @@ func TestProductPairRequestWithinProduct(t *testing.T) {
 		t.Error("product pair not persisted under the scoped key")
 	}
 	// 配对后目标上线时，发起方收到的 presence 带裸 ID。
-	s.handleStreamOpen(host, "stream-after-pair", fbTargetID)
-	if s.streams["stream-after-pair"] == nil {
+	s.handleStreamOpen(host, "stream-after-pair", boundID(fbPeerSPKI()))
+	if s.streams[otherProduct+":stream-after-pair"] == nil {
 		t.Fatal("stream not opened after in-product pairing")
+	}
+}
+
+// 客户端自选的 streamId / pairRequestId 在两个产品里撞同名：各走各的，不互相顶掉。
+func TestClientChosenIdsCoexistAcrossProducts(t *testing.T) {
+	s := fixtureServer()
+	s.pairCodes = map[string]*pairCode{}
+	s.products = map[string]bool{defaultProduct: true, otherProduct: true}
+	s.statePath = filepath.Join(t.TempDir(), "state.json")
+	legacyHost := fixtureDevice(boundID(fbSPKI()), "host")
+	legacyTarget := fixtureDevice(boundID(fbPeerSPKI()), "main")
+	host := productDevice(otherProduct, boundID(fbSPKI()), "host")
+	target := productDevice(otherProduct, boundID(fbPeerSPKI()), "main")
+	for _, d := range []*device{legacyHost, legacyTarget, host, target} {
+		s.online[onlineKey(d.id, d.role)] = d
+	}
+	s.state.Pairs[pairKey(legacyHost.id, legacyTarget.id)] = true
+	s.state.Pairs[pairKey(host.id, target.id)] = true
+
+	// 同一个 streamId：两边都能开，帧只在自己产品里转发。
+	s.handleStreamOpen(legacyHost, "shared-stream", boundID(fbPeerSPKI()))
+	s.handleStreamOpen(host, "shared-stream", boundID(fbPeerSPKI()))
+	if s.streams["shared-stream"] == nil || s.streams[otherProduct+":shared-stream"] == nil || len(s.streams) != 2 {
+		t.Fatalf("same stream id did not coexist across products: %v", s.streams)
+	}
+	s.handleStreamFrame(host, "shared-stream", "eWl5dWFu")
+	if !strings.Contains(buffer(target).String(), "eWl5dWFu") || strings.Contains(buffer(legacyTarget).String(), "eWl5dWFu") {
+		t.Error("product frame leaked into the default product")
+	}
+	s.handleStreamFrame(legacyHost, "shared-stream", "emNvZGU=")
+	if !strings.Contains(buffer(legacyTarget).String(), "emNvZGU=") || strings.Contains(buffer(target).String(), "emNvZGU=") {
+		t.Error("default-product frame leaked into the other product")
+	}
+	// 坏形状的 streamId（带分隔符）直接拒绝。
+	s.handleStreamOpen(host, "a:b", boundID(fbPeerSPKI()))
+	if len(s.streams) != 2 {
+		t.Error("separator-shaped stream id was accepted")
+	}
+
+	// 同一个 pairRequestId：两条申请都在，各自的目标只能裁决自己产品的那条。
+	s.pairCodes["CODE-ZCODE-00001"] = &pairCode{Code: "CODE-ZCODE-00001", DeviceID: legacyTarget.id, ExpiresAt: time.Now().Add(time.Minute)}
+	s.pairCodes["CODE-YIYUAN-0001"] = &pairCode{Code: "CODE-YIYUAN-0001", DeviceID: target.id, ExpiresAt: time.Now().Add(time.Minute)}
+	s.handlePairRequest(legacyHost, pairRequestMsg{Type: "pair-request", RequestID: "req-z", Code: "CODE-ZCODE-00001",
+		Request: productPairRequest(t, boundID(fbSPKI()), fbKey(), fbSPKI(), "shared-req").Request}, "req-z")
+	s.handlePairRequest(host, pairRequestMsg{Type: "pair-request", RequestID: "req-y", Code: "CODE-YIYUAN-0001",
+		Request: productPairRequest(t, boundID(fbSPKI()), fbKey(), fbSPKI(), "shared-req").Request}, "req-y")
+	if len(s.pairReqs) != 2 {
+		t.Fatalf("same pairRequestId did not coexist across products: %v", s.pairReqs)
+	}
+	record := json.RawMessage(`{"deviceId":"x","displayName":"x","platform":"linux","appVersion":"1","publicKey":"k"}`)
+	s.handlePairResolve(target, "shared-req", true, record)
+	if s.pairReqs["shared-req"] == nil {
+		t.Error("resolving in one product consumed the other product's pending request")
+	}
+	if codes := fbErrorCodes(fbMessages(t, buffer(legacyTarget))); len(codes) != 0 {
+		t.Errorf("default-product target saw an error: %v", codes)
 	}
 }
 

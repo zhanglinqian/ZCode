@@ -605,6 +605,18 @@ export const TID_CHAT_MODE_SELECT_ITEM = "chat-mode-select-item";
 export const TID_CHAT_CONTEXT_USAGE_TRIGGER = "chat-context-usage-trigger";
 /** 聊天工具栏会话累计实际 Token 消耗标签（只读；v4 sessionActualUsage e2e 锚点） */
 export const TID_CHAT_SESSION_ACTUAL_USAGE = "chat-session-actual-usage";
+/** 聊天工具栏执行引擎下拉：WorkBuddy CLI 选项 */
+export const TID_EXECUTION_ENGINE_OPTION_WORKBUDDY = "execution-engine-option-workbuddy";
+/** 聊天工具栏执行引擎下拉：MiniMax Code 选项 */
+export const TID_EXECUTION_ENGINE_OPTION_MINIMAX = "execution-engine-option-minimax";
+/** 聊天工具栏执行引擎下拉：WorkBuddy 模型选择 */
+export const TID_WORKBUDDY_MODEL_SELECT = "execution-engine-workbuddy-model";
+/** 聊天工具栏执行引擎下拉：MiniMax Code 模型选择 */
+export const TID_MINIMAX_MODEL_SELECT = "execution-engine-minimax-model";
+/** 设置页执行引擎：WorkBuddy CLI 卡片 */
+export const TID_WORKBUDDY_ENGINE = "workbuddy-engine";
+/** 设置页执行引擎：MiniMax Code 卡片 */
+export const TID_MINIMAX_ENGINE = "minimax-engine";
 /** 思考块折叠触发按钮 */
 export const TID_CHAT_REASONING_TRIGGER = "chat-reasoning-trigger";
 /** 思考块折叠内容容器 */

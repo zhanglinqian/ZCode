@@ -15,6 +15,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -192,6 +193,33 @@ func validHexID(id string) bool {
 	return true
 }
 
+// validWireID 是任何产品的设备 ID 都不能触碰的形状边界：内部用「产品:」「a|b」「a>b」拼键，
+// 设备 ID 里出现这些分隔符就能伪装出别的产品的键。缺省产品历史上没限制长度和字符
+// （生产状态里有 64 位十六进制的冒烟身份），所以只禁分隔符、空白和控制字符，不改其它。
+func validWireID(id string) bool {
+	if id == "" || len(id) > 128 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if c <= 0x20 || c >= 0x7f || c == ':' || c == '|' || c == '>' || c == '<' {
+			return false
+		}
+	}
+	return true
+}
+
+// deviceIDFromSPKI：非缺省产品各端统一的派生规则——SPKI DER 的 SHA-256 取前 16 字节的十六进制。
+// 首次登记时要求设备 ID 与之相等，ID 就绑在公钥上，不能冒用别人的 ID 注册。
+func deviceIDFromSPKI(spkiBase64 string) string {
+	der, err := base64.StdEncoding.DecodeString(spkiBase64)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(der)
+	return hex.EncodeToString(sum[:16])
+}
+
 // productAllowed：产品白名单。未配置（nil）时只放行缺省产品，与通用化之前的部署行为一致。
 func (s *server) productAllowed(product string) bool {
 	if s.products == nil {
@@ -262,8 +290,11 @@ func claimKey(from, to string) string { return from + ">" + to }
 // 只有对端也声明过时才登记配对关系；否则只记下这一侧的声明，等对端上线后补齐。
 // targetID 是线上裸 ID，按声明方自己的产品落作用域。
 func (s *server) handlePairSync(dev *device, targetID string) {
+	if !validWireID(targetID) {
+		return
+	}
 	target := scopeID(dev.productName(), targetID)
-	if targetID == "" || target == dev.id {
+	if target == dev.id {
 		return
 	}
 	s.mu.Lock()
@@ -663,6 +694,9 @@ func (s *server) handleAuth(dev *device, msg authMsg) error {
 	if !validProductName(product) || !s.productAllowed(product) {
 		return errors.New("auth product not allowed")
 	}
+	if !validWireID(msg.DeviceID) {
+		return errors.New("auth device id invalid")
+	}
 	if product != defaultProduct && !validHexID(msg.DeviceID) {
 		return errors.New("auth device id invalid")
 	}
@@ -671,6 +705,10 @@ func (s *server) handleAuth(dev *device, msg authMsg) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	stored, known := s.state.Devices[id]
+	// 非缺省产品首次登记：设备 ID 必须是登记公钥的摘要，防止用别人的 ID 配自己的钥匙注册。
+	if !known && product != defaultProduct && msg.Device != nil && deviceIDFromSPKI(msg.Device.PublicKey) != msg.DeviceID {
+		return errors.New("auth device id does not match public key")
+	}
 	publicKey := ""
 	if known {
 		publicKey = stored.PublicKey
@@ -777,7 +815,7 @@ func (s *server) handlePairRequest(dev *device, msg pairRequestMsg, requestID st
 		return
 	}
 	var inner pairRequestInner
-	if json.Unmarshal(msg.Request, &inner) != nil || inner.PairRequestID == "" {
+	if json.Unmarshal(msg.Request, &inner) != nil || !validWireID(inner.PairRequestID) {
 		s.sendError(dev, "PROTOCOL", "malformed pair-request", msg.RequestID)
 		return
 	}
@@ -827,7 +865,8 @@ func (s *server) handlePairRequest(dev *device, msg pairRequestMsg, requestID st
 	if !persistent {
 		delete(s.pairCodes, msg.Code) // legacy short codes remain one-use
 	}
-	s.pairReqs[inner.PairRequestID] = &pairRequest{
+	// pairRequestId 由客户端自选：内存表按产品隔离键，别的产品用同一个值不会顶掉这条申请。
+	s.pairReqs[scopeID(dev.productName(), inner.PairRequestID)] = &pairRequest{
 		ID: inner.PairRequestID, From: dev.id, FromRole: dev.role, To: targetID,
 		Request:   append(json.RawMessage(nil), msg.Request...),
 		ExpiresAt: time.Now().Add(pairRequestTTL),
@@ -840,12 +879,13 @@ func (s *server) handlePairRequest(dev *device, msg pairRequestMsg, requestID st
 func (s *server) handlePairResolve(dev *device, pairRequestID string, accept bool, deviceRecord json.RawMessage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	req := s.pairReqs[pairRequestID]
+	key := scopeID(dev.productName(), pairRequestID)
+	req := s.pairReqs[key]
 	if req == nil || req.To != dev.id || req.ExpiresAt.Before(time.Now()) {
 		s.sendError(dev, "PAIR_CODE_EXPIRED", "pairing request is unknown or expired", pairRequestID)
 		return
 	}
-	delete(s.pairReqs, pairRequestID)
+	delete(s.pairReqs, key)
 	requesterDev := s.online[onlineKey(req.From, req.FromRole)]
 	if !accept {
 		if requesterDev != nil {
@@ -874,6 +914,10 @@ func (s *server) handleStreamOpen(dev *device, streamID, targetID string) {
 		return
 	}
 	// 目标按发起方自己的产品落作用域：寻址不到别的产品的设备。
+	if !validWireID(targetID) {
+		s.sendError(dev, "PROTOCOL", "invalid target device id", streamID)
+		return
+	}
 	target := scopeID(dev.productName(), targetID)
 	if !s.isPaired(dev.id, target) {
 		s.sendError(dev, "NOT_PAIRED", "devices are not paired", streamID)
@@ -884,11 +928,17 @@ func (s *server) handleStreamOpen(dev *device, streamID, targetID string) {
 		s.sendError(dev, "TARGET_OFFLINE", "target device is offline", streamID)
 		return
 	}
-	if _, exists := s.streams[streamID]; exists {
+	if !validWireID(streamID) {
+		s.sendError(dev, "PROTOCOL", "invalid stream id", streamID)
+		return
+	}
+	// streamId 由客户端自选：内存表按产品隔离键，别的产品用同一个值互不干扰。
+	key := scopeID(dev.productName(), streamID)
+	if _, exists := s.streams[key]; exists {
 		s.sendError(dev, "PROTOCOL", "stream id already in use", streamID)
 		return
 	}
-	s.streams[streamID] = &stream{ID: streamID, A: dev, B: targetDev}
+	s.streams[key] = &stream{ID: streamID, A: dev, B: targetDev}
 	send(targetDev.conn, map[string]any{"type": "stream-open", "streamId": streamID, "sourceDeviceId": wireID(dev.id)})
 }
 
@@ -898,7 +948,7 @@ func (s *server) handleStreamFrame(dev *device, streamID, data string) {
 		return
 	}
 	s.mu.Lock()
-	st := s.streams[streamID]
+	st := s.streams[scopeID(dev.productName(), streamID)]
 	if st == nil {
 		s.mu.Unlock()
 		return
@@ -911,8 +961,9 @@ func (s *server) handleStreamFrame(dev *device, streamID, data string) {
 }
 
 func (s *server) handleStreamClose(dev *device, streamID string) {
+	key := scopeID(dev.productName(), streamID)
 	s.mu.Lock()
-	st := s.streams[streamID]
+	st := s.streams[key]
 	if st == nil {
 		s.mu.Unlock()
 		return
@@ -922,7 +973,7 @@ func (s *server) handleStreamClose(dev *device, streamID string) {
 		s.mu.Unlock()
 		return
 	}
-	delete(s.streams, streamID)
+	delete(s.streams, key)
 	s.mu.Unlock()
 	if peer != nil {
 		send(peer.conn, map[string]any{"type": "stream-close", "streamId": streamID})
@@ -931,6 +982,9 @@ func (s *server) handleStreamClose(dev *device, streamID string) {
 
 // handleRevoke：一端撤销配对。中继删除配对关系、关掉两端之间的流，并通知对方。
 func (s *server) handleRevoke(dev *device, targetID string) {
+	if !validWireID(targetID) {
+		return
+	}
 	s.mu.Lock()
 	targetID = scopeID(dev.productName(), targetID)
 	key := pairKey(dev.id, targetID)

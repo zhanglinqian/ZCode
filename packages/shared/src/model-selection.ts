@@ -15,6 +15,8 @@ export const codexReasoningEffortSchema = z.enum([
 export const executionEngineSelectionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("zcode") }).strict(),
   z.object({ kind: z.literal("dsh"), modelId: z.literal("deepseek-v4-flash") }).strict(),
+  z.object({ kind: z.literal("workbuddy"), modelId: z.string().trim().min(1) }).strict(),
+  z.object({ kind: z.literal("minimax"), modelId: z.string().trim().min(1) }).strict(),
   z
     .object({
       kind: z.literal("codex"),
@@ -24,6 +26,19 @@ export const executionEngineSelectionSchema = z.discriminatedUnion("kind", [
     .strict(),
 ]);
 export type ExecutionEngineSelection = z.infer<typeof executionEngineSelectionSchema>;
+/** 非焚诀原生的执行引擎；这些引擎的模型由外部 CLI 提供，不走原生 Registry。 */
+export const externalExecutionEngineKinds = ["codex", "dsh", "workbuddy", "minimax"] as const;
+export type ExternalExecutionEngineKind = (typeof externalExecutionEngineKinds)[number];
+/** 外部引擎 Model 的 providerId；core 用它跳过只对原生 provider 有意义的恢复/压缩路径。 */
+export const externalEngineProviderIds = [
+  "codex-engine",
+  "dsh-engine",
+  "workbuddy-engine",
+  "minimax-engine",
+] as const;
+export function isExternalEngineProviderId(providerId: string): boolean {
+  return (externalEngineProviderIds as readonly string[]).includes(providerId);
+}
 
 /** 用户对后续模型执行的完整选择；不表达已经创建的 Active Model。 */
 export const modelSelectionSchema = z
