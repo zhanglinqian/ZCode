@@ -3041,6 +3041,11 @@ exceptions:
     paths:
       - packages/ui/src/settings/codex-cli/EngineQuota.tsx
     reason: 执行引擎额度展示（施工方案 §8.28）：Codex 额度窗口复用模型设置的 PlanUsageMetricCard，DSH 余额复用模型设置的金额格式化，放在既有 codex-cli 设置目录内，不新增状态 owner；接管整个 ui 未受管模块不在本次范围内。
+  - id: local-engine-status-card-unmanaged-new-file
+    rule: unmanaged-new-file
+    paths:
+      - packages/ui/src/settings/codex-cli/LocalEngineStatusCard.tsx
+    reason: 执行引擎本机状态卡（WorkBuddy / MiniMax Code，含 MiniMax 一键受管安装按钮）：从 CodexCliSettingsSection 抽出，因其已被 max-lines 门禁顶满；放在既有 codex-cli 设置目录内，不新增状态 owner；接管整个 ui 未受管模块不在本次范围内。
   - id: codex-engine-thread-binding-unmanaged-new-file
     rule: unmanaged-new-file
     paths:

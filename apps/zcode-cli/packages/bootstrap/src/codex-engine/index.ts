@@ -408,6 +408,17 @@ export {
   type AcpEngineAdapter,
 } from "./acp-client.js";
 export { createCodexModelCatalog } from "./model-catalog.js";
+export {
+  installManagedNpmPackage,
+  managedNpmBinPath,
+  managedNpmCandidate,
+  managedNpmRuntimeReady,
+  resolveNpmCommand,
+  type ManagedNpmCandidate,
+  type ManagedNpmInstallOptions,
+  type NpmCommand,
+} from "./npm-package-install.js";
+export { official, mirror, latestSource, readSource } from "./engine-source.js";
 export { resolveDshCuaMcpServers } from "./dsh-cua-server.js";
 export type {
   CodexModelCatalogOptions,

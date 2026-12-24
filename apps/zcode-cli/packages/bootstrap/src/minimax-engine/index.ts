@@ -1,7 +1,7 @@
 import { createModelId, createModelProviderId, type Model } from "@zcode/contracts";
 import type { CodexEngineOptions } from "../codex-engine/contract.js";
 import { approval, streamAcpEngine, type AcpEngineAdapter, type Rpc } from "../codex-engine/index.js";
-import { minimaxContextWindow, minimaxDataDir, miniMaxRuntimeOrThrow } from "./discover.js";
+import { minimaxContextWindow, miniMaxRuntimeOrThrow } from "./discover.js";
 
 export {
   findMcode,
@@ -12,6 +12,7 @@ export {
   readMiniMaxModelsSync,
   resolveMiniMaxRuntimeSync,
 } from "./discover.js";
+export { minimaxInstall, minimaxInstallInfo } from "./install.js";
 export { parseYamlSubset } from "./yaml.js";
 export type { LocalEngineModel, LocalEngineStatus, MiniMaxEngineContract } from "./contract.js";
 

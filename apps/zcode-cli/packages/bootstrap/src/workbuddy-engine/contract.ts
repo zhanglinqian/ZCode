@@ -1,6 +1,5 @@
 import type { CodexEngineOptions } from "../codex-engine/contract.js";
 
-/** 复用本机 CLI 的外部引擎状态：与 shared `localEngineStatus` 同形，只读发现，不下载、不安装。 */
 export interface LocalEngineModel {
   id: string;
   name: string;
@@ -9,6 +8,8 @@ export interface LocalEngineModel {
   supportsImages?: boolean;
   reasoningEfforts: string[];
 }
+
+/** WorkBuddy CLI status shared with MiniMax settings; install fields exist only when state is missing. */
 export interface LocalEngineStatus {
   state: "missing" | "installed" | "broken";
   appVersion?: string;
@@ -17,6 +18,8 @@ export interface LocalEngineStatus {
   dataDir?: string;
   defaultModelId?: string;
   models: LocalEngineModel[];
+  nodeReady?: boolean;
+  candidate?: string;
 }
 
 export interface WorkbuddyEngineContract {

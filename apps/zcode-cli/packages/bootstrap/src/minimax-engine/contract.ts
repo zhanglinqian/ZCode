@@ -1,6 +1,6 @@
 import type { CodexEngineOptions } from "../codex-engine/contract.js";
 
-/** 复用本机 CLI 的外部引擎状态：与 shared `localEngineStatus` 同形，只读发现，不下载、不安装。 */
+/** MiniMax CLI status; installation candidate fields are populated only while the CLI is missing. */
 export interface LocalEngineModel {
   id: string;
   name: string;
@@ -17,6 +17,8 @@ export interface LocalEngineStatus {
   dataDir?: string;
   defaultModelId?: string;
   models: LocalEngineModel[];
+  nodeReady?: boolean;
+  candidate?: string;
 }
 
 export interface MiniMaxEngineContract {

@@ -1,6 +1,6 @@
 # 焚诀 WorkBuddy 与 MiniMax Code 执行引擎接入方案
 
-> 2026-12-24 · 已实施、未发版、真机未验 · 施工分支 `feat/20261223-workbuddy-minimax-engines`（基于 `3711750e`，worktree `ZCode-engines`）。§4 决策按默认值实施；§3.3 已回填 2026-12-23 的握手实测；实施记录见 §9。是[统一执行引擎管理施工方案](./焚诀统一执行引擎管理施工方案.md)的扩展立项（登记于其 §8.29），不改 P1–P9 的状态。调研依据：个人知识库《2026-12-23-技术调研-WorkBuddy与Trae外部调用能力.md》（不入仓）+ MiniMax Code 官方文档 `https://code.minimax.cn/docs/cli/`。§4 的决策尚未由用户确认，按推荐默认值书写。
+> 2026-12-24 · 已实施、已真实 npm 验证安装、未发版、真机未验 · 施工分支 `feat/20261223-workbuddy-minimax-engines`（基于 `3711750e`，worktree `ZCode-engines`）。§4 决策按默认值实施；§3.3 已回填 2026-12-23 的握手实测；实施记录见 §9。是[统一执行引擎管理施工方案](./焚诀统一执行引擎管理施工方案.md)的扩展立项（登记于其 §8.29），不改 P1–P9 的状态。调研依据：个人知识库《2026-12-23-技术调研-WorkBuddy与Trae外部调用能力.md》（不入仓）+ MiniMax Code 官方文档 `https://code.minimax.cn/docs/cli/`。§4 其余决策按推荐默认值记录。**2026-12-24 用户明确要求所有第三方执行引擎都支持一键安装：Codex / DSH 沿用既有受管入口；WorkBuddy / MiniMax 使用专属 npm 受管前缀，见 §4.1 / §4.2。**
 
 ## 1. 背景与结论
 
@@ -105,15 +105,16 @@
 | --- | --- | --- | --- |
 | 首期边界 | 文本 + 工具调用 + 审批（一次允许/拒绝） | 思考强度、Plan 模式、配对设备、CUA、额度 | 思考强度取决于 ACP 是否暴露 effort 选项；Pairing/CUA/额度各自独立立项 |
 | 会话续接 | 不做：每回合一个 ACP 子进程，历史拼接文本随 prompt 发送（同 `dsh-acp.ts`），SessionStore 仍是唯一历史事实源 | 用 ACP `session/load` 或 `mcode --session` 续接 | 续接需验证官方会话目录归属与隔离，首期不做 |
+| 安装入口 | **所有第三方引擎都可从缺失态一键安装**：Codex / DSH 沿用既有受管安装；Codex missing settings 自动读取 candidate；MiniMax / WorkBuddy 使用 registry 包装进引擎专属前缀。UI 只发安装命令，CLI management 是唯一安装状态所有者；同版本 package+prefix 并发合并，不同版本串行 | 手动按各官方文档安装 | 原生 ZCode CLI 不属于第三方引擎，不增加安装入口 |
 
 ### 4.2 各引擎差异
 
 | 引擎 | 决策 | 默认（推荐） | 备选 |
 | --- | --- | --- | --- |
-| WorkBuddy | 运行时来源 | 复用本机 WorkBuddy.app 内置 CLI，不下载 | 受管安装 npm 2.191.6（含 `codebuddy-acp-server`）到 `Fen Jue Tools` |
+| WorkBuddy | 运行时来源 | **2026-12-24 用户决策（替代原默认）**：检测不到 WorkBuddy.app / 显式 CLI 时设置页提供一键受管安装；npm 包 `@tencent-ai/codebuddy-code`（registry candidate，当前 latest 2.191.6）安装到焚诀专属前缀 `Fen Jue Tools/workbuddy-cli` 或数据根 `workbuddy-runtimes/workbuddy-cli`，不碰用户全局 npm；安装后验证 `codebuddy --version`。官方 npm 包当前 tarball 约 300 MB，按钮旁提示下载量级 | 手动安装 WorkBuddy.app（仍优先使用 App 内置 CLI） |
 | WorkBuddy | 模型范围 | 仅 `~/.workbuddy/models.json` 的 `custom-local:*` | 另接 WorkBuddy 账号官方模型（依赖 App 注入的网关凭据，外部拿不到） |
 | WorkBuddy | 路径探测 | 自动探测 + `FENJUE_WORKBUDDY_CLI` 覆盖 | 设置页手动指定 .app（新增 UI） |
-| MiniMax | 运行时来源 | 使用用户已安装的 `mcode`（PATH 或 `FENJUE_MCODE_BIN` 覆盖）；本机当前**未安装**，设置页显示未安装并提示按官方文档安装，**不自动下载、不擅自安装** | 受管安装 npm `@minimax-ai/code` 到 `Fen Jue Tools`（需新增下载/验签/版本锁，工作量接近再做一个 DSH） |
+| MiniMax | 运行时来源 | 检测不到 `mcode` 时设置页提供一键受管安装：用运行时 Node 自带 npm 把 `@minimax-ai/code` 装进焚诀自有前缀（打包版 `Fen Jue Tools/minimax-code`，否则数据根 `minimax-runtimes/minimax-code`），不碰用户全局 npm；registry 跟随下载源设置；发现层优先命中受管 bin。仍不读 `auth/`、不改 `config.yaml`；安装后登录仍需用户执行 `mcode login` | 手动执行官方安装命令（安装按钮不可用时的兜底文案） |
 | MiniMax | 配置与登录 | 复用 `~/.minimax`（或 `MINIMAX_DATA_DIR`）：登录、Provider、`config.yaml` 全由用户预先完成；焚诀不触发 `mcode login`、不读 `auth/`、不改 `config.yaml` | 专用 profile（`mcode acp --profile fenjue`） |
 | MiniMax | 模型目录 | 读 `<data-dir>/config.yaml` 的 `provider.*.models`（只取 id/名/limit/能力，不取凭据）作为下拉；解析失败回退 `defaultModel` 单模型 | 只支持 `defaultModel` 单模型；或解析 `mcode provider list --json` |
 | MiniMax | 协议入口 | `mcode acp`（标准 ACP，走统一骨架） | `mcode exec --output-format stream-json`（无头事件流，但无工具审批能力，需受限执行） |
@@ -170,7 +171,7 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| `discover.ts` | 定位 WorkBuddy.app：`FENJUE_WORKBUDDY_CLI` → Spotlight `kMDItemCFBundleIdentifier == com.tencent.workbuddy.mac` → `/Applications`、`~/Applications`、`/Volumes/*/Applications`；读 Info.plist 版本、`--version`（缓存）、解析 `models.json`（不读 `apiKey`） |
+| `discover.ts` | 定位显式 CLI → 焚诀受管 npm bin → WorkBuddy.app 内置 `codebuddy`（再走固定目录 / Spotlight）；读 App / CLI 版本（缓存）、解析 `models.json`（不读 `apiKey`）。同目录 `install.ts` 适配共用 npm installer，包为 `@tencent-ai/codebuddy-code` |
 | `acp.ts` | 适配器：`spawn(node, [cli, "--acp"])`，env 带三个环境变量且 HOME 不隔离；`session/new` 的模型校验按 §6.0 实测格式 |
 | `index.ts` | `createWorkBuddyEngineModel`：providerId `workbuddy-engine`，`contextWindow` 取 `maxInputTokens`，`reasoningLevel` 取 `supportedEfforts` 或模型默认 |
 | `contract.ts`、`module.ts`、`CONTRACT.md` | 模块契约与清单；`architecture-policy.yaml` 登记受管模块 `cli-workbuddy-engine`（requires shared、zcode-cli、cli-codex-engine） |
@@ -193,7 +194,7 @@
 ### 6.5 UI
 
 - `packages/ui/src/v4/SessionPane.tsx`：`ExecutionEngineSelect` 增加 workbuddy 与 minimax 选项及各自可用性（来自 `settings`）；`switchExecutionEngine` 构造 `{ kind, modelId }`；模型控件用 `settings` 返回的目录做下拉（默认 `defaultModel` 或第一项，记住上次选择）；失败原因映射新增 `chat.engine.workbuddyUnavailable`、`chat.engine.minimaxUnavailable`。
-- `packages/ui/src/settings/codex-cli/CodexCliSettingsSection.tsx`：`engines` 数组增加 `workbuddy`、`minimax`（均仅本机）；面板显示状态、版本、路径、模型数与「重新检测」；MiniMax 未安装时显示官方安装说明（不自动安装）。
+- `packages/ui/src/settings/codex-cli/CodexCliSettingsSection.tsx`：`engines` 数组增加 `workbuddy`、`minimax`（均仅本机）；面板显示状态、版本、路径、模型数与「重新检测」；WorkBuddy / MiniMax missing 且 `nodeReady` 时显示一键安装按钮；候选版本已取到时显示版本，未取到时点击后重查 registry；缺 Node/npm 时显示前置要求。
 - `packages/ui/src/hooks/useCodexManagement.ts`：按需增加 `workbuddyRefresh` / `minimaxRefresh` 动作。
 - i18n `zh-CN.ts` / `en-US.ts`：引擎名「WorkBuddy CLI」「MiniMax Code」、不可用提示、设置页文案。
 - 新增 UI 文件在 `architecture-policy.yaml` 登记 `unmanaged-new-file`。
@@ -251,11 +252,14 @@ sequenceDiagram
 - **shared**：`executionEngineSelectionSchema` 增加 `workbuddy` / `minimax`（`modelId` 自由字符串）；`codexManagementResultSchema.settings` 增加可选 `workbuddy` / `minimax`（`localEngineStatus`）；新增 `externalExecutionEngineKinds` / `isExternalEngineProviderId`；test-ids 登记两个下拉项、两个模型下拉与两个设置卡片。
 - **core**：`AgentRuntimeDeps.executionEngineModelFactory` 联合改为 `ExternalExecutionEngineKind`；切换不可用按引擎给 `engine.workbuddyUnavailable` / `engine.minimaxUnavailable`（Codex/DSH 沿用 `engine.codexUnavailable` 与原文案）；`model.ts` / `turn-model-step.ts` 的外部 provider 判断改用 `isExternalEngineProviderId`。
 - **bootstrap**：`codex-engine` 新增 `approval.ts`（从 index 抽出并参数化引擎标签 / toolName / ruleId，DSH/Codex 行为不变）与 `acp-client.ts`（标准 ACP 回合客户端：promise 化的 JSON-RPC、按 kind 选权限选项、取消即停吐事件、断连先于中止报错、`acpChildEnv` 白名单、`resolveAcpNode` 覆盖→非 Electron 自身→mise、`scriptCommand` 识别 node 脚本）。新增受管模块 `cli-workbuddy-engine`（discover：App 路径 / Spotlight / 显式覆盖、`models.json` 只读并删除 `apiKey`）与 `cli-minimax-engine`（discover：PATH / 常见前缀找 `mcode`、YAML 子集解析 `config.yaml` 的 provider/models/variants、默认模型带 `#thinking`）。`create-app.ts` 改显式分支；`v4-bridge.manageCodex` 的 `settings` 结果合并两引擎状态，任一失败只降级自身。`architecture-policy.yaml` 登记两个模块。
-- **UI**：`ExecutionEngineSelect` 增加 WorkBuddy CLI / MiniMax Code 选项（仅本机且已安装）；`settings` 一次刷新三引擎状态；模型下拉复用 `ModelConfigSelect`（目录来自 settings，默认取引擎默认模型）；错误映射新增两条；设置页新增两张状态卡（版本 / 路径 / 模型数 / 重新检测，不提供安装）；i18n 中英；草稿/提交/Composer 的「外部引擎」判断改为 `kind !== "zcode"`。
+- **UI**：`ExecutionEngineSelect` 增加 WorkBuddy CLI / MiniMax Code 选项（仅本机且已安装）；`settings` 一次刷新三引擎状态；模型下拉复用 `ModelConfigSelect`（目录来自 settings，默认取引擎默认模型）；错误映射新增两条；设置页新增两张状态卡（版本 / 路径 / 模型数 / 重新检测；WorkBuddy / MiniMax 检测不到且 `nodeReady` 时显示一键安装按钮；有 `candidate` 时显示版本，否则点击后重查 registry；装完自动刷新状态；WorkBuddy 按钮提示主包约 300 MB）；i18n 中英；草稿/提交/Composer 的「外部引擎」判断改为 `kind !== "zcode"`。
+- **MiniMax 一键受管安装（2026-12-24 第二轮）**：用户要求检测不到时提供安装按钮。shared 新增 `{action:"minimaxInstall", version?}` 与 `minimax.nodeReady/candidate`；bootstrap 安装进 MiniMax 专属 npm 前缀，安装后校验版本；UI missing 卡显示按钮。此轮最初仍保留 WorkBuddy App 引导，已被用户后续「所有第三方执行引擎都要支持一键安装」覆盖，WorkBuddy 方案见下一条实施记录。
 - **回归**：`acp-client` 11/11、`workbuddy-discover` 5/5、`minimax-discover` 5/5、`local-engine-settings` 2/2（settings 合成两引擎状态、凭据不泄露）、core `execution-engine-persistence` 13/13（新增两引擎切换、持久化、冷恢复与错误码）；`pnpm typecheck` 0 错误；`pnpm lint` 通过；`pnpm architecture:check --changed` OK；CLI lint 仅剩基线既有的 `conversation-topic-publisher.ts` max-lines（本次未改该文件）。DSH/Codex 引擎与网关回归：25 个文件 801 条通过，仅 `v4-cold-resume` 的 2 条 CX06「撤下原生 Provider 后冷启动续聊」失败，与基线 `3711750e` 相同（主检出复现）。
 - **真实数据核验（2026-12-24 续）**：在 worktree 用脚本直接调用发现层读真实 WorkBuddy.app 与 `~/.minimax/config.yaml`，逐条比对 ACP 实测的 modelId：WorkBuddy 19 个 `custom-local:*` 完全一致（`installed`、App 5.6.2、CLI 2.147.0）；MiniMax 5 个 ID 完全一致。核验抓出两处缺陷并修正：① minimax 变体展开原按「有 `variants` 就展开」产出 8 个 ID（真实配置四个模型都带 variants），`configure()` 会在回合前抛 `model unavailable`——改为仅 `thinking_config.mode === "switchable"` 展开，`forced_on` 保留裸 ID，`whitelist` 不过滤；② workbuddy `cachedVersion` 漏传 `--version`，真实状态被误报成 `broken`——补参数，并把两处假 CLI 夹具改成只在收到 `--version` 时输出版本。两处规则写入对应 `CONTRACT.md`。
 - **v4-gateway CAS 回执**：新增 `switchExecutionEngine` 切到 workbuddy / minimax 两条用例——CAS 通过返回 `accepted` 且 `revisionAtDecision` 等于快照 revision、runtime 收到 `receipt` 回调并产出 `v4/command_fact`（`source: config`）；同 commandId 重试返回 `duplicate` 不二次执行；过期 `baseRevision` 返回 `proto.staleRevision` 不执行。
-- **未验**：真机设置页检测、切引擎、真实对话（消耗额度，需先征得同意）、工具审批卡片、取消、`mcode` 本机仍未安装（用临时目录 `npm install @minimax-ai/code@0.9.2` 做的握手）。
+- **第三方引擎一键安装（2026-12-24 用户补充‘所有的第三方执行引擎都要支持一键安装’）**：WorkBuddy 官方 npm 包 `@tencent-ai/codebuddy-code@2.191.6` 已核对 `bin.codebuddy` / `codebuddy-acp-server`、无自身 scripts、tarball 299,937,123 bytes（约 300 MB）；与 MiniMax 共用 npm 安装底层，分别装到引擎专属前缀。**真实 npm 安装已验证（2026-12-24，临时前缀）**：MiniMax 0.9.2 4.4s、WorkBuddy 2.191.6 17.6s 均装成功，`minimaxStatus` / `workbuddyStatus` 均 `installed` 且版本匹配，staging 无残留。验证抓出一处只有真实 npm 才暴露的缺陷：npm `-g --prefix` 的模块目录在 POSIX 是 `<prefix>/lib/node_modules`、Windows 是 `<prefix>/node_modules`，原 `managedNpmBinPath` 与全部假 npm 夹具都按 `<prefix>/node_modules` 写，单测全绿但真实安装必失败——已修函数并同步 4 个测试夹具。WorkBuddy npm 版 ACP 握手已实测（2026-12-24，临时目录隔离数据）：两个真实安装的 CLI `initialize` 均返回 `protocolVersion:1`（workbuddy npm 版 4 种登录方式、mcode 返回 `agentInfo:minimax-code`）；隔离目录无登录态时 `session/new` 被官方 CLI 以 `Authentication required` 拒绝（mcode 报 `Run mcode login`），与「安装后需登录」的合同一致；不对真实数据目录跑 `session/new`，避免在用户会话列表留记录。
+- **全部第三方引擎一键安装补齐（2026-12-24）**：shared 新增 `workbuddyInstall`，`settings.workbuddy` 扩展 `nodeReady/candidate`；`codex-engine/npm-package-install.ts` 新增通用 registry candidate、同 Node/npm 探测、并发串行和暂存目录验证后原子发布；WorkBuddy `install.ts` 用 `@tencent-ai/codebuddy-code` 的 `bin/codebuddy` 作为 JS 入口，专属前缀 `workbuddy-cli`，发现优先级为显式 CLI → 有效显式 App → 受管包 → 自动 App / Spotlight；Minimax wrapper 改复用通用 installer，两个模块各自持有 package/version/prefix/Node 约束。v4 action 装完复读 settings；共用 LocalEngineStatusCard 对两者显示安装/错误/Node 前置提示，WorkBuddy 另标主包约 300 MB。Codex missing settings 自动附带下载源候选版本，打开设置即显示安装按钮；DSH 沿用静态候选的一键安装入口。测试：WorkBuddy install 4 条（candidate/Node 前置、受管安装发现、版本验证失败不发布、install action 可省略 version），MiniMax install 5 条适配暂存目录，local-engine-settings 3 条覆盖 workbuddyInstall action；`codex-missing-candidate` 2 条覆盖 missing settings 自动返回 candidate 与 registry 离线降级；`npm-package-install` 5 条覆盖 registry 镜像→官方回退、official 只试一次且失败不发布 staging、同版本并发合并、非法版本/前缀拒绝、bin 路径越界拒绝。相关 10 个文件 171/171 过。**E2E 边界（2026-12-24 实跑）**：pending `settings/general/.../codex-cli.test.ts` 新增三段断言——WorkBuddy / MiniMax 卡 missing 时「有安装按钮或 Node 前置说明」、Codex 安装按钮出现时须可用且带版本、Codex 无运行时时跳过额度状态等待——在 worktree 隔离 replay（`desktop-e2e-20261224-055024`）中全部通过；用例随后卡在既有的 Codex 账号 `data-auth` 断言（依赖 Codex 运行时，非托管 dev 构建本就不可达），属该 pending 用例的既有环境限制，不是本次改动引入。Codex missing→安装按钮的分支只在 Fen Jue 打包运行时可达（Main 注入 `ZCODE_CODEX_LICENSE_PATH`），E2E 开发构建不可达，仅由 `codex-missing-candidate` 单测覆盖。真实 npm 安装已验证（见上条）。
+- **未验**：真机设置页检测、切引擎、真实对话（消耗额度，需先征得同意）、工具审批卡片、取消；设置页真实点击（已用真实 npm 在临时前缀验证安装器本体与两个 npm CLI 的 ACP 握手，但未在打包应用里点按钮）。
 
 ## 10. 风险与不做
 

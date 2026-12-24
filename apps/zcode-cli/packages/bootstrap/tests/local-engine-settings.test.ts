@@ -48,15 +48,52 @@ async function fakeMcode(root: string, version: string) {
   return { bin, cli };
 }
 
+async function fakeManagedWorkbuddyNpm(root: string) {
+  const bin = join(root, "fake-npm-bin");
+  await mkdir(bin, { recursive: true });
+  const npm = join(bin, "npm");
+  await writeFile(
+    npm,
+    `#!/usr/bin/env node
+const argv = process.argv.slice(2);
+if (argv.includes("--version")) {
+  process.stdout.write("10.0.0\\n");
+  process.exit(0);
+}
+const prefix = argv[argv.indexOf("--prefix") + 1];
+const fs = await import("node:fs/promises");
+const path = await import("node:path");
+const dir = path.join(prefix, process.platform === "win32" ? "node_modules" : path.join("lib", "node_modules"), "@tencent-ai", "codebuddy-code", "bin");
+await fs.mkdir(dir, { recursive: true });
+const cli = path.join(dir, "codebuddy");
+const body = [
+  "#!/usr/bin/env node",
+  "if (!process.argv.includes('--version')) process.exit(2);",
+  "process.stdout.write('2.191.6' + String.fromCharCode(10));",
+  "",
+].join("\\n");
+await fs.writeFile(cli, body);
+await fs.chmod(cli, 0o755);
+`,
+  );
+  await chmod(npm, 0o755);
+  return npm;
+}
+
 beforeEach(async () => {
   tempRoot = await mkdtemp(join(tmpdir(), "local-engine-settings-"));
   store = await createSqliteSessionStore({ dbPath: join(tempRoot, "sessions.db") });
   for (const key of [
+    "ZCODE_FENJUE_TOOLS_ROOT",
+    "ZCODE_DATA_BASE_DIR",
     "FENJUE_WORKBUDDY_APP",
     "FENJUE_WORKBUDDY_CLI",
     "FENJUE_WORKBUDDY_NODE",
+    "FENJUE_WORKBUDDY_CANDIDATE",
+    "FENJUE_WORKBUDDY_NPM",
     "FENJUE_MCODE_BIN",
     "FENJUE_MCODE_NODE",
+    "FENJUE_MCODE_CANDIDATE",
     "MINIMAX_DATA_DIR",
     "MAVIS_DATA_DIR",
     "CODEBUDDY_CONFIG_DIR",
@@ -64,12 +101,18 @@ beforeEach(async () => {
   ]) {
     savedEnv[key] = process.env[key];
   }
-  // 两个引擎都显式指向不存在的路径：既不回落 Spotlight / PATH，也不碰本机真实安装。
+  // 所有受管安装前缀与数据根都钉进临时目录，防止测试触碰用户安装。
+  process.env.ZCODE_FENJUE_TOOLS_ROOT = tempRoot;
   process.env.FENJUE_WORKBUDDY_APP = join(tempRoot, "missing-app");
   process.env.FENJUE_WORKBUDDY_CLI = "";
   process.env.FENJUE_WORKBUDDY_NODE = "";
+  // 一键安装的 registry 探测不进测试：settings 断言不能依赖外网。
+  process.env.FENJUE_WORKBUDDY_CANDIDATE = "0";
+  process.env.FENJUE_WORKBUDDY_NPM = "";
   process.env.FENJUE_MCODE_BIN = join(tempRoot, "missing-mcode");
   process.env.FENJUE_MCODE_NODE = "";
+  // 一键安装的 registry 探测不进测试：settings 断言不能依赖外网。
+  process.env.FENJUE_MCODE_CANDIDATE = "0";
   delete process.env.MINIMAX_DATA_DIR;
   delete process.env.MAVIS_DATA_DIR;
 });
@@ -109,6 +152,9 @@ it("settings 合并两个本机引擎状态；检测不到时为 missing 且不�
   if (result.kind !== "settings") return;
   expect(result.workbuddy?.state).toBe("missing");
   expect(result.minimax?.state).toBe("missing");
+  // 一键安装能力随 missing 状态带回：nodeReady 是布尔，candidate 关闭探测时留空。
+  expect(typeof result.workbuddy?.nodeReady).toBe("boolean");
+  expect(typeof result.minimax?.nodeReady).toBe("boolean");
   expect(result.source).toBeDefined();
   expect(result.dsh).toBeDefined();
 });
@@ -160,4 +206,18 @@ it("settings 带回两个引擎的版本、路径与模型目录", async () => {
     defaultModelId: "minimax/MiniMax-M3",
   });
   expect(JSON.stringify(result)).not.toContain("SECRET");
+});
+
+it("workbuddyInstall action uses the managed prefix and returns refreshed settings", async () => {
+  const npm = await fakeManagedWorkbuddyNpm(tempRoot);
+  process.env.FENJUE_WORKBUDDY_NPM = npm;
+  const gateway = makeGateway();
+  const result = await gateway.manageCodex({ action: "workbuddyInstall", version: "2.191.6" });
+  expect(result.kind).toBe("settings");
+  if (result.kind !== "settings") return;
+  expect(result.workbuddy).toMatchObject({ state: "installed", cliVersion: "2.191.6" });
+  const modulesRoot = process.platform === "win32" ? "node_modules" : join("lib", "node_modules");
+  expect(result.workbuddy?.path).toContain(
+    join("workbuddy-cli", modulesRoot, "@tencent-ai", "codebuddy-code", "bin", "codebuddy"),
+  );
 });

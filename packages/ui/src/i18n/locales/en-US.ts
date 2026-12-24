@@ -4428,12 +4428,25 @@ const enUS: Record<string, string> = {
   "settings.codex.dshBroken": "Unable to verify the installed version",
   "settings.codex.dshNode": "Requires standalone Node.js ^24.22.3 or >=26.13.1.",
   "settings.codex.dshInstall": "Install prerelease",
-  "settings.codex.workbuddyMissing": "WorkBuddy was not detected. Install WorkBuddy or point FENJUE_WORKBUDDY_CLI at its bundled codebuddy CLI. Fen Jue never downloads it.",
-  "settings.codex.minimaxMissing": "mcode was not detected. Install MiniMax Code per the official docs (npm install -g @minimax-ai/code) and run mcode login. Fen Jue never downloads it.",
+  "settings.codex.workbuddyMissing":
+    "WorkBuddy CLI was not detected. Install CodeBuddy CLI with one click (about 300 MB for the main package; dependencies may add more), or install WorkBuddy App to use its bundled CLI.",
+  "settings.codex.minimaxMissing":
+    "mcode was not detected. Install it with one click into a Fen Jue-managed prefix; run mcode login afterwards.",
+  "settings.codex.localEngineInstall": "Install",
+  "settings.codex.localEngineInstalling": "Installing execution engine…",
+  "settings.codex.externalEngineInstallFailed":
+    "Installation failed. Check the network and download source settings, or install manually per the official docs.",
+  "settings.codex.workbuddyNodeMissing":
+    "One-click install requires an available Node.js runtime with its matching npm.",
+  "settings.codex.workbuddyDownloadHint":
+    "The official npm package is about 300 MB; dependencies add to the download.",
+  "settings.codex.minimaxNodeMissing":
+    "One-click install requires Node.js 22.19+/24–26 with its bundled npm (install via mise).",
   "settings.codex.localEngineUnsupported": "This Host cannot report the engine status.",
   "settings.codex.localEngineBroken": "The engine CLI cannot run. Check the installation and that Node.js is available.",
   "settings.codex.localEngineRefresh": "Detect again",
-  "settings.codex.localEngineModels": "{count} models available, default {name}",  "settings.codex.overview": "Manage engine installations, versions and download sources.",
+  "settings.codex.localEngineModels": "{count} models available, default {name}",
+  "settings.codex.overview": "Manage engine installations, versions and download sources.",
   "settings.codex.quota": "Usage limits",
   "settings.codex.refreshQuota": "Refresh limits",
   "settings.codex.quotaUnavailable": "No usage limits are available for this account, or it is not signed in.",

@@ -59,6 +59,7 @@ function env(overrides: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     FENJUE_WORKBUDDY_CLI: "",
     FENJUE_WORKBUDDY_APP: "",
     FENJUE_WORKBUDDY_NODE: "",
+    FENJUE_WORKBUDDY_CANDIDATE: "0",
     ...overrides,
   };
 }
