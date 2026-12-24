@@ -10,6 +10,12 @@ import {
   runCliVersion,
   scriptCommand,
 } from "../codex-engine/index.js";
+import { workbuddyInstallInfo, workbuddyManagedCliPath } from "./install.js";
+export {
+  workbuddyInstallInfo,
+  workbuddyInstallPrefix,
+  workbuddyManagedCliPath,
+} from "./install.js";
 import type { LocalEngineModel, LocalEngineStatus } from "./contract.js";
 
 /**
@@ -97,17 +103,36 @@ export function resolveWorkbuddyRuntimeSync(
   env: NodeJS.ProcessEnv = process.env,
 ): { runtime: WorkbuddyRuntime; cliPath: string; appPath?: string } | undefined {
   const configDir = workbuddyConfigDir(env);
-  const explicit = env.FENJUE_WORKBUDDY_CLI?.trim();
+  const explicitCli = env.FENJUE_WORKBUDDY_CLI?.trim();
+  const explicitApp = env.FENJUE_WORKBUDDY_APP?.trim();
   let appPath: string | undefined;
   let cliPath: string | undefined;
-  if (explicit && isAbsolute(explicit)) cliPath = explicit;
-  else
+  if (explicitCli) {
+    if (isAbsolute(explicitCli)) cliPath = explicitCli;
+  } else if (explicitApp) {
     appPath = appCandidates(env).find((candidate) =>
       existsSync(join(candidate, "Contents", "Info.plist")),
     );
-  if (!cliPath && appPath) cliPath = workbuddyCliPath(appPath);
+    if (appPath) cliPath = workbuddyCliPath(appPath);
+    if (!cliPath || !existsSync(cliPath)) {
+      const managed = workbuddyManagedCliPath(env);
+      if (existsSync(managed)) {
+        appPath = undefined;
+        cliPath = managed;
+      }
+    }
+  } else {
+    const managed = workbuddyManagedCliPath(env);
+    if (existsSync(managed)) cliPath = managed;
+    else {
+      appPath = appCandidates(env).find((candidate) =>
+        existsSync(join(candidate, "Contents", "Info.plist")),
+      );
+      if (appPath) cliPath = workbuddyCliPath(appPath);
+    }
+  }
   if (!cliPath || !existsSync(cliPath)) return undefined;
-  const node = resolveAcpNode({ override: env.FENJUE_WORKBUDDY_NODE });
+  const node = resolveAcpNode({ override: env.FENJUE_WORKBUDDY_NODE, env });
   const { command, args } = scriptCommand(cliPath, node);
   return {
     runtime: { command, args, configDir, env: acpChildEnv(env) },
@@ -202,7 +227,7 @@ export async function workbuddyStatus(
   const models = readWorkbuddyModelsSync(configDir);
   const resolved = await resolveWorkbuddyRuntime(env);
   const base = { dataDir: configDir, models, defaultModelId: models[0]?.id };
-  if (!resolved) return { ...base, state: "missing" };
+  if (!resolved) return { ...base, state: "missing", ...(await workbuddyInstallInfo(env)) };
   const { runtime, cliPath, appPath } = resolved;
   const extra = {
     path: cliPath,

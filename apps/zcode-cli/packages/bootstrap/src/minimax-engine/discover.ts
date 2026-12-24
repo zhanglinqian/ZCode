@@ -7,6 +7,8 @@ import {
   runCliVersion,
   scriptCommand,
 } from "../codex-engine/index.js";
+import { minimaxInstallInfo, minimaxManagedCliPath, mcodeNodeSatisfies } from "./install.js";
+export { mcodeNodeSatisfies, minimaxInstallPrefix, minimaxManagedCliPath } from "./install.js";
 import type { LocalEngineModel, LocalEngineStatus } from "./contract.js";
 import { parseYamlSubset, type YamlValue } from "./yaml.js";
 
@@ -17,15 +19,6 @@ import { parseYamlSubset, type YamlValue } from "./yaml.js";
  */
 export function minimaxDataDir(env: NodeJS.ProcessEnv = process.env): string {
   return env.MINIMAX_DATA_DIR?.trim() || env.MAVIS_DATA_DIR?.trim() || join(homedir(), ".minimax");
-}
-
-/** 官方 engines：Node >=22.19 <23 || >=24 <27。 */
-export function mcodeNodeSatisfies(version: string): boolean {
-  const match = /^v?(\d+)\.(\d+)/u.exec(version);
-  if (!match) return false;
-  const major = Number.parseInt(match[1], 10);
-  const minor = Number.parseInt(match[2], 10);
-  return (major === 22 && minor >= 19) || (major >= 24 && major <= 26);
 }
 
 function isExecutable(path: string): boolean {
@@ -39,6 +32,9 @@ function isExecutable(path: string): boolean {
 export function findMcode(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const override = env.FENJUE_MCODE_BIN?.trim();
   if (override) return isAbsolute(override) && existsSync(override) ? override : undefined;
+  // Managed installs point at the package JS entry so Windows does not need a `.cmd` shim.
+  const managed = minimaxManagedCliPath(env);
+  if (existsSync(managed)) return managed;
   const names = process.platform === "win32" ? ["mcode.cmd", "mcode.exe", "mcode"] : ["mcode"];
   const directories = [
     ...(env.PATH ?? "").split(delimiter),
@@ -219,14 +215,22 @@ function mtimeOf(path: string): number {
 }
 
 const versionCache = new Map<string, { value: string; at: number }>();
+/**
+ * 一键安装可用性：nodeReady=能否找到满足官方 engines 的 Node 与配套 npm；
+ * candidate=registry 最新版本（网络失败时留空，只影响按钮文案，不报错）。
+ * install 注入点仅供测试使用，生产走默认探测。实现与并发防护在 install.ts。
+ */
+export { minimaxCandidate, minimaxInstallInfo } from "./install.js";
+
 export async function minimaxStatus(
   env: NodeJS.ProcessEnv = process.env,
-): Promise<LocalEngineStatus> {
+  install?: { candidate?: Promise<{ version?: string }> },
+): Promise<LocalEngineStatus & { nodeReady?: boolean; candidate?: string }> {
   const dataDir = minimaxDataDir(env);
   const { models, defaultModelId } = readMiniMaxModelsSync(dataDir);
   const resolved = resolveMiniMaxRuntimeSync(env);
   const base = { dataDir, models, defaultModelId };
-  if (!resolved) return { ...base, state: "missing" };
+  if (!resolved) return { ...base, state: "missing", ...(await minimaxInstallInfo(env, install)) };
   const { runtime, cliPath } = resolved;
   // 缓存键带 CLI 文件的 mtime：升级或替换后必须重新读版本，不能沿用旧结果。
   const key = `${runtime.args.join(" ")}@${runtime.command}@${mtimeOf(cliPath)}`;

@@ -153,19 +153,25 @@ export async function manageEngineSettings(
       rollback: !!current && (!!previous || bundle),
       migration: managed && bundle && !current,
     } as const;
-    if (params.action !== "candidate") return state;
-    const { value, mirrorOnly } = await latestSource(source, "@openai/codex");
-    if (
-      !value ||
-      typeof value !== "object" ||
-      !("name" in value) ||
-      value.name !== "@openai/codex" ||
-      !("version" in value) ||
-      typeof value.version !== "string" ||
-      !["0.178.0", "0.179.0"].includes(value.version)
-    )
-      return { kind: "error", reason: "registry" };
-    return { ...state, candidate: value.version, mirrorOnly };
+    if (params.action !== "candidate" && !state.missing) return state;
+    try {
+      const { value, mirrorOnly } = await latestSource(source, "@openai/codex");
+      if (
+        !value ||
+        typeof value !== "object" ||
+        !("name" in value) ||
+        value.name !== "@openai/codex" ||
+        !("version" in value) ||
+        typeof value.version !== "string" ||
+        !["0.178.0", "0.179.0"].includes(value.version)
+      )
+        return params.action === "candidate" ? { kind: "error", reason: "registry" } : state;
+      return { ...state, candidate: value.version, mirrorOnly };
+    } catch {
+      // Missing state should remain visible when registry lookup fails; the explicit check action still reports the error.
+      if (params.action === "candidate") return { kind: "error", reason: "registry" };
+      return state;
+    }
   } catch {
     return { kind: "error", reason: "registry" };
   }

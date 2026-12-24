@@ -11,6 +11,7 @@ export {
   workbuddyStatus,
 } from "./discover.js";
 export type { LocalEngineModel, LocalEngineStatus, WorkbuddyEngineContract } from "./contract.js";
+export { workbuddyInstall } from "./install.js";
 
 const adapter: AcpEngineAdapter = {
   label: "WorkBuddy CLI",

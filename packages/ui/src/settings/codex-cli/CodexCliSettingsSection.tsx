@@ -27,57 +27,7 @@ import {
   SettingsDetailCardHeader,
 } from "@/settings/SettingsDetailCard.js";
 import { CodexQuotaSection, DshQuotaSection } from "./EngineQuota.js";
-
-type LocalEngineStatusView = NonNullable<
-  Extract<CodexManagementResult, { kind: "settings" }>["workbuddy"]
->;
-
-/** 复用本机 CLI 的引擎（WorkBuddy / MiniMax Code）：只展示检测到的版本、路径与模型数，不提供安装。 */
-function LocalEngineStatusCard({
-  testId,
-  status,
-  missingHint,
-  onRefresh,
-}: {
-  testId: string;
-  status: LocalEngineStatusView | undefined;
-  missingHint: string;
-  onRefresh: () => void;
-}) {
-  const { intl } = useZCodeIntl();
-  const t = (key: string) => intl.formatMessage({ id: `settings.codex.${key}` });
-  const version = [status?.appVersion, status?.cliVersion].filter(Boolean).join(" · ");
-  return (
-    <SettingsDetailCard data-testid={testId} data-state={status?.state ?? "unsupported"}>
-      <SettingsDetailCardHeader
-        title={t("version")}
-        action={
-          <Button variant="ghost" size="sm" onClick={onRefresh}>
-            {t("localEngineRefresh")}
-          </Button>
-        }
-      />
-      <p>
-        {!status
-          ? t("localEngineUnsupported")
-          : status.state === "installed"
-            ? version || t("localEngineBroken")
-            : status.state === "missing"
-              ? missingHint
-              : t("localEngineBroken")}
-      </p>
-      {status?.path && <p className="break-all text-ui-sm text-foreground-subtle">{status.path}</p>}
-      {status && status.models.length > 0 && (
-        <p>
-          {intl.formatMessage(
-            { id: "settings.codex.localEngineModels" },
-            { count: status.models.length, name: status.defaultModelId ?? status.models[0]!.name },
-          )}
-        </p>
-      )}
-    </SettingsDetailCard>
-  );
-}
+import { LocalEngineStatusCard } from "./LocalEngineStatusCard.js";
 
 export function CodexCliSettingsSection() {
   const { intl } = useZCodeIntl();
@@ -351,6 +301,24 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
           status={workbuddy}
           missingHint={t("workbuddyMissing")}
           onRefresh={refreshSettings}
+          install={
+            workbuddy
+              ? {
+                  version: workbuddy.candidate,
+                  nodeReady: workbuddy.nodeReady,
+                  installing: action === "workbuddyInstall",
+                  disabled: working || !!pending || authBusy || !!dirty,
+                  failed: notice === "installFailed" && action === undefined,
+                  nodeMissingHint: t("workbuddyNodeMissing"),
+                  downloadHint: t("workbuddyDownloadHint"),
+                  onInstall: () =>
+                    void configure({
+                      action: "workbuddyInstall",
+                      ...(workbuddy.candidate ? { version: workbuddy.candidate } : {}),
+                    }),
+                }
+              : undefined
+          }
         />
       )}
       {engine === "minimax" && (
@@ -359,6 +327,23 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
           status={minimax}
           missingHint={t("minimaxMissing")}
           onRefresh={refreshSettings}
+          install={
+            minimax
+              ? {
+                  version: minimax.candidate,
+                  nodeReady: minimax.nodeReady,
+                  installing: action === "minimaxInstall",
+                  disabled: working || !!pending || authBusy || !!dirty,
+                  failed: notice === "installFailed" && action === undefined,
+                  nodeMissingHint: t("minimaxNodeMissing"),
+                  onInstall: () =>
+                    void configure({
+                      action: "minimaxInstall",
+                      ...(minimax.candidate ? { version: minimax.candidate } : {}),
+                    }),
+                }
+              : undefined
+          }
         />
       )}
       <div hidden={engine !== "codex"} className="space-y-3">
@@ -384,24 +369,22 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
               <p>
                 {t("missing")} {settings.candidate}
               </p>
-              {settings.mirrorOnly ? (
-                <p>{t("mirrorOnly")}</p>
-              ) : (
-                settings.candidate && (
-                  <Button
-                    size="sm"
-                    disabled={dirty || working || !!pending}
-                    onClick={() =>
-                      void change({
-                        action: "install",
-                        generation: settings.selection,
-                        version: settings.candidate!,
-                      })
-                    }
-                  >
-                    {t("install")} {settings.candidate}
-                  </Button>
-                )
+              {settings.mirrorOnly && <p>{t("mirrorOnly")}</p>}
+              {settings.candidate && (
+                <Button
+                  size="sm"
+                  data-testid="codex-install"
+                  disabled={dirty || working || !!pending}
+                  onClick={() =>
+                    void change({
+                      action: "install",
+                      generation: settings.selection,
+                      version: settings.candidate!,
+                    })
+                  }
+                >
+                  {t("install")} {settings.candidate}
+                </Button>
               )}
               {pending && <p role="status">{t("installing")}</p>}
             </div>

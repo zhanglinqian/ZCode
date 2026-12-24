@@ -52,7 +52,7 @@ Main 通过 ZCODE_CODEX_LICENSE_PATH 标识焚诀托管环境，构建独立保�
 
 ## P4 执行引擎设置
 
-复用 codexCli 导航标识、manageCodex 及原有账号和模型区。本机设置 → Host 本机权限校验 → CLI 查询源与安装能力、探测草稿或按期望代次保存 → 重读配置。远端仍只允许原六项。未安装与损坏分开，用户检查候选后才能首装，镜像单方结果不宣称最新。仅展示已接入能力，DSH 尚未开放。验收覆盖切换后重开、非法地址、安装与回滚可见性。
+复用 codexCli 导航标识、manageCodex 及原有账号和模型区。本机设置 → Host 本机权限校验 → CLI 查询源与安装能力、探测草稿或按期望代次保存 → 重读配置。远端仍只允许原六项。未安装与损坏分开；Codex missing settings 自动读取当前下载源的 candidate，UI 可直接安装显示版本；candidate 网络失败不阻断 settings，仍保留显式检查入口。镜像单方结果展示提示后允许安装。DSH 由固定快照提供 candidate。验收覆盖切换后重开、非法地址、安装与回滚可见性。
 
 ## P6 DSH 发行快照
 
@@ -65,3 +65,8 @@ CLI 管理器 → DSH 独立平台目录 → 已验候选写入精确 Node 与�
 ## P7 协议准入
 
 隔离 CLI 探针 → 官方 SDK 或 ACP 子进程 → 无凭据回合终态 → 关闭进程 → 同一临时数据根冷恢复。只接受本会话对应 turn/start 与 turn/end，忽略其他会话与入队回执。未验证审批与取消前不注册到可选执行引擎。探针不使用继承的账号或工作区。
+
+
+## 第三方 npm CLI 受管安装底层（WorkBuddy / MiniMax）
+
+`npm-package-install.ts` 提供共享的 Node 配套 npm 定位、registry candidate 查询和 `npm install -g --prefix` 安装；npm 全局前缀的模块目录 POSIX 是 `<prefix>/lib/node_modules`、Windows 是 `<prefix>/node_modules`，包内入口按该布局定位（2026-12-24 真实 npm 安装暴露并修正）。调用方传入 package/version/prefix/binPath 与引擎自己的 Node 约束；每个引擎模块独立持有状态与安装命令，UI 不直接操作文件系统或 npm。registry 复用 `engine-source.ts`：auto 先镜像、镜像整体失败时换官方源重试，official/custom 按配置执行。安装先写入同级 staging prefix，必须用同一 Node 验证 CLI `--version` 与目标版本一致后，才原子发布到受管 prefix；发布失败恢复旧目录，验证失败删除 staging。相同 package+prefix 的并发安装合并或串行；不同引擎使用不同前缀，不共享安装产物。Codex 与 DSH 继续使用已审归档、签名/摘要校验和 selection 管理，不经过 npm 安装器。

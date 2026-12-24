@@ -4111,8 +4111,18 @@ const zhCN: Record<string, string> = {
   "settings.codex.dshBroken": "无法验证已安装版本",
   "settings.codex.dshNode": "需要兼容的独立 Node.js（24.22.3 至 24.x 或 ≥26.13.1）。",
   "settings.codex.dshInstall": "安装预发布版",
-  "settings.codex.workbuddyMissing": "未检测到 WorkBuddy。请先安装 WorkBuddy，或用 FENJUE_WORKBUDDY_CLI 指向其内置的 codebuddy CLI。焚诀不会自动下载。",
-  "settings.codex.minimaxMissing": "未检测到 mcode。请按 MiniMax Code 官方文档安装（npm install -g @minimax-ai/code）并执行 mcode login。焚诀不会自动下载。",
+  "settings.codex.workbuddyMissing":
+    "未检测到 WorkBuddy CLI。可一键安装 CodeBuddy CLI（主包约 300 MB，依赖可能增加），或安装 WorkBuddy App 使用内置 CLI。",
+  "settings.codex.minimaxMissing":
+    "未检测到 mcode。可一键安装到焚诀专用目录；安装后需执行 mcode login 登录。",
+  "settings.codex.localEngineInstall": "一键安装",
+  "settings.codex.localEngineInstalling": "正在安装执行引擎…",
+  "settings.codex.externalEngineInstallFailed":
+    "安装失败，请检查网络与下载源设置，或按官方文档手动安装。",
+  "settings.codex.workbuddyNodeMissing": "一键安装需要可用的 Node.js 与配套 npm。",
+  "settings.codex.workbuddyDownloadHint": "官方 npm 主包约 300 MB，安装时还会下载依赖。",
+  "settings.codex.minimaxNodeMissing":
+    "一键安装需要 Node.js 22.19+/24–26 与配套 npm（可用 mise 安装）。",
   "settings.codex.localEngineUnsupported": "当前 Host 不支持该引擎的状态读取。",
   "settings.codex.localEngineBroken": "无法运行该引擎的 CLI，请检查安装是否完整以及 Node.js 是否可用。",
   "settings.codex.localEngineRefresh": "重新检测",

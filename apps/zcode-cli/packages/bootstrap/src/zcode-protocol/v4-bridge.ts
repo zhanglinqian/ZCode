@@ -49,9 +49,18 @@ import {
   mergeColdConversationEvents,
 } from "../zcode-protocol-v4/cold-event-merge.js";
 import { lookupGlobalCreateSessionCommand } from "../zcode-protocol-v4/create-session-command-fact.js";
-import { createCodexAccount, createCodexModelCatalog, readCodexVersion, readCodexQuota, readDshQuota, consumeResetCredit, changeCodexRuntime, manageEngineSettings } from "../codex-engine/index.js";
-import { workbuddyStatus } from "../workbuddy-engine/index.js";
-import { minimaxStatus } from "../minimax-engine/index.js";
+import {
+  createCodexAccount,
+  createCodexModelCatalog,
+  readCodexVersion,
+  readCodexQuota,
+  readDshQuota,
+  consumeResetCredit,
+  changeCodexRuntime,
+  manageEngineSettings,
+} from "../codex-engine/index.js";
+import { workbuddyStatus, workbuddyInstall } from "../workbuddy-engine/index.js";
+import { minimaxStatus, minimaxInstall } from "../minimax-engine/index.js";
 import type {
   V4CommandCoreHost,
   V4QueuedTurnExecution,
@@ -2064,6 +2073,23 @@ export function createConversationV4Gateway(
     getWorkspaceConfig: (workspaceId) => buildLiveWorkspaceConfigStateV4(context, workspaceId),
     getCodexModels: () => codexModelCatalog.get(),
     async manageCodex(params) {
+      // WorkBuddy / MiniMax install only writes to each engine's managed npm prefix; after install, return fresh settings.
+      if (params.action === "workbuddyInstall") {
+        try {
+          await workbuddyInstall(params.version);
+        } catch {
+          return { kind: "error", reason: "installFailed" };
+        }
+        params = { action: "settings" };
+      }
+      if (params.action === "minimaxInstall") {
+        try {
+          await minimaxInstall(params.version);
+        } catch {
+          return { kind: "error", reason: "installFailed" };
+        }
+        params = { action: "settings" };
+      }
       if (["settings","candidate","sourceSave","sourceProbe","dshInstall"].includes(params.action)) {
         const result = await manageEngineSettings(params);
         if (result.kind !== "settings") return result;
