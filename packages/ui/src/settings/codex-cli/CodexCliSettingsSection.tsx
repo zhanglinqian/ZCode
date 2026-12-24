@@ -270,6 +270,9 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
               t(dsh.state === "missing" ? "missing" : "dshBroken")
             )}
           </p>
+          {dsh?.state === "installed" && (
+            <p data-testid="dsh-model">{t("dshModel")}</p>
+          )}
           {dsh?.credential && (
             <p data-testid="dsh-credential" data-state={dsh.credential}>
               {t(

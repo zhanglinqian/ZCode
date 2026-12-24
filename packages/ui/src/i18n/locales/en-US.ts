@@ -4441,6 +4441,7 @@ const enUS: Record<string, string> = {
   "settings.codex.minimaxLoginFailed": "Sign-in failed or was canceled. Try again.",
   "settings.codex.minimaxCancel": "Cancel",
   "settings.codex.workbuddyAccount": "WorkBuddy accounts are managed by the WorkBuddy app. Fen Jue does not read or modify its sign-in state.",
+  "settings.codex.dshModel": "Current model: deepseek-v4-flash",
   "settings.codex.dshCredentialConfigured": "DeepSeek credential: configured (DEEPSEEK_API_KEY)",
   "settings.codex.dshCredentialMissing": "DeepSeek credential: not configured (set the DEEPSEEK_API_KEY environment variable)",
   "settings.codex.dshInstall": "Install prerelease",

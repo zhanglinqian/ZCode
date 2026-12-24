@@ -4124,6 +4124,7 @@ const zhCN: Record<string, string> = {
   "settings.codex.minimaxLoginFailed": "登录失败或已取消，请重试。",
   "settings.codex.minimaxCancel": "取消",
   "settings.codex.workbuddyAccount": "WorkBuddy 账号由 WorkBuddy App 管理，焚诀不读取或修改其登录状态。",
+  "settings.codex.dshModel": "当前模型：deepseek-v4-flash",
   "settings.codex.dshCredentialConfigured": "DeepSeek 凭据：已配置（DEEPSEEK_API_KEY）",
   "settings.codex.dshCredentialMissing": "DeepSeek 凭据：未配置（需设置 DEEPSEEK_API_KEY 环境变量）",
   "settings.codex.dshInstall": "安装预发布版",
