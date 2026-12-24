@@ -84,3 +84,13 @@ app 启动（create-app.ts）
 - 插件技能屏蔽只影响会话 skill 目录；设置页插件技能计数展示（skillsService 路径）不受影响。
 - runtimeFeatures 与 DSH 探测均在 app 启动时解析：会话中途切换开关需重启会话生效（与现有 node_repl CUA broker 注入一致）。
 - Windows/Linux：不注入；cua-mcp 无 provider，官方工具亦返回 `NO_PROVIDER`。
+
+## 8. 系统权限状态检测（2026-12-24 补充）
+
+背景：设置页「辅助功能 / 屏幕录制」两行原来查 `ICuaPermissionService` → 旧 `ZCode Computer Use` Helper（焚诀下占位包恒 fail-closed）→ 必显示「未知」。DSH cua 的权限归属于 `DSH Computer Use.app`，与 ZCode Helper 是两套 TCC 身份。
+
+真值来源（官方源码核对）：`dsh-cua-macos/native/Sources/CuaNative/Permissions.swift` 的 `permissionStatus` 与 `AXWorker.swift` 的 `getCapabilities` 都由 Swift helper 实测 `AXIsProcessTrusted()` / `CGPreflightScreenCaptureAccess()`（只读预检、不弹系统授权框）。外部查询走 helper 无参数启动的 stdio JSONL 代理：发 `{"id":"<string>","method":"getCapabilities","params":{}}`（**帧协议要求 id 为字符串**，`Protocol.swift NativeRequest.id: String`），回复 `result.permissions.{accessibility,screenRecording}`。
+
+接线：`manageCodex({action:"dshCuaPermission"})`（与 `dshQuota` 同构，仅本机桌面可调，配对端白名单不含该动作）→ CLI `codex-engine/dsh-cua-permission.ts` 的 `readDshCuaPermission()`：门 = darwin + 焚诀身份 + 受管 DSH 就绪；helper 路径由 `desktopDsh().runtime().entry` 上溯到 `node_modules`，读 `@deepseek-ai/dsh-cua-macos/native/bin/darwin-<arch>/current.json` 的 `bundle`；查询超时 5s，失败/畸形回复返回 `available:false`（UI 保持「未知」，不伪造）。UI 在焚诀 DSH 模式按布尔映射 `granted`/`denied`；「打开辅助功能设置 / 打开屏幕录制设置」按钮改为 `platform.openExternal` 直接开系统设置对应面板（原 onboarding 链会安装/校验/拖拽 ZCode Helper，不适用）。上游 ZCode（非焚诀身份）代码路径不变。
+
+验收：本机受管 DSH 实测 helper 返回 `{accessibility:true, screenRecording:true}`（与 `dsh web` 引导授权一致）；单测 `bootstrap/tests/dsh-cua-permission.test.ts` 5 项通过（解析/错误/畸形/超时/门控）；打包版设置页两行显示真实状态与按钮跳转为未验项。
