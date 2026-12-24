@@ -4,7 +4,10 @@ import { thoughtLevelLabelId } from "@/chat-input-toolbar/thoughtLevelLabels.js"
 import { parseModelPickerValue } from "@/lib/zcodeSessionProjection.js";
 import { completeNewModelSelection } from "@zcode/provider";
 import { useSubagents } from "@/hooks/useSubagents.js";
-import { useCodexModelPreferences } from "@/hooks/useCodexModelPreferences.js";
+import {
+  useCodexModelPreferences,
+  useLocalEngineModelPreferences,
+} from "@/hooks/useCodexModelPreferences.js";
 import { useWorkspaceCodexModels } from "@/hooks/useZCodeConfig.js";
 import { ToolPresentationCapabilitiesProvider } from "@/ToolCallBlocks/presentationCapabilities.js";
 import { V4_PRIMARY_PANE_ID } from "@/v4/paneLayoutStore.js";
@@ -5540,12 +5543,11 @@ export function SessionPane({
   }, [currentEngine?.kind, refreshDsh]);
   // 展示只读权威投影，避免切换失败时短暂显示未生效的模型。
   const codexModelCatalog = useWorkspaceCodexModels(workspacePath, workspaceIdentity);
-  const { visible, defaultId } = useCodexModelPreferences(
-    codexModelCatalog,
+  const localModelPreferences =
     isDesktop &&
-      !remoteSessionId &&
-      !isRemoteWorkspaceIdentity(workspaceIdentity?.trim() || workspacePath),
-  );
+    !remoteSessionId &&
+    !isRemoteWorkspaceIdentity(workspaceIdentity?.trim() || workspacePath);
+  const { visible, defaultId } = useCodexModelPreferences(codexModelCatalog, localModelPreferences);
   const codexModelId = currentEngine?.kind === "codex" ? currentEngine.modelId : (defaultId ?? "");
   const codexModelOptions = useMemo(() => {
     // 目录只是候选；会话当前在用的 ID 必须始终可选，老会话不因换控件丢配置。
@@ -5560,15 +5562,46 @@ export function SessionPane({
   const codexEffectiveEffort = codexEffort ?? "";
   const workbuddyModels = localEngines.workbuddy?.models ?? [];
   const minimaxModels = localEngines.minimax?.models ?? [];
-  // 会话当前在用的 ID 必须始终可选；未选过时用引擎默认模型（没有就取目录第一项）。
+  const workbuddyPrefs = useLocalEngineModelPreferences(
+    "workbuddy",
+    workbuddyModels,
+    localEngines.workbuddy?.defaultModelId,
+    localModelPreferences,
+  );
+  const minimaxPrefs = useLocalEngineModelPreferences(
+    "minimax",
+    minimaxModels,
+    localEngines.minimax?.defaultModelId,
+    localModelPreferences,
+  );
+  // 会话当前在用的 ID 必须始终可选；未选过时用本机偏好默认模型（没有就取目录第一项）。
   const workbuddyModelId =
     currentEngine?.kind === "workbuddy"
       ? currentEngine.modelId
-      : (localEngines.workbuddy?.defaultModelId ?? workbuddyModels[0]?.id ?? "");
+      : (workbuddyPrefs.defaultId ?? workbuddyModels[0]?.id ?? "");
   const minimaxModelId =
     currentEngine?.kind === "minimax"
       ? currentEngine.modelId
-      : (localEngines.minimax?.defaultModelId ?? minimaxModels[0]?.id ?? "");
+      : (minimaxPrefs.defaultId ?? minimaxModels[0]?.id ?? "");
+  // 设置页隐藏的模型不进候选；当前会话在用的 ID 仍保留，不静默换模。
+  const workbuddyModelItems = useMemo(() => {
+    const items = workbuddyPrefs.visible.map((model) => ({
+      id: model.id,
+      name: model.name ?? model.id,
+    }));
+    if (!items.some((item) => item.id === workbuddyModelId))
+      items.push({ id: workbuddyModelId, name: workbuddyModelId });
+    return items;
+  }, [workbuddyPrefs.visible, workbuddyModelId]);
+  const minimaxModelItems = useMemo(() => {
+    const items = minimaxPrefs.visible.map((model) => ({
+      id: model.id,
+      name: model.name ?? model.id,
+    }));
+    if (!items.some((item) => item.id === minimaxModelId))
+      items.push({ id: minimaxModelId, name: minimaxModelId });
+    return items;
+  }, [minimaxPrefs.visible, minimaxModelId]);
   const switchExecutionEngine = useCallback(
     async (
       kind: ExecutionEngineKind,
@@ -7124,14 +7157,14 @@ export function SessionPane({
             triggerTestId={TID_WORKBUDDY_MODEL_SELECT}
             normalizedValue={workbuddyModelId}
             triggerLabel={
-              workbuddyModels.find((model) => model.id === workbuddyModelId)?.name ??
+              workbuddyModelItems.find((model) => model.id === workbuddyModelId)?.name ??
               workbuddyModelId
             }
             modelGroups={[
               {
                 key: "workbuddy",
                 label: intl.formatMessage({ id: "chat.engine.workbuddy" }),
-                items: workbuddyModels.map((model) => ({
+                items: workbuddyModelItems.map((model) => ({
                   key: model.id,
                   value: model.id,
                   name: model.name,
@@ -7150,13 +7183,14 @@ export function SessionPane({
             triggerTestId={TID_MINIMAX_MODEL_SELECT}
             normalizedValue={minimaxModelId}
             triggerLabel={
-              minimaxModels.find((model) => model.id === minimaxModelId)?.name ?? minimaxModelId
+              minimaxModelItems.find((model) => model.id === minimaxModelId)?.name ??
+              minimaxModelId
             }
             modelGroups={[
               {
                 key: "minimax",
                 label: intl.formatMessage({ id: "chat.engine.minimax" }),
-                items: minimaxModels.map((model) => ({
+                items: minimaxModelItems.map((model) => ({
                   key: model.id,
                   value: model.id,
                   name: model.name,

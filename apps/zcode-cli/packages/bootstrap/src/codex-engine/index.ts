@@ -420,6 +420,7 @@ export {
 } from "./npm-package-install.js";
 export { official, mirror, latestSource, readSource } from "./engine-source.js";
 export { resolveDshCuaMcpServers } from "./dsh-cua-server.js";
+export { readDshCuaPermission } from "./dsh-cua-permission.js";
 export type {
   CodexModelCatalogOptions,
   CodexModelCatalogReader,

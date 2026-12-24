@@ -153,6 +153,40 @@ export function ComputerUseSection({
       cancelled = true;
     };
   }, [fenjueDshCuaBackend, cuaEnabled, services.zcodeTaskService]);
+  // 焚诀：两行权限查 DSH Computer Use.app（CLI 的 dshCuaPermission 实测 helper 的 TCC 位），
+  // 不查旧 ZCode Helper（占位包恒不可用）。挂载与窗口重获焦点各查一次，失败保持「未知」。
+  const [dshPermission, setDshPermission] = useState<{
+    accessibility: "granted" | "denied";
+    screenRecording: "granted" | "denied";
+  } | null>(null);
+  useEffect(() => {
+    if (!fenjueDshCuaBackend || !cuaEnabled || dshInstalled !== true) return;
+    let cancelled = false;
+    const read = () => {
+      void services.zcodeTaskService
+        ?.manageCodex?.({ action: "dshCuaPermission" })
+        .then((result) => {
+          if (cancelled) return;
+          setDshPermission(
+            result?.kind === "dshCuaPermission" &&
+              result.available &&
+              result.accessibility &&
+              result.screenRecording
+              ? { accessibility: result.accessibility, screenRecording: result.screenRecording }
+              : null,
+          );
+        })
+        .catch(() => {
+          if (!cancelled) setDshPermission(null);
+        });
+    };
+    read();
+    window.addEventListener("focus", read);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", read);
+    };
+  }, [fenjueDshCuaBackend, cuaEnabled, dshInstalled, services.zcodeTaskService]);
 
   const initRef = useRef(false);
   useEffect(() => {
@@ -391,6 +425,26 @@ export function ComputerUseSection({
   // 打开 macOS 系统设置引导用户授权指定权限（Accessibility / Screen Recording）。
   const openPermissionSettings = useCallback(
     async (initialPermission: CuaPermissionKind): Promise<void> => {
+      // 焚诀：权限归属于 DSH Computer Use.app，ZCode 的 onboarding 链会安装/校验并拖拽 ZCode Helper，
+      // 不适用；直接打开系统设置对应面板，用户在其中给 DSH Computer Use.app 授权（与 desktop main
+      // packages/desktop/src/main/cuaAccessibilitySettings.ts:24-27 的设置 URL 同源）。
+      if (fenjueDshCuaBackend) {
+        try {
+          platform.openExternal(
+            initialPermission === "accessibility"
+              ? "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+              : "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+          );
+        } catch (error) {
+          toast(
+            intl.formatMessage(
+              { id: "chat.cuaPermission.openFailed" },
+              { error: error instanceof Error ? error.message : String(error) },
+            ),
+          );
+        }
+        return;
+      }
       if (
         typeof platform.openCuaPermissionOnboarding !== "function" ||
         activeOnboardingOperationIdRef.current ||
@@ -532,7 +586,16 @@ export function ComputerUseSection({
         }
       }
     },
-    [platform, path, services, workspaceIdentity, intl, applyPendingGrant, refresh],
+    [
+      platform,
+      path,
+      services,
+      workspaceIdentity,
+      intl,
+      applyPendingGrant,
+      refresh,
+      fenjueDshCuaBackend,
+    ],
   );
 
   const onManualRestart = useCallback((): void => {
@@ -545,7 +608,9 @@ export function ComputerUseSection({
   }, [availableStatus?.accessibility]);
 
   const renderGrantDetail = (kind: CuaPermissionKind, labelId: string): ReactNode => {
-    if (typeof platform.openCuaPermissionOnboarding !== "function") return null;
+    // 焚诀 DSH 模式走 openExternal 打开系统设置，不依赖 ZCode 的 onboarding 平台方法。
+    if (!fenjueDshCuaBackend && typeof platform.openCuaPermissionOnboarding !== "function")
+      return null;
     return (
       <Button
         type="button"
@@ -554,13 +619,13 @@ export function ComputerUseSection({
         className="text-sky-500 hover:text-sky-600 dark:text-sky-400 dark:hover:text-sky-300"
         aria-label={intl.formatMessage({ id: labelId })}
         title={intl.formatMessage({ id: labelId })}
-        disabled={!settled}
+        disabled={!permissionSettled}
         onClick={() => void openPermissionSettings(kind)}
       >
         <ExternalLink className="size-4" aria-hidden="true" />
         <span className="hidden sm:inline">
           {intl.formatMessage({
-            id: settled ? labelId : "cuaPermission.status.verifying",
+            id: permissionSettled ? labelId : "cuaPermission.status.verifying",
           })}
         </span>
       </Button>
@@ -629,8 +694,16 @@ export function ComputerUseSection({
   );
 
   // 两项权限的状态视图（圆点 tone + 文案），与圆点同源，避免文案/颜色不同步。
-  const acc = statusView(availableStatus?.accessibility);
-  const screenPerm = statusView(availableStatus?.screenRecording);
+  // 焚诀：状态来自 DSH Computer Use.app 的实测权限位（布尔 → granted/denied；未读到保持 unknown）。
+  const accState = fenjueDshCuaBackend
+    ? dshPermission?.accessibility
+    : availableStatus?.accessibility;
+  const screenState = fenjueDshCuaBackend
+    ? dshPermission?.screenRecording
+    : availableStatus?.screenRecording;
+  const permissionSettled = fenjueDshCuaBackend || settled;
+  const acc = statusView(accState);
+  const screenPerm = statusView(screenState);
 
   // 输入框常驻入口的显隐。隐藏开关用 useSettings().update 写入
   // （直连 settingService 只落盘不刷新共享 snapshot，输入框按钮读不到新值）。
@@ -810,15 +883,11 @@ export function ComputerUseSection({
                 description={intl.formatMessage({
                   id: "cuaPermission.perm.accessibility.purpose",
                 })}
-                control={renderPermissionBadge(
-                  "accessibility",
-                  acc,
-                  availableStatus?.accessibility,
-                )}
+                control={renderPermissionBadge("accessibility", acc, accState)}
                 detail={
-                  availableStatus?.accessibility === "granted"
+                  accState === "granted"
                     ? undefined
-                    : availableStatus?.accessibility === "stale"
+                    : accState === "stale"
                       ? renderRestartDetail()
                       : renderGrantDetail("accessibility", "chat.cuaPermission.openAccessibility")
                 }
@@ -831,13 +900,9 @@ export function ComputerUseSection({
                 description={intl.formatMessage({
                   id: "cuaPermission.perm.screenRecording.purpose",
                 })}
-                control={renderPermissionBadge(
-                  "screen_recording",
-                  screenPerm,
-                  availableStatus?.screenRecording,
-                )}
+                control={renderPermissionBadge("screen_recording", screenPerm, screenState)}
                 detail={
-                  availableStatus?.screenRecording === "granted"
+                  screenState === "granted"
                     ? undefined
                     : renderGrantDetail(
                         "screen_recording",

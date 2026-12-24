@@ -9,6 +9,7 @@ import {
 } from "../codex-engine/index.js";
 import { minimaxInstallInfo, minimaxManagedCliPath, mcodeNodeSatisfies } from "./install.js";
 export { mcodeNodeSatisfies, minimaxInstallPrefix, minimaxManagedCliPath } from "./install.js";
+import { readMinimaxAccountState, type MinimaxAccountState } from "./account.js";
 import type { LocalEngineModel, LocalEngineStatus } from "./contract.js";
 import { parseYamlSubset, type YamlValue } from "./yaml.js";
 
@@ -225,11 +226,14 @@ export { minimaxCandidate, minimaxInstallInfo } from "./install.js";
 export async function minimaxStatus(
   env: NodeJS.ProcessEnv = process.env,
   install?: { candidate?: Promise<{ version?: string }> },
-): Promise<LocalEngineStatus & { nodeReady?: boolean; candidate?: string }> {
+): Promise<
+  LocalEngineStatus & { nodeReady?: boolean; candidate?: string; account?: MinimaxAccountState }
+> {
   const dataDir = minimaxDataDir(env);
   const { models, defaultModelId } = readMiniMaxModelsSync(dataDir);
   const resolved = resolveMiniMaxRuntimeSync(env);
-  const base = { dataDir, models, defaultModelId };
+  const account = await readMinimaxAccountState(dataDir);
+  const base = { dataDir, models, defaultModelId, account };
   if (!resolved) return { ...base, state: "missing", ...(await minimaxInstallInfo(env, install)) };
   const { runtime, cliPath } = resolved;
   // 缓存键带 CLI 文件的 mtime：升级或替换后必须重新读版本，不能沿用旧结果。
