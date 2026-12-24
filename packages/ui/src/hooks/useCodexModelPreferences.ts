@@ -125,3 +125,116 @@ export function useCodexModelPreferences(
     };
   }, [catalog, local, raw]);
 }
+
+
+// ── 第三方执行引擎（WorkBuddy / MiniMax Code）本机模型偏好 ─────────────────────────
+// 与 Codex 同规则，但不支持自定义模型 ID（模型目录由 CLI/App 持有）。按引擎使用独立
+// localStorage 键，互不影响。
+export type LocalEngineModelPreference = { id: string; name?: string };
+
+type EnginePreferences = { hidden: string[]; preferred?: string };
+const emptyEnginePreferences: EnginePreferences = { hidden: [] };
+
+function engineKey(scope: "workbuddy" | "minimax") {
+  return `fenjue.${scope}.model-preferences.v1`;
+}
+
+function readEnginePreferences(key: string) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function subscribeEnginePreferences(key: string, listener: () => void) {
+  const reload = (event: StorageEvent) => {
+    if (!event.key || event.key === key) listener();
+  };
+  window.addEventListener("storage", reload);
+  window.addEventListener(key, listener);
+  return () => {
+    window.removeEventListener("storage", reload);
+    window.removeEventListener(key, listener);
+  };
+}
+
+function parseEnginePreferences(raw: string | null): EnginePreferences {
+  if (!raw) return emptyEnginePreferences;
+  try {
+    const value = JSON.parse(raw);
+    if (
+      Array.isArray(value.hidden) &&
+      value.hidden.every((id: unknown) => typeof id === "string") &&
+      (value.preferred === undefined || typeof value.preferred === "string")
+    )
+      return { hidden: value.hidden, preferred: value.preferred };
+  } catch {
+    return emptyEnginePreferences;
+  }
+  return emptyEnginePreferences;
+}
+
+export function useLocalEngineModelPreferences(
+  scope: "workbuddy" | "minimax",
+  models: readonly LocalEngineModelPreference[] | undefined,
+  fallbackDefault?: string,
+  local = true,
+) {
+  const key = engineKey(scope);
+  const subscribe = useMemo(
+    () => (local ? (listener: () => void) => subscribeEnginePreferences(key, listener) : skip),
+    [key, local],
+  );
+  const getSnapshot = useMemo(
+    () => (local ? () => readEnginePreferences(key) : inactive),
+    [key, local],
+  );
+  const raw = useSyncExternalStore(subscribe, getSnapshot, inactive);
+  return useMemo(() => {
+    const prefs = parseEnginePreferences(raw);
+    const list = models ?? [];
+    const byId = new Map(list.map((model) => [model.id, model]));
+    const hidden = new Set(prefs.hidden);
+    const visible = list.filter((model) => !hidden.has(model.id));
+    const preferred = prefs.preferred;
+    const defaultId =
+      preferred && !hidden.has(preferred) && byId.has(preferred)
+        ? preferred
+        : fallbackDefault && !hidden.has(fallbackDefault) && byId.has(fallbackDefault)
+          ? fallbackDefault
+          : visible[0]?.id;
+    function save(next: EnginePreferences) {
+      try {
+        if (!local || raw !== readEnginePreferences(key)) return false;
+        localStorage.setItem(key, JSON.stringify(next));
+        window.dispatchEvent(new Event(key));
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return {
+      models: list,
+      visible,
+      hidden,
+      preferred,
+      defaultId,
+      select: (id?: string) =>
+        (id === undefined || (byId.has(id) && !hidden.has(id))) &&
+        save({ ...prefs, preferred: id }),
+      toggle(id: string) {
+        if (hidden.has(id))
+          return save({ ...prefs, hidden: prefs.hidden.filter((item) => item !== id) });
+        return (
+          visible.length > 1 &&
+          save({
+            ...prefs,
+            hidden: [...prefs.hidden, id],
+            preferred: preferred === id ? undefined : preferred,
+          })
+        );
+      },
+    };
+  }, [fallbackDefault, key, local, models, raw]);
+}

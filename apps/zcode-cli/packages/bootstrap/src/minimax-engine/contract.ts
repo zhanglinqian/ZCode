@@ -1,4 +1,5 @@
 import type { CodexEngineOptions } from "../codex-engine/contract.js";
+import type { MinimaxAccountState } from "./account.js";
 
 /** MiniMax CLI status; installation candidate fields are populated only while the CLI is missing. */
 export interface LocalEngineModel {
@@ -19,6 +20,7 @@ export interface LocalEngineStatus {
   models: LocalEngineModel[];
   nodeReady?: boolean;
   candidate?: string;
+  account?: MinimaxAccountState;
 }
 
 export interface MiniMaxEngineContract {

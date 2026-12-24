@@ -1,5 +1,4 @@
 import { Terminal, Cpu, Bot, LoaderCircle } from "lucide-react";
-import { TID_MINIMAX_ENGINE, TID_WORKBUDDY_ENGINE } from "@zcode/shared/test-ids";
 import type { CodexManagementParams, CodexManagementResult } from "@zcode/shared/zcode-protocol-v4";
 import { useState, useEffect } from "react";
 import { Input } from "@/components/ui/input.js";
@@ -27,7 +26,7 @@ import {
   SettingsDetailCardHeader,
 } from "@/settings/SettingsDetailCard.js";
 import { CodexQuotaSection, DshQuotaSection } from "./EngineQuota.js";
-import { LocalEngineStatusCard } from "./LocalEngineStatusCard.js";
+import { MiniMaxEnginePanel, WorkBuddyEnginePanel } from "./LocalEnginePanels.js";
 
 export function CodexCliSettingsSection() {
   const { intl } = useZCodeIntl();
@@ -271,6 +270,15 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
               t(dsh.state === "missing" ? "missing" : "dshBroken")
             )}
           </p>
+          {dsh?.credential && (
+            <p data-testid="dsh-credential" data-state={dsh.credential}>
+              {t(
+                dsh.credential === "configured"
+                  ? "dshCredentialConfigured"
+                  : "dshCredentialMissing",
+              )}
+            </p>
+          )}
           {dsh && !dsh.nodeReady && <p>{t("dshNode")}</p>}
           {dsh?.state === "missing" && (
             <Button
@@ -296,9 +304,9 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
         />
       )}
       {engine === "workbuddy" && (
-        <LocalEngineStatusCard
-          testId={TID_WORKBUDDY_ENGINE}
+        <WorkBuddyEnginePanel
           status={workbuddy}
+          local={!peer}
           missingHint={t("workbuddyMissing")}
           onRefresh={refreshSettings}
           install={
@@ -322,10 +330,11 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
         />
       )}
       {engine === "minimax" && (
-        <LocalEngineStatusCard
-          testId={TID_MINIMAX_ENGINE}
+        <MiniMaxEnginePanel
           status={minimax}
+          local={!peer}
           missingHint={t("minimaxMissing")}
+          request={request}
           onRefresh={refreshSettings}
           install={
             minimax

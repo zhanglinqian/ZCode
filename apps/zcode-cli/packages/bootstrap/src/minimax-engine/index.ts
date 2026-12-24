@@ -13,6 +13,13 @@ export {
   resolveMiniMaxRuntimeSync,
 } from "./discover.js";
 export { minimaxInstall, minimaxInstallInfo } from "./install.js";
+export { readMinimaxAccountState } from "./account.js";
+export {
+  minimaxCancelLogin,
+  minimaxLogin,
+  minimaxLoginStatus,
+  minimaxLogout,
+} from "./login.js";
 export { parseYamlSubset } from "./yaml.js";
 export type { LocalEngineModel, LocalEngineStatus, MiniMaxEngineContract } from "./contract.js";
 

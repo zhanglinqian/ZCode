@@ -126,6 +126,11 @@ const localEngineStatus = z.object({
   defaultModelId: z.string().optional(),
   models: z.array(localEngineModel),
 }).strict();
+/** 外部 CLI 自己的账号登录态（只读，取自 CLI 状态文件，不含凭据）。 */
+const localEngineAccount = z.object({
+  state: z.enum(["authenticated", "authorizing", "signed-out", "unknown"]),
+  region: z.string().optional(),
+}).strict();
 const engineSource = z.union([
   z.object({mode:z.enum(["auto","mirror","official"])}).strict(),
   z.object({mode:z.literal("custom"),url:z.string().max(2048)}).strict(),
@@ -134,6 +139,10 @@ export const codexManagementParamsSchema = z.union([
   z.object({action:z.literal("dshInstall"),generation,version:z.string().min(1).max(64)}).strict(),
   z.object({action:z.literal("workbuddyInstall"),version:z.string().min(1).max(64).optional()}).strict(),
   z.object({action:z.literal("minimaxInstall"),version:z.string().min(1).max(64).optional()}).strict(),
+  z.object({action:z.literal("minimaxLogin")}).strict(),
+  z.object({action:z.literal("minimaxLoginStatus"),loginId}).strict(),
+  z.object({action:z.literal("minimaxCancelLogin"),loginId}).strict(),
+  z.object({action:z.literal("minimaxLogout")}).strict(),
   z.object({action:z.enum(["settings","candidate"])}).strict(),
   z.object({action:z.literal("sourceSave"),expected:generation,source:engineSource}).strict(),
   z.object({action:z.literal("sourceProbe"),source:engineSource}).strict(),
@@ -144,13 +153,14 @@ export const codexManagementParamsSchema = z.union([
   }).strict(),
   z.object({action:z.literal("quota")}).strict(),
   z.object({action:z.literal("dshQuota")}).strict(),
+  z.object({action:z.literal("dshCuaPermission")}).strict(),
   z.object({action:z.literal("consumeResetCredit"),idempotencyKey:z.string().min(1).max(128),creditId:z.string().min(1).max(256).nullable().optional()}).strict(),
   z.object({ action: z.literal("install"), generation, version: z.union([z.string().regex(/^\d+\.\d+\.\d+$/u), z.literal("0.171.0-alpha.13.2")]) }).strict(),
   z.object({ action: z.literal("rollback"), generation }).strict(),
 ]);
 export type CodexManagementParams = z.infer<typeof codexManagementParamsSchema>;
 export const codexManagementResultSchema = z.discriminatedUnion("kind", [
-  z.object({kind:z.literal("settings"),dsh:z.object({state:z.enum(["missing","installed","broken"]),generation,candidate:z.string(),nodeReady:z.boolean(),version:z.string().optional()}).strict().optional(),workbuddy:localEngineStatus.extend({nodeReady:z.boolean().optional(),candidate:z.string().optional()}).optional(),minimax:localEngineStatus.extend({nodeReady:z.boolean().optional(),candidate:z.string().optional()}).optional(),source:engineSource,revision:generation,selection:generation,missing:z.boolean(),rollback:z.boolean(),migration:z.boolean(),candidate:z.string().optional(),mirrorOnly:z.boolean().optional()}).strict(),
+  z.object({kind:z.literal("settings"),dsh:z.object({state:z.enum(["missing","installed","broken"]),generation,candidate:z.string(),nodeReady:z.boolean(),version:z.string().optional(),credential:z.enum(["configured","missing"]).optional()}).strict().optional(),workbuddy:localEngineStatus.extend({nodeReady:z.boolean().optional(),candidate:z.string().optional()}).optional(),minimax:localEngineStatus.extend({nodeReady:z.boolean().optional(),candidate:z.string().optional(),account:localEngineAccount.optional()}).optional(),source:engineSource,revision:generation,selection:generation,missing:z.boolean(),rollback:z.boolean(),migration:z.boolean(),candidate:z.string().optional(),mirrorOnly:z.boolean().optional()}).strict(),
   z.object({kind:z.literal("probe"),ok:z.boolean(),stage:z.enum(["network","package","signature","archive"])}).strict(),
   z.object({kind:z.literal("account"),auth:z.enum(["none","chatgpt","apiKey","amazonBedrock","gcp"]),email:z.string().optional(),plan:z.string().optional()}).strict(),
   z.object({kind:z.literal("login"),loginId,url:z.string().url()}).strict(),
@@ -177,6 +187,9 @@ export const codexManagementResultSchema = z.discriminatedUnion("kind", [
   z.object({kind:z.literal("quota"),plan:z.string().optional(),windows:z.array(z.object({key:z.enum(["primary","secondary"]),usedPercent:z.number().min(0).max(100),windowMinutes:z.number().nonnegative().nullable(),resetsAt:z.number().nonnegative().nullable()}).strict()),credits:z.object({hasCredits:z.boolean(),unlimited:z.boolean(),balance:z.string().nullable()}).strict().optional(),resetCredits:z.object({availableCount:z.number().int().nonnegative(),credits:z.array(z.object({id:z.string(),resetType:z.string(),status:z.string(),grantedAt:z.number().nonnegative(),expiresAt:z.number().nonnegative().nullable(),title:z.string().nullable(),description:z.string().nullable()}).strict()).nullable()}).strict().optional(),checkedAt:z.number()}).strict(),
   z.object({kind:z.literal("resetCredit"),outcome:z.enum(["reset","nothingToReset","noCredit","alreadyRedeemed"])}).strict(),
   z.object({kind:z.literal("dshQuota"),available:z.boolean(),balances:z.array(z.object({currency:z.string(),totalBalance:z.number(),grantedBalance:z.number(),toppedUpBalance:z.number()}).strict()),checkedAt:z.number()}).strict(),
+  // 焚诀电脑控制（DSH Computer Use.app）的 macOS 系统权限状态：未装/查询失败时 available:false。
+  z.object({kind:z.literal("dshCuaPermission"),available:z.boolean(),accessibility:z.enum(["granted","denied"]).optional(),screenRecording:z.enum(["granted","denied"]).optional(),checkedAt:z.number()}).strict(),
+  z.object({kind:z.literal("minimaxAccount"),state:z.enum(["authenticated","authorizing","signed-out","unknown"]),region:z.string().optional()}).strict(),
   z.object({ kind: z.literal("error"), reason: z.enum(["runtime", "registry", "unsupported", "changed", "installFailed", "rollbackFailed", "accountFailed", "quotaFailed", "quotaUnavailable", "quotaConsumeFailed"]) }).strict(),
 ]);
 export type CodexManagementResult = z.infer<typeof codexManagementResultSchema>;

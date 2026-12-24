@@ -147,7 +147,11 @@ export async function manageEngineSettings(
       kind: "settings",
       source,
       revision,
-      dsh: await localDsh.status(),
+      dsh: {
+        ...(await localDsh.status()),
+        // 与 dsh-acp.ts 运行路径同源：DeepSeek 凭据只认进程环境变量，不读取 DSH 凭据存储。
+        credential: process.env.DEEPSEEK_API_KEY?.trim() ? ("configured" as const) : ("missing" as const),
+      },
       selection,
       missing: managed && !bundle && !current,
       rollback: !!current && (!!previous || bundle),

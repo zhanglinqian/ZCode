@@ -55,12 +55,20 @@ import {
   readCodexVersion,
   readCodexQuota,
   readDshQuota,
+  readDshCuaPermission,
   consumeResetCredit,
   changeCodexRuntime,
   manageEngineSettings,
 } from "../codex-engine/index.js";
 import { workbuddyStatus, workbuddyInstall } from "../workbuddy-engine/index.js";
-import { minimaxStatus, minimaxInstall } from "../minimax-engine/index.js";
+import {
+  minimaxCancelLogin,
+  minimaxInstall,
+  minimaxLogin,
+  minimaxLoginStatus,
+  minimaxLogout,
+  minimaxStatus,
+} from "../minimax-engine/index.js";
 import type {
   V4CommandCoreHost,
   V4QueuedTurnExecution,
@@ -2090,6 +2098,11 @@ export function createConversationV4Gateway(
         }
         params = { action: "settings" };
       }
+      // MiniMax 账号：官方 mcode login --no-browser 流程（浏览器授权 URL）与 logout；只在本机执行。
+      if (params.action === "minimaxLogin") return minimaxLogin();
+      if (params.action === "minimaxLoginStatus") return minimaxLoginStatus(params.loginId);
+      if (params.action === "minimaxCancelLogin") return minimaxCancelLogin(params.loginId);
+      if (params.action === "minimaxLogout") return minimaxLogout();
       if (["settings","candidate","sourceSave","sourceProbe","dshInstall"].includes(params.action)) {
         const result = await manageEngineSettings(params);
         if (result.kind !== "settings") return result;
@@ -2109,6 +2122,7 @@ export function createConversationV4Gateway(
       if (params.action === "install" || params.action === "rollback") return changeCodexRuntime(params);
       if (params.action === "quota") return readCodexQuota();
       if (params.action === "dshQuota") return readDshQuota();
+      if (params.action === "dshCuaPermission") return readDshCuaPermission();
       if (params.action === "consumeResetCredit") return consumeResetCredit(params);
       const {action} = params;
       if (action === "version" || action === "check") return readCodexVersion(action === "check");

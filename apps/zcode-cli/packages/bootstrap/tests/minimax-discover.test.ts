@@ -159,7 +159,13 @@ describe("MiniMax Code（mcode）发现", () => {
     const cli = join(bin, "mcode");
     await writeFile(cli, '#!/usr/bin/env node\nprocess.stdout.write("0.9.2\\n");\n');
     await chmod(cli, 0o755);
-    const base = { FENJUE_MCODE_BIN: "", FENJUE_MCODE_NODE: "", MINIMAX_DATA_DIR: dataDir };
+    // 受管前缀（Fen Jue Tools）在真实安装过一键安装后可能存在，测试固定指向不存在的夹具目录。
+    const base = {
+      FENJUE_MCODE_BIN: "",
+      FENJUE_MCODE_NODE: "",
+      MINIMAX_DATA_DIR: dataDir,
+      ZCODE_FENJUE_TOOLS_ROOT: join(dataDir, "no-managed-tools"),
+    };
     const installed = await minimaxStatus({ ...process.env, ...base, PATH: bin });
     expect(installed).toMatchObject({
       state: "installed",
@@ -178,8 +184,8 @@ describe("MiniMax Code（mcode）发现", () => {
     await writeFile(cli, "#!/usr/bin/env node\nprocess.exit(9);\n");
     await mkdir(join(bin, "sub"), { recursive: true });
     expect((await minimaxStatus({ ...process.env, ...base, PATH: bin })).state).toBe("broken");
-    expect(findMcode({ ...process.env, FENJUE_MCODE_BIN: cli, PATH: "" })).toBe(cli);
-    expect(findMcode({ ...process.env, FENJUE_MCODE_BIN: "", PATH: bin })).toBe(cli);
+    expect(findMcode({ ...process.env, ...base, FENJUE_MCODE_BIN: cli, PATH: "" })).toBe(cli);
+    expect(findMcode({ ...process.env, ...base, FENJUE_MCODE_BIN: "", PATH: bin })).toBe(cli);
   });
 
   it("Node 版本约束与官方 engines 一致", () => {
