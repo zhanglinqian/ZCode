@@ -166,6 +166,13 @@ build/release/fenjue-release-nix.sh 4.0.38 linux-x64 rog9-upload stable \
 C:\Users\zhang\.fenjue-release\release-win.ps1 -Version 4.0.38
 ```
 
+脚本需要 bash ≥ 4.2：macOS 自带的 `/bin/bash` 是 3.2，在 `set -u` 下展开空数组
+（mac 包的 `PREFER`、stable 通道的 `STAGE_CHANNEL`）会报 `unbound variable`。
+2026-12-18 起脚本开头自检：bash 太旧就用 `/opt/homebrew/bin/bash` 或 `/usr/local/bin/bash`
+重新执行自己，都找不到则报 `need bash >= 4.2` 退出（不会带着 3.2 往下跑）。所以上面的裸调用
+写法可以直接用；Linux 的 bash 一般 ≥ 4.2，不触发自检。此前（2026-12-09 至 12-18）在 Mac 上
+裸调用会失败，需要手动写成 `/opt/homebrew/bin/bash build/release/fenjue-release-nix.sh …`。
+
 三端步骤相同：按清单拷贝参与更新的包与 blockmap → 逐个签名（`.sig`）→
 `fenjue-update-manifest.mjs` 把相对 url 绝对化并给每个条目写入 `fenjueSigUrl`
 （provider 以清单 URL 的根为 base 解析相对地址，不改写会落到错误目录；已含
