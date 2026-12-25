@@ -2,6 +2,7 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import type { CodexManagementResult } from "@zcode/shared/zcode-protocol-v4";
+import { windowsCliInvocation } from "../codex-engine/index.js";
 import { readMinimaxAccountState, type MinimaxAccountState } from "./account.js";
 import { minimaxDataDir, resolveMiniMaxRuntimeSync } from "./discover.js";
 
@@ -49,11 +50,19 @@ export async function minimaxLogin(
   const { runtime } = resolved;
   const current = await readMinimaxAccountState(runtime.dataDir);
   const region = current.region === "global" ? "global" : "cn";
-  const child = spawn(
-    runtime.command,
-    [...runtime.args, "login", "--no-browser", "--region", region],
-    { env: cliEnv(runtime, env), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
-  );
+  const launch = windowsCliInvocation(runtime.command, [
+    ...runtime.args,
+    "login",
+    "--no-browser",
+    "--region",
+    region,
+  ]);
+  const child = spawn(launch.command, launch.args, {
+    env: cliEnv(runtime, env),
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+    ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+  });
   const url = await new Promise<string | undefined>((resolve) => {
     let buffer = "";
     let settled = false;

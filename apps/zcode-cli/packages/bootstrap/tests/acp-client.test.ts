@@ -6,6 +6,7 @@ import { createRootTraceContext, createSessionId } from "@zcode/contracts";
 import {
   acpChildEnv,
   streamAcpEngine,
+  windowsCliInvocation,
   type AcpEngineAdapter,
   type AcpConfigOption,
 } from "../src/codex-engine/acp-client.js";
@@ -204,5 +205,41 @@ describe("共用 ACP 客户端（WorkBuddy / MiniMax Code）", () => {
       // 只关心配置往返；回合按 fake 服务正常结束。
     }
     expect(seen).toEqual(["model=m1"]);
+  });
+});
+
+describe("Windows .cmd CLI 启动", () => {
+  it("Windows 的 .cmd/.bat 经 cmd.exe 启动并逐个加引号，其他形态原样直连", () => {
+    const launch = windowsCliInvocation(
+      "C:\\Users\\zhang\\AppData\\Roaming\\npm\\mcode.cmd",
+      ["provider", "add", "--name", "Local fixture"],
+      "win32",
+    );
+    expect(launch.command.toLowerCase()).toMatch(/cmd(\.exe)?$/u);
+    expect(launch.windowsVerbatimArguments).toBe(true);
+    expect(launch.args.slice(0, 3)).toEqual(["/d", "/s", "/c"]);
+    expect(launch.args[3]).toBe(
+      '"C:\\Users\\zhang\\AppData\\Roaming\\npm\\mcode.cmd" "provider" "add" "--name" "Local fixture"',
+    );
+    expect(windowsCliInvocation("C:\\Tools\\codex.exe", ["--version"], "win32")).toEqual({
+      command: "C:\\Tools\\codex.exe",
+      args: ["--version"],
+    });
+    expect(windowsCliInvocation("/usr/local/bin/mcode", ["--version"], "darwin")).toEqual({
+      command: "/usr/local/bin/mcode",
+      args: ["--version"],
+    });
+  });
+
+  it("cmd 启动参数拒绝引号、换行与百分号，避免 cmd 展开或断开引号", () => {
+    expect(() => windowsCliInvocation("C:\\npm\\mcode.cmd", ["--name", "a%PATH%"], "win32")).toThrow(
+      "Invalid CLI argument",
+    );
+    expect(() => windowsCliInvocation("C:\\npm\\mcode.cmd", ["--name", 'a"b'], "win32")).toThrow(
+      "Invalid CLI argument",
+    );
+    expect(() => windowsCliInvocation('C:\\npm\\"x.cmd', [], "win32")).toThrow(
+      "Invalid CLI command path",
+    );
   });
 });

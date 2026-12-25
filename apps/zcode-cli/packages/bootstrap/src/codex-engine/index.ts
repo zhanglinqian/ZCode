@@ -403,6 +403,7 @@ export {
   runCliVersion,
   scriptCommand,
   streamAcpEngine,
+  windowsCliInvocation,
   type AcpApprove,
   type AcpConfigOption,
   type AcpEngineAdapter,

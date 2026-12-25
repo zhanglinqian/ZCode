@@ -33,3 +33,5 @@ MiniMax Code（`mcode`，npm `@minimax-ai/code`）作为焚诀执行引擎的适
 ## 本机 BYOK 管理
 
 本机 `manageCodex` 可调用 `mcode provider add` 创建 custom provider，`--api-key-env` 只从该次子进程环境取 key；省略 `--use`，不做连接测试或更改默认模型。CLI 将 key 存入 `config.yaml`，因此设置页明确提示该文件包含明文凭据。只读发现状态可返回 `configured / missing` 与 `custom_provider` map 的裸 provider ID，不回传 key；模型 ID 使用 `custom_provider:<providerId>/<modelId>`，删除命令使用裸 `providerId`。
+
+Windows 兼容：PATH 上的 npm 入口是 `mcode.cmd`，Node 24 不能直接 spawn/execFile，统一经 `windowsCliInvocation`（codex-engine/acp-client）用 `cmd.exe /d /s /c` 逐个引号启动并拒绝引号、换行、NUL、`%`；`findMcode` 在 Windows 按文件存在判断可执行。受管安装仍直接走包内 JS 入口。

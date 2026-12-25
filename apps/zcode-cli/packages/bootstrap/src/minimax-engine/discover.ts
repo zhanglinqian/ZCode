@@ -29,7 +29,10 @@ export function minimaxDataDir(env: NodeJS.ProcessEnv = process.env): string {
 
 function isExecutable(path: string): boolean {
   try {
-    return statSync(path).isFile() && (statSync(path).mode & 0o111) !== 0;
+    const stat = statSync(path);
+    if (!stat.isFile()) return false;
+    // Windows 没有 POSIX 执行位（普通文件 mode 为 0666），按存在性判断；`.cmd`/`.exe` 由候选名决定。
+    return process.platform === "win32" || (stat.mode & 0o111) !== 0;
   } catch {
     return false;
   }

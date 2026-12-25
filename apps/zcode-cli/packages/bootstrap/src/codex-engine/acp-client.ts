@@ -120,6 +120,29 @@ export function scriptCommand(cliPath: string, node: string | undefined): { comm
   return { command: cliPath, args: [] };
 }
 
+/**
+ * Windows 上 npm 安装的 CLI 入口是 `.cmd`/`.bat` shim，Node 24 直接 spawn/execFile 会报 EINVAL；
+ * 改由 cmd.exe 显式启动。参数逐个加引号并拒绝引号、换行、NUL 与 `%`，避免 cmd 变量展开或断开引号。
+ * 其他平台/可执行文件原样返回，不经过 shell。
+ */
+export function windowsCliInvocation(
+  command: string,
+  args: string[],
+  platform: NodeJS.Platform = process.platform,
+): { command: string; args: string[]; windowsVerbatimArguments?: boolean } {
+  if (platform !== "win32" || !/\.(?:cmd|bat)$/iu.test(command)) return { command, args };
+  if (/["\r\n\u0000]/u.test(command)) throw new Error("Invalid CLI command path");
+  const quoted = args.map((arg) => {
+    if (/["\r\n\u0000%]/u.test(arg)) throw new Error("Invalid CLI argument");
+    return `"${arg}"`;
+  });
+  return {
+    command: process.env.ComSpec?.trim() || "cmd.exe",
+    args: ["/d", "/s", "/c", [`"${command}"`, ...quoted].join(" ")],
+    windowsVerbatimArguments: true,
+  };
+}
+
 const execFileAsync = promisify(execFile);
 export async function runCliVersion(
   command: string,
@@ -127,7 +150,13 @@ export async function runCliVersion(
   env: NodeJS.ProcessEnv,
   timeoutMs = 10_000,
 ): Promise<string> {
-  const { stdout } = await execFileAsync(command, args, { env, windowsHide: true, timeout: timeoutMs });
+  const launch = windowsCliInvocation(command, args);
+  const { stdout } = await execFileAsync(launch.command, launch.args, {
+    env,
+    windowsHide: true,
+    timeout: timeoutMs,
+    ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+  });
   return stdout.trim();
 }
 
@@ -185,7 +214,13 @@ export async function* streamAcpEngine(
   signal.throwIfAborted();
   const { command, args, env } = await adapter.resolveCommand(cwd);
   signal.throwIfAborted();
-  const child = spawn(command, args, { cwd, windowsHide: true, env });
+  const launch = windowsCliInvocation(command, args);
+  const child = spawn(launch.command, launch.args, {
+    cwd,
+    windowsHide: true,
+    env,
+    ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+  });
   child.stderr.resume();
   const lines = createInterface({ input: child.stdout });
   const pending = new Map<number | string, { resolve: (value: unknown) => void; reject: (error: unknown) => void }>();

@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { windowsCliInvocation } from "../codex-engine/index.js";
 import { resolveMiniMaxRuntimeSync } from "./discover.js";
 
 export const MINIMAX_API_FORMATS = [
@@ -72,25 +73,28 @@ export async function setMinimaxProvider(
   if (!resolved) throw Error("MiniMax Code is not installed");
   const { runtime } = resolved;
   const childEnv = { ...cliEnv(runtime.env, runtime.dataDir), [PROVIDER_KEY_ENV]: provider.apiKey };
-  await run(
-    runtime.command,
-    [
-      ...runtime.args,
-      "provider",
-      "add",
-      "--name",
-      provider.name,
-      "--base-url",
-      provider.baseUrl,
-      "--api-format",
-      provider.apiFormat,
-      "--model",
-      provider.model,
-      "--api-key-env",
-      PROVIDER_KEY_ENV,
-    ],
-    { env: childEnv, timeout: 120_000, windowsHide: true, maxBuffer: 1024 * 1024 },
-  );
+  const launch = windowsCliInvocation(runtime.command, [
+    ...runtime.args,
+    "provider",
+    "add",
+    "--name",
+    provider.name,
+    "--base-url",
+    provider.baseUrl,
+    "--api-format",
+    provider.apiFormat,
+    "--model",
+    provider.model,
+    "--api-key-env",
+    PROVIDER_KEY_ENV,
+  ]);
+  await run(launch.command, launch.args, {
+    env: childEnv,
+    timeout: 120_000,
+    windowsHide: true,
+    maxBuffer: 1024 * 1024,
+    ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+  });
 }
 
 export async function removeMinimaxProvider(
@@ -101,10 +105,18 @@ export async function removeMinimaxProvider(
   const resolved = resolveMiniMaxRuntimeSync(env);
   if (!resolved) throw Error("MiniMax Code is not installed");
   const { runtime } = resolved;
-  await run(runtime.command, [...runtime.args, "provider", "remove", id, "--yes"], {
+  const launch = windowsCliInvocation(runtime.command, [
+    ...runtime.args,
+    "provider",
+    "remove",
+    id,
+    "--yes",
+  ]);
+  await run(launch.command, launch.args, {
     env: cliEnv(runtime.env, runtime.dataDir),
     timeout: 120_000,
     windowsHide: true,
     maxBuffer: 1024 * 1024,
+    ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
   });
 }
