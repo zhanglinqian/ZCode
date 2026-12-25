@@ -3,17 +3,19 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'identity.dart';
+import 'p2p_contract.dart';
 
 /// 一条已鉴权连接的消息传输。重连由上层 connection owner 管理。
 class RelayTransport {
   final WebSocket _socket;
+  final DeviceIdentity _identity;
   final StreamController<Map<String, dynamic>> _messages =
       StreamController.broadcast();
   final Completer<void> _authenticated = Completer<void>();
   late final StreamSubscription<dynamic> _subscription;
   Timer? _heartbeat;
   bool _closed = false;
-  RelayTransport._(this._socket);
+  RelayTransport._(this._socket, this._identity);
 
   Stream<Map<String, dynamic>> get messages => _messages.stream;
 
@@ -32,7 +34,7 @@ class RelayTransport {
       endpoint.toString(),
     ).timeout(const Duration(seconds: 15));
     socket.pingInterval = const Duration(seconds: 20);
-    final transport = RelayTransport._(socket);
+    final transport = RelayTransport._(socket, identity);
     transport._subscription = socket.listen(
       transport._receive,
       onError: (Object error) => transport._finish(error),
@@ -62,6 +64,17 @@ class RelayTransport {
       await transport._authenticated.future.timeout(
         const Duration(seconds: 15),
       );
+      transport.send({
+        'type': 'p2p-capability',
+        'version': p2pProtocolVersion,
+        'signature': await identity.sign(
+          p2pCapabilitySigningPayload(
+            identity.deviceId,
+            p2pProtocolVersion,
+            'host',
+          ),
+        ),
+      });
       transport._heartbeat = Timer.periodic(const Duration(seconds: 20), (_) {
         transport.send({
           'type': 'ping',
@@ -73,6 +86,35 @@ class RelayTransport {
       await transport.close();
       rethrow;
     }
+  }
+
+  Future<void> sendP2PSignal(
+    String targetDeviceId,
+    P2PSignalFields fields,
+  ) async {
+    if (!RegExp(r'^[0-9a-f]{32}$').hasMatch(targetDeviceId) ||
+        !validP2PNegotiationId(fields.negotiationId) ||
+        fields.sequence < 0 ||
+        fields.sequence > 64 ||
+        !{'init', 'accept', 'data', 'cancel'}.contains(fields.kind) ||
+        fields.payload.isEmpty ||
+        fields.payload.length > 128 * 1024 ||
+        fields.expiresAt < fields.issuedAt ||
+        fields.expiresAt - fields.issuedAt > 10000) {
+      throw const FormatException('P2P 协商信令无效');
+    }
+    final payload = p2pSignalSigningPayload(
+      sourceDeviceId: _identity.deviceId,
+      targetDeviceId: targetDeviceId,
+      role: 'host',
+      fields: fields,
+    );
+    send({
+      'type': 'p2p-signal',
+      'targetDeviceId': targetDeviceId,
+      ...fields.toJson(),
+      'signature': await _identity.sign(payload),
+    });
   }
 
   void _receive(dynamic raw) {

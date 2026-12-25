@@ -38,6 +38,9 @@ const (
 	maxMessageBytes       = 1 << 20
 	maxStreamChunkBytes   = 512 * 1024
 	pairRequestsPerMinute = 20
+	p2pSignalTTL          = 30 * time.Second
+	maxP2PSignalPayload   = 96 * 1024
+	p2pSignalsPerMinute   = 120
 	// defaultProduct：不带 product 的 auth 所属产品（焚诀）。它的状态键保持裸 deviceId。
 	defaultProduct = "zcode"
 	maxProductName = 32
@@ -98,6 +101,10 @@ type device struct {
 	conn    *wsConn
 	pairReq int
 	pairWin time.Time
+	// p2pV1 只属于这条已鉴权 WebSocket 代际；disconnect 时随 device 对象丢弃。
+	p2pV1           bool
+	p2pSignalWindow time.Time
+	p2pSignalCount  int
 }
 
 // productName：设备所属产品名。
@@ -124,6 +131,8 @@ type server struct {
 	// 只保留 authWindow 加余量：更早的 auth 本就会被时间戳检查拒绝。不落盘——时间戳窗口已把
 	// 可重放范围限制在签发后 5 分钟内，重启窗口内的风险可接受。
 	usedNonces map[string]time.Time
+	// usedP2PSignals：短 TTL 内已转发的 source+negotiationId+sequence，防止同一信令帧重放。
+	usedP2PSignals map[string]time.Time
 	// pairClaims：设备单方的配对声明（键为「声明方→目标」，有向）。两侧都声明后才写 Pairs，
 	// 防止任何已鉴权设备单方宣称与别人配对。不落盘，设备每次鉴权后全量重新声明。
 	pairClaims map[string]bool
@@ -316,6 +325,149 @@ func (s *server) handlePairSync(dev *device, targetID string) {
 	log.Printf("pair established (sync) %s <-> %s", dev.id, target)
 }
 
+// handleP2PCapability records a signed P2P support flag on this authenticated WebSocket generation only.
+// The flag is ephemeral and reset automatically on disconnect.
+func (s *server) handleP2PCapability(dev *device, version int, signature string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.online[onlineKey(dev.id, dev.role)] != dev {
+		s.sendError(dev, "AUTH_FAILED", "connection is no longer current", "")
+		return
+	}
+	if version != 1 || (dev.role != "main" && dev.role != "host") {
+		s.sendError(dev, "PROTOCOL", "invalid P2P capability", "")
+		return
+	}
+	stored, ok := s.state.Devices[dev.id]
+	pub, keyOK := parseEd25519(stored.PublicKey)
+	if !ok || !keyOK || !verify(pub, p2pCapabilitySigningPayload(wireID(dev.id), version, dev.productName(), dev.role), signature) {
+		s.sendError(dev, "AUTH_FAILED", "invalid P2P capability signature", "")
+		return
+	}
+	dev.p2pV1 = true
+	send(dev.conn, map[string]any{"type": "p2p-capability-ack", "version": 1})
+}
+
+// handleP2PSignal routes one short-lived, signed opaque negotiation frame. The relay
+// verifies sender identity and pairing, but never parses SDP/ICE or stores negotiation state.
+func (s *server) handleP2PSignal(dev *device, msg envelope, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.online[onlineKey(dev.id, dev.role)] != dev {
+		s.sendError(dev, "AUTH_FAILED", "connection is no longer current", msg.NegotiationID)
+		return
+	}
+	if !dev.p2pV1 {
+		s.sendError(dev, "P2P_UNSUPPORTED", "P2P capability not declared", msg.NegotiationID)
+		return
+	}
+	if !validWireID(msg.TargetID) || msg.TargetID == wireID(dev.id) || !validP2PNegotiationID(msg.NegotiationID) {
+		s.sendError(dev, "PROTOCOL", "invalid P2P target or negotiation id", msg.NegotiationID)
+		return
+	}
+	if (dev.role == "host" && msg.SignalKind == "accept") || (dev.role == "main" && msg.SignalKind == "init") {
+		s.sendError(dev, "PROTOCOL", "invalid P2P signal direction", msg.NegotiationID)
+		return
+	}
+	if msg.SignalKind != "init" && msg.SignalKind != "accept" && msg.SignalKind != "data" && msg.SignalKind != "cancel" {
+		s.sendError(dev, "PROTOCOL", "invalid P2P signal kind", msg.NegotiationID)
+		return
+	}
+	issuedAt := time.UnixMilli(msg.IssuedAt)
+	expiresAt := time.UnixMilli(msg.ExpiresAt)
+	if msg.IssuedAt <= 0 || msg.ExpiresAt <= 0 || issuedAt.After(now.Add(5*time.Second)) ||
+		now.Sub(issuedAt) > p2pSignalTTL || expiresAt.Before(now) ||
+		expiresAt.Before(issuedAt) || expiresAt.Sub(issuedAt) > p2pSignalTTL {
+		s.sendError(dev, "PROTOCOL", "expired P2P signal", msg.NegotiationID)
+		return
+	}
+	payload, err := base64.StdEncoding.DecodeString(msg.SignalPayload)
+	if err != nil || len(payload) == 0 || len(payload) > maxP2PSignalPayload {
+		s.sendError(dev, "PROTOCOL", "invalid P2P signal payload", msg.NegotiationID)
+		return
+	}
+	stored, ok := s.state.Devices[dev.id]
+	pub, keyOK := parseEd25519(stored.PublicKey)
+	if !ok || !keyOK || !verify(pub, p2pSignalSigningPayload(wireID(dev.id), msg.TargetID, dev.productName(), dev.role, msg.NegotiationID, msg.SignalKind, msg.Sequence, msg.IssuedAt, msg.ExpiresAt, msg.SignalPayload), msg.Signature) {
+		s.sendError(dev, "AUTH_FAILED", "invalid P2P signal signature", msg.NegotiationID)
+		return
+	}
+	target := scopeID(dev.productName(), msg.TargetID)
+	if !s.isPaired(dev.id, target) {
+		s.sendError(dev, "NOT_PAIRED", "devices are not paired", msg.NegotiationID)
+		return
+	}
+	targetRole := "main"
+	if dev.role == "main" {
+		targetRole = "host"
+	}
+	peer := s.online[onlineKey(target, targetRole)]
+	if peer == nil {
+		s.sendError(dev, "TARGET_OFFLINE", "P2P peer role is offline", msg.NegotiationID)
+		return
+	}
+	if !peer.p2pV1 {
+		s.sendError(dev, "P2P_UNSUPPORTED", "peer does not support P2P v1", msg.NegotiationID)
+		return
+	}
+	if dev.p2pSignalWindow.IsZero() || now.Sub(dev.p2pSignalWindow) >= time.Minute {
+		dev.p2pSignalWindow = now
+		dev.p2pSignalCount = 0
+	}
+	if dev.p2pSignalCount >= p2pSignalsPerMinute {
+		s.sendError(dev, "P2P_RATE_LIMITED", "P2P signaling rate limit exceeded", msg.NegotiationID)
+		return
+	}
+	if s.usedP2PSignals == nil {
+		s.usedP2PSignals = map[string]time.Time{}
+	}
+	replayKey := dev.id + "|" + msg.NegotiationID + "|" + fmt.Sprint(msg.Sequence)
+	if _, duplicate := s.usedP2PSignals[replayKey]; duplicate {
+		s.sendError(dev, "PROTOCOL", "replayed P2P signal", msg.NegotiationID)
+		return
+	}
+	s.usedP2PSignals[replayKey] = expiresAt
+	dev.p2pSignalCount++
+	send(peer.conn, map[string]any{
+		"type": "p2p-signal", "sourceDeviceId": wireID(dev.id), "targetDeviceId": msg.TargetID,
+		"negotiationId": msg.NegotiationID, "sequence": msg.Sequence, "issuedAt": msg.IssuedAt,
+		"expiresAt": msg.ExpiresAt, "kind": msg.SignalKind, "payload": msg.SignalPayload,
+		"signature": msg.Signature,
+	})
+}
+
+func validP2PNegotiationID(id string) bool {
+	if len(id) != 36 {
+		return false
+	}
+	for i := range id {
+		c := id[i]
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if c != '-' {
+				return false
+			}
+			continue
+		}
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func p2pCapabilitySigningPayload(deviceID string, version int, product, role string) string {
+	return strings.Join([]string{
+		"zcode-paired-p2p-capability/v1", deviceID, fmt.Sprint(version), product, role,
+	}, "\n")
+}
+
+func p2pSignalSigningPayload(sourceDeviceID, targetDeviceID, product, role, negotiationID, kind string, sequence int, issuedAt, expiresAt int64, payload string) string {
+	return strings.Join([]string{
+		"zcode-paired-p2p-signal/v1", sourceDeviceID, targetDeviceID, product, role,
+		negotiationID, kind, fmt.Sprint(sequence), fmt.Sprint(issuedAt), fmt.Sprint(expiresAt), payload,
+	}, "\n")
+}
+
 func (s *server) saveLocked() {
 	tmp := s.statePath + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
@@ -349,6 +501,11 @@ func (s *server) pruneExpired(now time.Time) {
 	for key, expiresAt := range s.usedNonces {
 		if expiresAt.Before(now) {
 			delete(s.usedNonces, key)
+		}
+	}
+	for key, expiresAt := range s.usedP2PSignals {
+		if expiresAt.Before(now) {
+			delete(s.usedP2PSignals, key)
 		}
 	}
 }
@@ -598,6 +755,14 @@ type envelope struct {
 	StreamID      string          `json:"streamId"`
 	TargetID      string          `json:"targetDeviceId"`
 	Data          string          `json:"data"`
+	Version       int             `json:"version"`
+	NegotiationID string          `json:"negotiationId"`
+	Sequence      int             `json:"sequence"`
+	IssuedAt      int64           `json:"issuedAt"`
+	ExpiresAt     int64           `json:"expiresAt"`
+	SignalKind    string          `json:"kind"`
+	SignalPayload string          `json:"payload"`
+	Signature     string          `json:"signature"`
 }
 
 // pairResult 只带 pairRequestId：配对结果靠它关联，requestId 只用于发起当次的错误回报。
@@ -1138,6 +1303,10 @@ func (s *server) serveWS(w http.ResponseWriter, r *http.Request) {
 			s.handleRevoke(dev, msg.TargetID)
 		case "pair-sync":
 			s.handlePairSync(dev, msg.TargetID)
+		case "p2p-capability":
+			s.handleP2PCapability(dev, msg.Version, msg.Signature)
+		case "p2p-signal":
+			s.handleP2PSignal(dev, msg, time.Now())
 		default:
 			s.sendError(dev, "PROTOCOL", "unknown message type", msg.RequestID)
 		}
@@ -1164,21 +1333,36 @@ func main() {
 		products[defaultProduct] = true
 	}
 	s := &server{
-		state:      loadState(statePath),
-		statePath:  statePath,
-		products:   products,
-		online:     map[string]*device{},
-		pairReqs:   map[string]*pairRequest{},
-		pairCodes:  map[string]*pairCode{},
-		streams:    map[string]*stream{},
-		pairClaims: map[string]bool{},
-		usedNonces: map[string]time.Time{},
+		state:          loadState(statePath),
+		statePath:      statePath,
+		products:       products,
+		online:         map[string]*device{},
+		pairReqs:       map[string]*pairRequest{},
+		pairCodes:      map[string]*pairCode{},
+		streams:        map[string]*stream{},
+		pairClaims:     map[string]bool{},
+		usedNonces:     map[string]time.Time{},
+		usedP2PSignals: map[string]time.Time{},
 	}
 	go func() {
 		for range time.Tick(30 * time.Second) {
 			s.pruneExpired(time.Now())
 		}
 	}()
+	// P2P NAT traversal is opt-in at deployment time. No UDP socket is opened unless
+	// RELAY_STUN_LISTEN is explicitly configured; production firewall changes remain separate.
+	if stunListen := strings.TrimSpace(os.Getenv("RELAY_STUN_LISTEN")); stunListen != "" {
+		stunConn, err := net.ListenPacket("udp", stunListen)
+		if err != nil {
+			log.Fatalf("P2P STUN listen failed: %v", err)
+		}
+		go func() {
+			if err := serveSTUN(stunConn); err != nil {
+				log.Printf("P2P STUN stopped: %v", err)
+			}
+		}()
+		log.Printf("P2P STUN binding service listening on %s", stunListen)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")

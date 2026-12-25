@@ -3,11 +3,16 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
 import {
   RELAY_STREAM_CHUNK_BYTES,
+  PAIRED_DEVICE_RELAY_PRODUCT_ID,
   isPairedDeviceProductCompatible,
   pairingRequestSigningPayload,
+  p2pCapabilitySigningPayload,
+  p2pSignalSigningPayload,
   relayAuthSigningPayload,
   relayServerMessageSchema,
   type PairedDeviceId,
+  type PairedDeviceP2PSignalSigningFields,
+  type RelayErrorCode,
   type PairedDeviceRecord,
   type PairingRequest,
   type RelayClientMessage,
@@ -152,6 +157,12 @@ export interface RelayClientOptions {
   onPresence?: (deviceId: PairedDeviceId, online: boolean) => void;
   /** 对端经中继撤销了与本机的配对。 */
   onRevoked?: (byDeviceId: PairedDeviceId) => void;
+  /** 当前 Main 收到 relay 已验签的 P2P 协商帧；调用方仍需按本地配对目录复核身份。 */
+  onP2PSignal?: (
+    message: Extract<RelayServerMessage, { type: "p2p-signal" }>,
+  ) => void;
+  /** P2P 信令发送失败；requestId 是 negotiationId，不含 SDP/ICE 内容。 */
+  onP2PError?: (negotiationId: string, code: RelayErrorCode) => void;
   /** 每次鉴权成功后回调；调用方应在这里把本机配对目录全量 syncPair 一遍。 */
   onOnline?: () => void;
   logger: {
@@ -179,6 +190,11 @@ export interface RelayClient {
    * 两侧都声明后中继才登记配对关系；中继未连上时静默跳过，上线后由全量同步补齐。
    */
   syncPair(targetDeviceId: PairedDeviceId): void;
+  /** Send an Ed25519-signed, short-lived P2P signal through the authenticated relay connection. */
+  sendP2PSignal(
+    targetDeviceId: PairedDeviceId,
+    fields: Omit<PairedDeviceP2PSignalSigningFields, "productId" | "role">,
+  ): Promise<void>;
 }
 
 interface Pending {
@@ -332,6 +348,11 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
       case "presence":
         options.onPresence?.(message.deviceId, message.online);
         return;
+      case "p2p-capability-ack":
+        return;
+      case "p2p-signal":
+        options.onP2PSignal?.(message);
+        return;
       case "revoked": {
         // 根因：此前撤销单台设备时直接清空全部 streams，多设备互联下会误杀其余在线设备。
         // 按 peerDeviceId 精准关闭被撤销设备的流，保持其他设备连接不断。
@@ -367,6 +388,7 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
         // 开流被拒时中继以 streamId 作为 requestId 回错：必须终止对应的流并带上原因，
         // 否则握手方只会等到超时（2026-11-29 真机：局域网配对的设备被拒 NOT_PAIRED 却表现为握手超时）。
         const requestId = message.error.requestId;
+        if (requestId) options.onP2PError?.(requestId, message.error.code);
         const stream = requestId ? streams.get(requestId)?.stream : undefined;
         if (stream && requestId) {
           streams.delete(requestId);
@@ -448,6 +470,23 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
         return;
       }
       authenticated = true;
+      if (parsed.data.type === "auth_ack") {
+        // 能力只绑定刚完成鉴权的这条 WebSocket 代际，重连后重新签名声明。
+        const capability = {
+          type: "p2p-capability",
+          version: 1,
+          signature: signDeviceMessage(
+            identity.privateKey,
+            p2pCapabilitySigningPayload(
+              identity.deviceId,
+              1,
+              PAIRED_DEVICE_RELAY_PRODUCT_ID,
+              options.role,
+            ),
+          ),
+        } satisfies RelayClientMessage;
+        current.send(JSON.stringify(capability));
+      }
       try {
         handleMessage(parsed.data);
       } catch (error) {
@@ -590,6 +629,24 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
       } catch {
         // 中继未连上：不阻塞本机的配对流程，上线后全量同步会补上。
       }
+    },
+    async sendP2PSignal(targetDeviceId, fields) {
+      await api.whenOnline();
+      const identity = await options.identity();
+      const signedFields = {
+        ...fields,
+        productId: PAIRED_DEVICE_RELAY_PRODUCT_ID,
+        role: options.role,
+      };
+      send({
+        type: "p2p-signal",
+        targetDeviceId,
+        ...fields,
+        signature: signDeviceMessage(
+          identity.privateKey,
+          p2pSignalSigningPayload(identity.deviceId, targetDeviceId, signedFields),
+        ),
+      });
     },
     openStream(targetDeviceId) {
       const stream = new RelayStream(randomUUID(), send, () =>

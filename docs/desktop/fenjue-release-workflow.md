@@ -1,0 +1,268 @@
+# 焚诀打包工作流（fenjue-release）
+
+> 2026-12-26｜对应保存工作流 `.zcode/workflows/fenjue-release.dwf.ts`（ZCode 项目作用域；本仓库 `.zcode/` 在 `.gitignore` 中，文件仅本机生效，跨机共享需另行同步）。基础发布规则以 [fen-jue-product-identity.md](./fen-jue-product-identity.md) 为准，Android 见 [android-incremental-update.md](../../docs/mobile/android-incremental-update.md) 与 [apps/fenjue-mobile/README.md](../../apps/fenjue-mobile/README.md)。
+
+## 做什么
+
+把一次焚诀打包/发布拆成五个阶段；**构建可多端并行，上传必须严格串行**：
+
+```text
+预检 → 并行构建（只构建，不上传） → 顺序上传并封存 → 顺序切换线上入口 → 远端复核
+```
+
+- 平台由用户每次指定（`platforms` 参数），只对所选平台构建、上传、切换、复核。
+- **上传固定顺序**：`macos → windows → linux → android`（只取所选子集）。同一时刻只允许一个平台在 stage/upload/seal；前一个完全结束（Windows/Linux 还要把 sealed state 拉回 Mac）后才启动下一个——禁止并发上传挤占带宽。
+- 任一阶段失败即停：构建失败不上传；某端上传失败不再上传后续平台、不 promote；promote 失败即停。
+- **不自动改版本号、不 git commit/push、不安装或替换应用、不删除历史版本目录/blockmap、不绕过 360 等安全软件、不把密钥口令写进日志或文档**。运行前须已升好版本并推送（工作区干净、HEAD == origin/main）。
+
+## 参数
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+| --- | --- | --- | --- | --- |
+| `platforms` | string | 是 | — | 要打包的平台，逗号分隔：`macos`、`windows`、`linux`、`android`；`all` = 四端。 |
+| `channel` | string | 否 | `preview` | 发布通道：`preview` 或 `stable`。 |
+| `publish` | boolean | 否 | `true` | `false` = 只构建与本地验包，不上传、不 promote、不复核线上。 |
+
+平台与版本/目录对应：
+
+| 平台 | 构建机 | 版本来源 | 归档目录（仓库根相对） |
+| --- | --- | --- | --- |
+| `macos` | 本机（macOS arm64） | 根 `package.json` `version` | `build/fenjue-releases/<ver>/macos-arm64/` |
+| `windows` | ROG-9 `E:\GitHub\ZCode` | 同上 | ROG-9 `build/fenjue-releases/<ver>/windows-x64/`；Mac 留 state 与元数据 |
+| `linux` | WSL `/home/zhang/project/github/ZCode` | 同上 | WSL `build/fenjue-releases/<ver>/linux-x64/`；Mac 留 state 与元数据 |
+| `android` | 本机 | `apps/fenjue-mobile/pubspec.yaml` 的 `version: <name>+<code>` → 目录 `<name>-<code>`（如 `0.1.23-28`） | `build/fenjue-releases/<name>-<code>/android-arm64/` |
+
+入口清单（目标通道 `preview` 用 `current-preview/`，`stable` 用 `current/`）：
+
+| 平台 | 入口 URL | promote 平台名 |
+| --- | --- | --- |
+| macos | `http://47.93.185.158/<通道>/macos-arm64/latest-mac.yml` | `macos-arm64` |
+| windows | `http://47.93.185.158/<通道>/windows-x64/latest.yml` | `windows-x64` |
+| linux | `http://47.93.185.158/<通道>/linux-x64/latest-linux.yml` | `linux-x64` |
+| android | `http://47.93.185.158/<通道>/android-arm64/latest.json` | `android-arm64`（版本参数用 `<name>-<code>`） |
+
+## 子代理统一纪律
+
+- 只做 prompt 指定阶段与指定平台的事；结论必须来自**实际执行的命令/文件**，不能凭印象或叙述。
+- **不要 `escalate`** 请求人工确认：工作流没有第二层人工关口，需要用户决定的事直接返回 `ok=false` 并在 `error` 说明。
+- 所有需要在远端执行、含引号/变量的复杂命令，写成脚本 scp 过去再执行（ROG-9：`pwsh -File`；WSL：`bash`）；不要在 `ssh rog9 '...'` 里拼 `&`（远端默认 shell 是 pwsh 7）。
+- 不修改源码/版本号、不提交推送、不安装应用；临时脚本放 `/tmp` 或 `build/`，用完删掉自己创建的临时文件。
+- ROG-9 / rog9-wsl 的 SSH 单命令可能 2–4 分钟；`sftp`（scp 多文件/单文件偶发）会挂住——挂起 2–3 分钟就到时停掉该进程换直接 scp 重试，不要并发开多条连接。
+
+## 阶段 1：预检
+
+1. 读取版本：根 `package.json` 的 `version`（如 `4.2.7-a.28`）；`apps/fenjue-mobile/pubspec.yaml` 的 `version: 0.1.23+28`（Android 目录名 `0.1.23-28`）。
+2. 本地：工作区干净；HEAD 与 `origin/main` 一致（不一致时只报告，不自行提交/推送）。
+3. 所选远程平台构建机（只读检查，唯一允许的写操作是下述 fast-forward 拉取）：
+   - `windows`：`ssh rog9`，主检出 `E:\GitHub\ZCode`。`git -C 'E:\GitHub\ZCode' rev-parse HEAD` 与 `git status --short --branch` 要与本地 HEAD 相同且干净。落后且干净可 `git -C 'E:\GitHub\ZCode' pull --ff-only origin main`；ahead、dirty、或无法 fast-forward 则 `ok=false` 报告。只读看 360 进程（有进程不代表会拦；真实拦截表现为构建阶段 EPERM/文件过滤错误，出现即停不绕过）。
+   - `linux`：`ssh rog9-wsl`，主检出 `/home/zhang/project/github/ZCode`。同样核对 HEAD 与干净；落后且干净可 `git pull --ff-only origin main`。
+4. 线上目标通道当前版本：目标版本须 **高于** 当前版本（桌面按 semver，Android 按 `versionCode`），且目标版本目录尚未封存（同版本目录冻结，不能再发）。读当前入口清单即可判断版本；`<=` 或相等记为 blocker。
+5. 有任何 blocker → 返回 `ok=false`，不进入后续阶段。
+
+## 阶段 2：并行构建（只构建 + 本地验包，严禁上传）
+
+每个所选平台一个子代理，可以并行。构建子代理**禁止**执行任何上传动作：不运行 `fenjue-release` 的 `stage/upload/seal`、不运行 `fenjue-release-nix.sh`、不运行 `release-win.ps1`、不 promote、不动线上清单。
+
+### macos
+
+在 `/Volumes/data/GitHub/ZCode` 仓库根：
+
+```bash
+mkdir -p build/fenjue-releases/<ver>
+set -o pipefail
+ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 ZCODE_DESKTOP_DIST_DIR=dist-fenjue \
+  ZCODE_FENJUE_UPDATE_MANIFEST_URL=http://47.93.185.158/current/macos-arm64/latest-mac.yml \
+  CDN_DOMAIN=http://47.93.185.158 \
+  pnpm bundle:desktop 2>&1 | tee build/fenjue-releases/<ver>/macos-build.log
+code=$pipestatus[1]   # zsh；bash 用 ${PIPESTATUS[0]}
+echo "build_exit=$code" >> build/fenjue-releases/<ver>/macos-build.log
+```
+
+- 完整构建，**不要 `--skip-build`**（会沿用旧版号/旧代码）。只有明确知道上一轮完整构建后没有再打过包时才可 `--skip-prepare`；默认完整构建。
+- 验包：`packages/desktop/dist-fenjue/Fen Jue-<ver>-mac-arm64.zip` 存在且大小合理；zip 内 `Fen Jue.app/Contents/Resources/app.asar` 的 `package.json` version == `<ver>`；asar 内能搜到 `current/macos-arm64/latest-mac.yml` 注入（在 `out/main/chunk-*.js`）；`packages/desktop/out/metadata/build-meta.json` 的 `appVersion == <ver>`、`buildCommitId` 前缀等于 HEAD 短提交、`buildTime` 晚于修复提交时间。
+
+### windows
+
+在 ROG-9 `E:\GitHub\ZCode` 主检出构建：
+
+1. 参考上一版 `E:\GitHub\ZCode\build\fj-build-<上一版本>.cmd`，生成 `E:\GitHub\ZCode\build\fj-build-<ver>.cmd`（**必须 CRLF 换行**，逐行 `set`，纯 ASCII）。模板要点：
+
+```bat
+@echo off
+set "PATH=E:\GitHub\ZCode\build\release-pnpm-4040;C:\Users\zhang\AppData\Local\mise\installs\node\24.14.0;E:\GitHub\ZCode\packages\desktop\dist-fenjue\release-tools\bin;%PATH%"
+set "ZCODE_ENV=production"
+set "ZCODE_FENJUE_IDENTITY=1"
+set "ZCODE_WINDOWS_VS_GENERATOR=Visual Studio 18 2026"
+set "ZCODE_DESKTOP_DIST_DIR=E:/GitHub/ZCode/build/fenjue-releases/<ver>/windows-build"
+set "ZCODE_FENJUE_UPDATE_MANIFEST_URL=http://47.93.185.158/current/windows-x64/latest.yml"
+set "CDN_DOMAIN=http://47.93.185.158"
+set "PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false"
+set "ELECTRON_RUN_AS_NODE="
+set "ELECTRON_RENDERER_URL="
+set "ZCODE_CODEX_BIN="
+set "ZCODE_CODEX_BUNDLE_ROOT="
+set "FENJUE_CODEX_BIN="
+cd /d E:\GitHub\ZCode
+if not exist build\fenjue-releases\<ver> mkdir build\fenjue-releases\<ver>
+node C:\Users\zhang\AppData\Local\node\corepack\v1\pnpm\10.33.2\bin\pnpm.cjs bundle:desktop -- win x64 > build\release-<ver>-win.log 2>&1
+```
+
+2. 上传到 `E:\GitHub\ZCode\build\`（**不是**用户目录）并回读确认字节一致，然后运行：`ssh rog9 'cmd /c E:\GitHub\ZCode\build\fj-build-<ver>.cmd'`（保持会话到结束；长任务放后台，轮询 `build\release-<ver>-win.log`）。
+3. **判完成只看日志与产物**：`build\release-<ver>-win.log` 末尾出现 `bundle:electron-builder end`、`bundle:audit-bundle-size end`、`Artifact ... Size ...`；产物齐全。**不要依赖 `.exit` 文件**：`echo bundle exit: %BUILD_RESULT%> build\...exit` 在 cmd 里会被当句柄重定向，文件为空（a.27/a.28 均如此）。
+4. 产物 `E:\GitHub\ZCode\build\fenjue-releases\<ver>\windows-build\`：`Fen Jue-<ver>-win-x64.exe`、`.blockmap`、`latest.yml`、`win-unpacked/`。
+5. 验包：`win-unpacked\Fen Jue.exe` 的 `FileVersion == <ver>`、ProductName `Fen Jue`；`latest.yml` 首行 `version: <ver>`；`win-unpacked\resources\app.asar` 中 `windows-x64/latest.yml` 出现 1 次。
+
+### linux
+
+在 WSL `/home/zhang/project/github/ZCode` 主检出：
+
+```bash
+export PATH="$HOME/.local/share/mise/installs/node/24.14.0/bin:$HOME/.local/share/mise/installs/pnpm/10.33.2:$PATH"
+cd /home/zhang/project/github/ZCode
+# 若 git config core.autocrlf 为 true，先修复 Codex license 行尾：
+#   git checkout -- scripts/licenses/codex-LICENSE
+mkdir -p build/fenjue-releases/<ver>
+export ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 \
+  ZCODE_DESKTOP_DIST_DIR="$PWD/build/fenjue-releases/<ver>/linux-build" \
+  ZCODE_FENJUE_UPDATE_MANIFEST_URL=http://47.93.185.158/current/linux-x64/latest-linux.yml \
+  CDN_DOMAIN=http://47.93.185.158
+pnpm bundle:desktop -- linux x64 > build/fenjue-releases/<ver>/linux-build.log 2>&1
+# 预期在 rpm 阶段非 0 退出（WSL 无 rpmbuild），属正常；编译产物已在 out/
+cd packages/desktop
+pnpm exec electron-builder --config electron-builder.config.js --linux deb --x64 \
+  > ../../build/fenjue-releases/<ver>/linux-build-deb.log 2>&1
+```
+
+- 验包：`build/fenjue-releases/<ver>/linux-build/` 下 `Fen Jue-<ver>-linux-amd64.deb` 存在；`latest-linux.yml` 首行 `version: <ver>` 且**只含 deb 一个条目**（构建目录里可能残留 AppImage，不进清单即可；`publish` 脚本只处理清单条目）。
+
+### android
+
+在 Mac `/Volumes/data/GitHub/ZCode`：
+
+1. `node apps/fenjue-mobile/tool/bundle_web.mjs`（内嵌 Web 资产，4 目录）。随后检查 `git diff -- apps/fenjue-mobile/pubspec.yaml`：若只有 GENERATED 段前的多余空行，`git checkout -- apps/fenjue-mobile/pubspec.yaml` 还原（保持工作区干净；`assets/web/` 已被 gitignore）。
+2. 构建正式签名 APK（口令只注入环境变量，不打印）：
+
+```bash
+export FENJUE_ANDROID_KEYSTORE="$HOME/.fenjue-release/secrets/fenjue-android-release.p12"
+export FENJUE_ANDROID_KEY_ALIAS=fenjue-release
+export FENJUE_ANDROID_STORE_PASSWORD="$(cat "$HOME/.fenjue-release/secrets/.fenjue-android-release-password")"
+export FENJUE_ANDROID_KEY_PASSWORD="$FENJUE_ANDROID_STORE_PASSWORD"
+cd apps/fenjue-mobile && flutter pub get && flutter build apk --release --target-platform android-arm64
+```
+
+3. 验包（`BT=~/Library/Android/sdk/build-tools/36.1.0`）：
+   - `$BT/aapt dump badging <apk> | head -1`：`packageName=dev.fenjue.fenjue_mobile`，`versionName` == `<name>`，`versionCode` == `<code>`。
+   - `$BT/apksigner verify --print-certs <apk>`：证书 SHA-256 应为 `a0d8c3b03ca5d2cab192e07ab35f9efeeada34c4f5e92ce8bde580542e7211dc`。
+4. 归位并生成 candidate（APK 规范文件名 `fenjue-mobile-<name>-<code>.apk`）：
+
+```bash
+base=build/fenjue-releases/<name>-<code>/android-arm64
+mkdir -p "$base"
+cp apps/fenjue-mobile/build/app/outputs/flutter-apk/app-release.apk "$base/fenjue-mobile-<name>-<code>.apk"
+FENJUE_UPDATE_SIGNING_KEY="$HOME/.fenjue-release/secrets/fenjue-update-ed25519.md" \
+node apps/fenjue-mobile/tool/mobile_update_release.mjs \
+  "$base/fenjue-mobile-<name>-<code>.apk" \
+  http://47.93.185.158/<name>-<code>/android-arm64/ "$base/candidate"
+```
+
+输出应含 `fenjue-mobile-….apk`、`fenjue-mobile-….apk.sha256`、`latest.json`、`latest.json.sig`、`signatures/<清单sha256>.sig`（gear32-v1 分块，`latest.json` 里 `url` 为 `http://47.93.185.158/<name>-<code>/android-arm64/fenjue-mobile-….apk`）。
+
+## 阶段 3：顺序上传并封存（严格串行）
+
+固定顺序 `macos → windows → linux → android`（只取所选平台子序列）。上一端 `seal` 返回 0（且 state 已在 Mac 就位）后才能开始下一端。上传前 `expected` 现取对应通道当前入口清单的 sha256：`curl -s <入口 URL> | openssl dgst -sha256`（仅记入 state/EXPECTED 与日志）。
+
+### macos
+
+```bash
+build/release/fenjue-release-nix.sh <ver> macos-arm64 mac-upload <channel> <expectedSha> packages/desktop/dist-fenjue
+```
+
+该脚本完成签名 → 清单绝对化 + `fenjueSigUrl` → 本地门禁 → stage/upload/seal，归档到 `build/fenjue-releases/<ver>/macos-arm64/{release,dist,state}`。判成功：输出 `[gate] ok`、`[release] sealed macos-arm64 <ver>`、退出码 0。
+
+### windows
+
+在 ROG-9 运行（**pwsh 7**，不是 powershell 5.1）：
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File C:/Users/zhang/.fenjue-release/release-win.ps1 -Version <ver> -Channel <channel>
+```
+
+- 脚本在 ROG-9 本机自签（更新私钥 `%USERPROFILE%\.fenjue-release\secrets\fenjue-update-ed25519.md`）、写清单、本地门禁、stage/upload/seal；输出 `stage exit=0`、`upload exit=0 seconds=…`、`seal exit=0`，`[gate] ok`。上传约 10–15 分钟（上行窄）。
+- seal 成功后把 state 拉回 Mac：
+
+```bash
+mkdir -p build/fenjue-releases/<ver>/windows-x64/state
+scp 'rog9:C:/Users/zhang/.fenjue-release/state/windows-x64-<ver>.json' build/fenjue-releases/<ver>/windows-x64/state/
+scp 'rog9:C:/Users/zhang/.fenjue-release/state/windows-x64-<ver>.sig'  build/fenjue-releases/<ver>/windows-x64/state/
+```
+
+### linux
+
+在 WSL 主仓库根：
+
+```bash
+build/release/fenjue-release-nix.sh <ver> linux-x64 rog9-upload <channel> <expectedSha> \
+  build/fenjue-releases/<ver>/linux-build \
+  /mnt/c/Users/zhang/.fenjue-release/secrets/fenjue-update-ed25519.md
+```
+
+- **必须显式传第 7 个参数**：WSL 没有自己的 `~/.fenjue-release/secrets/fenjue-update-ed25519.md`（首跑会 ENOENT），WSL 可只读访问 Windows 侧这份私钥（不要复制内容）。WSL 的 `build/release/fenjue-release-nix.sh` 应与 Mac 同版（带 bash 自检）；不同步时把 Mac 脚本 scp 过去。
+- 判成功：`[gate] ok`、legacy 报告 deb 可升级、`[release] sealed linux-x64 <ver>`、退出码 0。seal 后把 state 拉回 Mac：
+
+```bash
+mkdir -p build/fenjue-releases/<ver>/linux-x64/state
+scp 'rog9-wsl:/home/zhang/project/github/ZCode/build/fenjue-releases/<ver>/linux-x64/state/linux-x64-<ver>.json' build/fenjue-releases/<ver>/linux-x64/state/
+scp 'rog9-wsl:/home/zhang/project/github/ZCode/build/fenjue-releases/<ver>/linux-x64/state/linux-x64-<ver>.sig'  build/fenjue-releases/<ver>/linux-x64/state/
+```
+
+### android
+
+在 Mac 用发布器 CLI（`mac-upload` 身份；`~/.fenjue-release/bin/fenjue-release` 或 `build/fenjue-publisher-bin.NLxO2a/darwin-arm64/fenjue-release`），对 candidate 目录 `<name>-<code>` 操作：
+
+```bash
+CLI="$HOME/.fenjue-release/bin/fenjue-release"; ca="$HOME/.fenjue-release-ca"
+dir=<name>-<code>
+cand=build/fenjue-releases/$dir/android-arm64/candidate
+state=build/fenjue-releases/$dir/android-arm64/state
+mkdir -p "$state"
+p=(-endpoint https://10.9.0.1:8443 -ca "$ca/ca.pem" -cert "$ca/mac-upload.pem" -key "$ca/mac-upload.key" -release-key "$ca/manifest-private.pem" -state "$state")
+"$CLI" "${p[@]}" stage [-channel preview] android-arm64 "$dir" "$cand"   # preview 带 -channel preview；stable 不带
+"$CLI" "${p[@]}" upload android-arm64 "$dir" "$cand"
+"$CLI" "${p[@]}" seal android-arm64 "$dir"
+```
+
+判成功：stage/upload/seal 均退出 0，`state/android-arm64-<dir>.json|.sig` 生成。
+
+## 阶段 4：切换线上入口（operator promote，Mac）
+
+逐端按顺序（同上传顺序）执行；每端 promo 前**现取**当前入口清单 sha256（桌面入口 `latest*.yml` 文件字节；Android `latest.json` 字节）作为 `-expected` 做 CAS，不得沿用旧值。使用 operator 证书：
+
+```bash
+BIN="$PWD/build/fenjue-publisher-bin.NLxO2a/darwin-arm64/fenjue-release"
+CA="$HOME/.fenjue-release-ca"
+p=(-endpoint https://10.9.0.1:8443 -ca "$CA/ca.pem" -cert "$CA/operator.pem" -key "$CA/operator.key" -release-key "$CA/manifest-private.pem")
+"$BIN" "${p[@]}" -state <state 目录> promote -expected <现取 sha256> <platform> <version>
+```
+
+- 桌面 `<platform>`：`macos-arm64` / `windows-x64` / `linux-x64`，`<version>` = `<ver>`；state 目录 `build/fenjue-releases/<ver>/<platform>/state`。
+- Android：`<platform>` = `android-arm64`，`<version>` = `<name>-<code>`；state 目录 `build/fenjue-releases/<name>-<code>/android-arm64/state`。
+- promote 成功输出新入口文件 sha256；失败（如 409 CAS 冲突、401、连接失败）立即停止并报告，不改用旧 expected 重试。
+- **promote 只读本地 state 文件**（`<state>/<platform>-<version>.json|.sig`），CLI 没有从服务器取候选的回退；Windows/Linux 的 state 必须先拉回 Mac。
+
+## 阶段 5：远端复核
+
+- 三端桌面：`node packages/desktop/scripts/verify-fenjue-release.mjs --remote <入口URL> --platform <darwin|win32|linux>`，要求退出码 0 且输出 `[gate] ok`。
+- Android：下载 `current-preview`（或 `current`）的 `android-arm64/latest.json`；按 App 取法验证：`signatures/<sha256(latest.json)>.sig`（88 字节 base64 Ed25519）用内置公钥 `JtjtRkvFoW3rFQkvTy1f/0mmnQteEkUN3M3DfUc4hLg=` 验签 `latest.json` 原始字节；`sha256`/`size` 与 APK 一致；`version`/`versionCode` 为目标值。**不要用入口目录的 `latest.json.sig`（127 字节边车，不是 App 校验的签名）**。
+- Range 抽查：对每个更新包、blockmap（桌面有）、以及 `.sig` 发起 `Range: bytes=0-0`，要求 `206` 且 `Content-Range` 总大小与清单一致。
+- 任一复核失败：报告为上线失败，不删除历史版本目录。
+
+## 常见坑汇总
+
+- Windows 批处理 `.exit` 文件是空的：只看日志末尾与产物。批处理放在 `E:\GitHub\ZCode\build\` 而不是 `C:\Users\zhang\`。
+- WSL 缺更新签名私钥：Linux 发布显式传 `/mnt/c/Users/zhang/.fenjue-release/secrets/fenjue-update-ed25519.md`。
+- ROG-9 / WSL SSH 慢、sftp 偶发挂起：小文件 scp 2–4 分钟；挂起就停掉换直接 scp；不要并发 `&`（pwsh）。
+- `promote` 依赖本地 state；CLI 读不到服务器候选。
+- Android 验签取 `signatures/<清单sha256>.sig`，不是 `latest.json.sig`。
+- 构建机 `git pull --ff-only` 前先确认远端干净；有本地提交/ahead 不要 reset、stash 或新建副本，直接报 blocker。
+- 子代理 `ask<T>` 的结果必须是 plain interface；不要用 `escalate` 代替结构化返回；工作流脚本不要用 `Date.now()` / `import` / `declare` / Node API；`world.run` 的 cmd 必须是字面量。
+- 上传阶段若前一个平台尚未结束，不要启动下一个；本工作流用顺序 `await` 保证。

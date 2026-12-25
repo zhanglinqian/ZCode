@@ -1,19 +1,26 @@
 import 'package:flutter/material.dart';
 
-/// 一条已建立连接的承载（docs/mobile/flutter-android-implementation.md「连接方式的展示」）。
-enum DeviceTransport { lan, relay }
+/// 一条已建立连接的承载（docs/paired-devices/p2p-nat-traversal.md §6）。
+enum DeviceTransport { lan, p2p, relay }
 
 String deviceTransportLabel(DeviceTransport transport) => switch (transport) {
   DeviceTransport.lan => '局域网直连',
+  DeviceTransport.p2p => 'P2P 直连',
   DeviceTransport.relay => '经中继',
 };
 
-/// 会话实际使用的承载：局域网候选拨号拿到通道就是局域网，回落中继就是中继。
-DeviceTransport sessionTransport({required bool usedLan}) =>
-    usedLan ? DeviceTransport.lan : DeviceTransport.relay;
+/// 会话实际使用的承载；只在相应 ByteStream 完成设备 hello 后报告。
+DeviceTransport sessionTransport({
+  required bool usedLan,
+  bool usedP2p = false,
+}) => usedLan
+    ? DeviceTransport.lan
+    : usedP2p
+    ? DeviceTransport.p2p
+    : DeviceTransport.relay;
 
-/// 与桌面端同形的承载图标：局域网直连是两个设备节点一条直线；经中继是中间多一个中转节点、
-/// 上方两道短弧。它是「方式」不是「状态」，所以用中性色（默认前景色），不用成功/警告色。
+/// 三种方式沿用同一对端点：LAN 是直线，P2P 是交叉弧线，中继在中间增加转发节点。
+/// 它是「方式」不是「状态」，所以用中性色（默认前景色），不用成功/警告色。
 class TransportIcon extends StatelessWidget {
   final DeviceTransport transport;
 
@@ -58,6 +65,29 @@ class TransportPainter extends CustomPainter {
         canvas.drawRRect(node.shift(const Offset(2, 8)), paint);
         canvas.drawRRect(node.shift(const Offset(16, 8)), paint);
         canvas.drawLine(const Offset(8, 12), const Offset(16, 12), paint);
+      case DeviceTransport.p2p:
+        final small = RRect.fromRectAndRadius(
+          const Rect.fromLTWH(0, 0, 5, 6),
+          Radius.circular(1.5),
+        );
+        canvas.drawRRect(small.shift(const Offset(1, 9)), paint);
+        canvas.drawRRect(small.shift(const Offset(18, 9)), paint);
+        canvas.drawLine(const Offset(6, 12), const Offset(8, 12), paint);
+        canvas.drawLine(const Offset(16, 12), const Offset(18, 12), paint);
+        canvas.drawArc(
+          const Rect.fromLTWH(7.5, 6.5, 9, 6),
+          0.2,
+          2.5,
+          false,
+          paint,
+        );
+        canvas.drawArc(
+          const Rect.fromLTWH(7.5, 11.5, 9, 6),
+          3.3,
+          2.5,
+          false,
+          paint,
+        );
       case DeviceTransport.relay:
         final small = RRect.fromRectAndRadius(
           const Rect.fromLTWH(0, 0, 5, 6),

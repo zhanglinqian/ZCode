@@ -1,0 +1,15 @@
+{
+  "sourceDeviceId": "00112233445566778899aabbccddeeff",
+  "targetDeviceId": "ffeeddccbbaa99887766554433221100",
+  "productId": "zcode",
+  "role": "host",
+  "negotiationId": "123e4567-e89b-42d3-a456-426614174000",
+  "sequence": 0,
+  "issuedAt": 1798290000000,
+  "expiresAt": 1798290030000,
+  "kind": "init",
+  "payload": "b3BhcXVlLXAycC1pbml0",
+  "publicKey": "MCowBQYDK2VwAyEAMXJCkjkagKnfjldxJIHwXbEXK9j3CgXOf9ArI3I/AbE=",
+  "signature": "ZgLk3FrDVda16drq8cS6Op9yVh8640RyijM2VPK4gzeQQ8QZMzEMzKdV0vYgoxF6uMdh70JXk4sdTmCczmicCQ==",
+  "signingPayload": "zcode-paired-p2p-signal/v1\n00112233445566778899aabbccddeeff\nffeeddccbbaa99887766554433221100\nzcode\nhost\n123e4567-e89b-42d3-a456-426614174000\ninit\n0\n1798290000000\n1798290030000\nb3BhcXVlLXAycC1pbml0"
+}

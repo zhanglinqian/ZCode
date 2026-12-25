@@ -10,7 +10,7 @@
     "productId 不进入签名载荷。把 requester.productId 改成任意合法值，签名仍然有效（见 checks.productIdIsUnsigned）。产品归属是发起方的自述。",
     "clientRole 进入签名载荷，且决定签名版本：有 clientRole 即 v2，否则 v1。改动或增删 clientRole 会让签名失效。",
     "批准回执（LAN 与中继两条路径）里的设备记录都由批准端 Main 自填，未经签名；两条路径现在都携带同一 productId（2026-12-20 修复 D4）。发起方据回执做产品校验，但回执是批准端的自述，经中继时中继可以篡改它——产品归属的可信验证要等 v3 的签名回执。",
-    "Android 申请当前不带 productId（见 requests.androidV2 与 requests.androidV2NoRole），焚诀桌面的产品门禁因此拒绝手机首次配对。",
+    "Android V2 申请声明 productId=fenjue；字段不进入 v2 签名载荷，目标 Main 以本地产品门禁校验，Go relay 不据此改变 zcode 中继命名空间。", 
     "「android 申请必须带 clientRole」这条规则在两端的位置不同：Go 中继在 pairingSigningPayload 内部拒绝（返回 not ok）；TypeScript 的 pairingRequestSigningPayload 没有平台分支，照常返回 v1 载荷并验签通过，拒绝发生在调用方（inboundAcceptor 在验签之后检查 platform === \"android\" && !clientRole）。运行时结果一致（LAN 与中继两条路径都拒绝），但单独复用 TS 签名函数做校验会漏掉这条门禁。见 checks.signatureValid.androidV2NoRole。",
     "中继转交配对申请时只解析 requester 的 deviceId / displayName / platform / appVersion / publicKey / clientRole，没有 productId 字段；它的验签载荷也不含 productId。即使申请方声明了 productId，中继也不会据此做任何判断，只原样透传整个 request。"
   ],
@@ -41,7 +41,7 @@
   "requestNotes": {
     "desktopV1": "桌面 v1 申请：带 productId，不带 clientRole。签名版本 v1。",
     "desktopV1Legacy": "旧桌面 v1 申请：既不带 productId 也不带 clientRole。缺失的 productId 按 zcode 解释。",
-    "androidV2": "手机 v2 申请：带签名的 clientRole=controller，但当前不带 productId。",
+    "androidV2": "手机 v2 申请：带签名的 clientRole=controller，并声明 productId=fenjue；产品声明不进签名载荷。", 
     "androidV2NoRole": "旧手机申请：platform=android 但不带 clientRole，签名版本 v1。中继与桌面都拒绝。"
   },
   "requests": {
@@ -78,6 +78,7 @@
         "platform": "android",
         "appVersion": "0.1.15+20",
         "publicKey": "MCowBQYDK2VwAyEAJUO5L/EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0=",
+        "productId": "fenjue",
         "clientRole": "controller"
       },
       "requestedAt": 1760000000000,
@@ -265,8 +266,8 @@
         "zcode": true
       },
       "androidV2": {
-        "fenjue": false,
-        "zcode": true
+        "fenjue": true,
+        "zcode": false
       },
       "androidV2NoRole": {
         "fenjue": false,

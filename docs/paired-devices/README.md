@@ -159,16 +159,16 @@ sequenceDiagram
 - 重放防护：每个方向 counter 严格递增，重复或回退即终止连接；握手失败只关闭该连接。
 - **握手拒绝回传原因**（2026-12-20，方案 §8.4 D1）：目标端在回出自己 `hello` **之前**校验发起端 hello，失败时先写一帧 `{ type: "hello-reject", reason }` 再半关闭（`end()`，让帧先发出去），不再直接 `destroy()`。`reason` 是封闭枚举（`notPaired` / `revoked` / `productMismatch` / `badSignature` / `identityMismatch` / `malformed` / `unsupportedProtocol`），定义在 [packages/shared/src/paired-devices/session.ts](../../packages/shared/src/paired-devices/session.ts) 的 `deviceSessionHelloRejectFrameSchema`，三端共用。发起端据此抛 `paired-device.handshake.rejected.<reason>`，属于永久错误，**不换路**（对端可达且已明确拒绝，经中继到的是同一台设备），重连循环随即按终态上报。**不签名**：这条帧只让发起端放弃，不赋予任何权限，伪造它的最坏后果等同于掐断流；未认证帧只用于「放弃」，发起端收到后必须关流并失败。只回传这七类「重试结果恒定」的拒绝，目标 Host 不可用等内部错误仍直接关流。**兼容**：旧发起端把拒绝帧当未知帧类型，走既有的「期望 hello」分支，行为与此前一致；旧目标端不发拒绝帧，新发起端照旧等超时。两端可分别升级（隔离实例实测，见 §8）。
 - **多设备并发互联（2026-12-09）**：目标端不设已配对设备的并发连接数量上限。不同 `deviceId` 的桌面控制端（v1）各自持有独立的 `MessagePort` 与 Host `paired-device` attachment（独立的 `ChannelServer`、`connectionScope` 与 `PairedDeviceWorkspaceIdentityMapper`），并发访问互不挤占、互不影响；仅**同一 `deviceId`** 重连（如断网恢复或切承载）握手就绪后，以 `reason=superseded` 替换该设备自己的旧连接。手机控制端（v2，`mobilePeers`）继续独立无上限并发，与桌面控制端互不占用槽位。目标 Host 的 `onProjectDisplayOrder` 仅允许本机 `local` attachment 写入，避免多台远端控制端改写目标机本机项目排序。
-- **承载选择**：控制端连接时先尝试局域网直连（连接阶段 1.5 秒），失败或设备标记为只能经中继时走中枢殿。两种承载对会话层完全相同（`ByteStream`：TCP 是 `net.Socket`，中继是 `RelayStream`）。
+- **承载选择（2026-12-26，P2P 接入中）**：控制端先尝试 LAN，握手前不可达/超时后尝试 relay 信令协商的 P2P DataChannel，P2P 在 5 秒内未完成设备签名 hello 时只回退一次到 relay；LAN/P2P 的明确签名、身份、产品或 `hello-reject` 错误终态不换路。三种承载均适配同一会话层字节流（`net.Socket` / `RelayStream` / DataChannel adapter）。P2P 规格与未验项见[安全规格](./p2p-nat-traversal.md)。
 - **局域网地址是候选，不是事实（2026-12-20，一期）**。局域网地址会变，任何一侧都不得把「配对那一刻记下的地址」当成事实。候选有三个来源：配对码（初值）、局域网发现（§7.1，桌面与手机都接入）、**地址通告**（本次新增：目标端在已认证的手机会话里告知自己的当前可达地址）。规则四条，桌面与手机共同遵守：
   1. 候选是否可用只由握手证明——沿用下一条「1.5 秒内收到对端握手」。地址本身不被信任：冒充者过不了握手中的对端公钥校验，验签失败不换路。
-  2. 控制端按最近排序逐个试候选，局域网尝试有总预算（手机端 3 秒），候选举尽或预算用尽即走中继，不拖延中继。
-  3. 中继始终是兜底，经中继连上后目标端会再通告一次地址，下一次连接即可回到局域网。
+  2. 控制端按最近排序逐个试 LAN 候选；LAN 不可用后尝试 P2P，协商与 ICE 使用固定 5 秒 budget，超时、UDP 不可用或对端不支持即关闭候选承载。
+  3. Relay 是唯一兜底：P2P 失败后只打开一次现有 relay byte stream；经 relay 连上后目标端会再通告一次地址，下一次连接仍先试 LAN。
   4. 刷新候选只改记录里的地址字段，不整条覆盖（桌面端 D3 的教训）。
   **地址通告的线格式**：`{ zcode_type: "paired-device-session-endpoints", endpoints: [{ host, port }] }`，定义在 [session.ts](../../packages/shared/src/paired-devices/session.ts) 的 `mobileDeviceSessionEndpointsSchema`（host 只允许 IPv4 字面量，最多 8 条）。只在已认证的 AEAD 数据通道内发送，与保活 ping/pong 同类，不进入 Host/Web 业务。目标端只向手机会话（v2）发送，桌面对桌面不发（桌面之间由 §7.1 的发现刷新）。旧版手机把它当普通数据帧转给内嵌网页，网页对非业务载荷静默丢弃；新版手机连旧桌面收不到通告，行为与之前相同。
-  **实现落点（一期）**：目标端 [mobileSessionEndpoints.ts](../../packages/desktop/src/main/paired-devices/mobileSessionEndpoints.ts)（`inboundAcceptor` 在手机会话握手后调用；两个接入点的 `peer attached` 日志带 `transport=lan|relay`）；手机端 `lan_candidates.dart`（候选表与合并规则）、`lan_dial.dart`（按序尝试与预算）、`session_page.dart`（拦截通告）、`device_store.dart`（`refreshLanCandidates`，只改地址字段）、`lan_discovery.dart` 与 Kotlin `LanDiscoveryChannel.kt`（手机端 mDNS 发现，规则见 §7.1「手机端发现」）。**桌面拨号侧未改**，仍只试发现刷新的那一个 `lanEndpoint`；候选遍历与总预算目前只有手机端实现。测试：桌面 `mobileSessionEndpoints.test.ts`、黄金样例 `sessionEndpoints` 段（TypeScript 与 Dart 合同测试各断言自己的一侧；Go 中继不读这一段）、手机 `lan_candidates_test.dart`。**真机端到端未验**（需要 Mac 与手机都装新版）：预期第一次 `transport=relay`、第二次 `transport=lan`。
-- **局域网「可用」的判据是对端握手，不是 TCP 连接成功**（2026-12-06）：Clash TUN 一类的本地虚拟网卡会就地应答连接请求，对端不可达时 `connect` 仍然成功，之后代理才关闭连接。所以局域网连接建好后，必须在 1.5 秒内收到对端握手 `hello` 才认定直连可用；在此之前关闭、出错或超时，一律销毁该连接并回落中继，不向上报错。中继也不可用时抛中继一侧的错误。握手完成后的断开不走这条回落，仍按 §7.3 的退避重连处理。
-- **手机端（`apps/fenjue-mobile`）同一判据，但回落范围更窄**（2026-12-06）：手机开着 Clash 一类 VPN（TUN 模式）且不在目标局域网时会遇到同样的假连接。局域网连接建好后 1.5 秒内没收到对端握手 `hello`（超时），或握手完成前连接被关闭，才回落中继；收到 `hello` 但验签失败、首帧不是握手等一律直接报错，不回落（沿用原有「验签失败不回落」）。局域网配对同理：申请发出后一个字节都没收到连接就断开，视为局域网不可达，回落中继配对；收到过字节之后的断开仍按配对失败处理。
+  **实现落点（一期）**：目标端 [mobileSessionEndpoints.ts](../../packages/desktop/src/main/paired-devices/mobileSessionEndpoints.ts)（`inboundAcceptor` 在手机会话握手后调用；`peer attached` 日志带 `transport=lan|p2p|relay`）；手机端 `lan_candidates.dart`（候选表与合并规则）、`lan_dial.dart`（按序尝试与预算）、`session_page.dart`（拦截通告）、`device_store.dart`（`refreshLanCandidates`，只改地址字段）、`lan_discovery.dart` 与 Kotlin `LanDiscoveryChannel.kt`（手机端 mDNS 发现，规则见 §7.1「手机端发现」）。**桌面拨号侧未改**，仍只试发现刷新的那一个 `lanEndpoint`；候选遍历与总预算目前只有手机端实现。测试：桌面 `mobileSessionEndpoints.test.ts`、黄金样例 `sessionEndpoints` 段（TypeScript 与 Dart 合同测试各断言自己的一侧；Go 中继不读这一段）、手机 `lan_candidates_test.dart`。**真机端到端未验**（需要 Mac 与手机都装新版）：预期第一次 `transport=relay`、第二次 `transport=lan`。
+- **局域网「可用」的判据是对端握手，不是 TCP 连接成功**（2026-12-06）：Clash TUN 一类的本地虚拟网卡会就地应答连接请求，对端不可达时 `connect` 仍然成功，之后代理才关闭连接。所以 LAN TCP 建好后必须在 1.5 秒内收到对端 hello 才认定可用；此前关闭、出错或超时就销毁并进入 P2P 尝试。P2P 不可用时才进入 relay；中继也不可用时抛中继侧错误。握手完成后的断开仍按 §7.3 的退避重连处理。
+- **手机端（`apps/fenjue-mobile`）同一判据并按 LAN→P2P→relay 选择**：LAN 候选仍使用 1.5 秒握手判据与 3 秒总预算；候选失败后走 5 秒 P2P attempt，再走一次 relay。LAN/P2P 收到签名、身份、产品、role 或 `hello-reject` 错误均直接报错，不换路。局域网配对仍按原规则：申请发出后一个字节都没收到连接就断开，视为局域网不可达，回落中继配对；收到过字节之后的断开仍按配对失败处理。
 - 目标端必须有运行中的主窗口（Host 随窗口存在）；关窗后不可控。
 
 ### 4.1 v4 握手在配对连接上的归属（`trusted-host-relay`）
@@ -348,7 +348,7 @@ A.main（配对/入站）     A.host ── stream ── B.main
 - **产品白名单** `RELAY_PRODUCTS`（逗号分隔；未设置时只放行 `zcode`，与多产品前的部署一致）。中枢殿用 drop-in `/etc/systemd/system/zcode-device-relay.service.d/products.conf` 设为 `zcode,yiyuan`，回滚删掉该文件即可。
 - **设备 ID 形状**（`feat/20261223-relay-device-id-binding`，已测试、未部署）：任何产品的设备 ID、`stream-open`/`revoke`/`pair-sync` 的目标 ID、客户端自选的 `streamId`/`pairRequestId` 都不能含内部键分隔符（`:` `|` `<` `>`、空白、控制字符），否则能在缺省命名空间里占到别的产品的键；缺省产品**不限制长度和字符集**（生产状态里有 58 台冒烟留下的 64 位十六进制身份，`appVersion=test`），非缺省产品必须是 32 位十六进制且**首次登记时等于登记公钥的摘要**（`sha256(SPKI DER)[:16]` hex），防止用自己的钥匙冒用别人的 ID。`streamId` 与 `pairRequestId` 在内存表里也按产品隔离键（`handlePairResolve` 查找与删除必须用同一个作用域键——测试抓过一处查找改了、删除没改的误删）。
 - **邀请码属于创建它的产品**：别的产品的设备拿到码不能配对，码不被消耗、不转交。
-- 部署记录：2026-12-23 21:49 换上多产品版本（`device-relay.bak-20261223-214542-pre-products`，状态备份同目录），焚诀 503 台设备键不变、在线 4 秒内回连；一源行渊以 `product=yiyuan` 登记。测试入口：`go test -race services/device-relay/main.go services/device-relay/main_test.go services/device-relay/contract_vectors_test.go services/device-relay/fault_boundary_test.go services/device-relay/product_test.go`（48 个顶层/子测试）。
+- 部署记录：2026-12-23 21:49 换上多产品版本（`device-relay.bak-20261223-214542-pre-products`，状态备份同目录），焚诀 503 台设备键不变、在线 4 秒内回连；一源行渊以 `product=yiyuan` 登记。当前 Go 回归命令见 §11.5，新增 `stun.go` 与 `p2p_test.go` 也必须列入文件参数。
 - 一源侧的实现与配对方式见一源仓库 README「公网中继」；它不做端到端加密（两条腿都是 wss，明文只在 nginx/中继进程内存），焚诀流内仍保持 E2E。
 
 ## 7.1 开关
@@ -371,11 +371,11 @@ A.main（配对/入站）     A.host ── stream ── B.main
 - **已知边界**：手机开着 Clash 一类 VPN 时能否发现，取决于系统实现，需真机确认；不能发现时回落到「中继 + 地址通告」。targetSdk 升到 37（Android 17）时本地网络访问受限，届时需补 `ACCESS_LOCAL_NETWORK` 或系统选择器流程。
 - **Dart 侧**：`lan_discovery.dart` 校验并转换事件；`PairingPage` 按配对记录过滤后调 `PairedDeviceStore.refreshLanCandidates`，候选顺序没变化时不落盘。
 
-### 连接方式的展示（设备列表的局域网 / 中继图标，2026-12-20）
+### 连接方式的展示（设备列表的 LAN / P2P / relay 图标，2026-12-20 起）
 
-- **语义**：只在一台设备**当前有连接**时标明这条连接走的是局域网（`lan`）还是中继（`relay`）；没有连接不显示，不根据地址或候选推测。它是「方式」不是「状态」，不用成功/警告色。
+- **语义**：只在一台设备**当前有连接**时标明这条连接走的是 LAN（`lan`）、P2P（`p2p`）还是 relay（`relay`）；没有连接不显示，不根据地址或候选推测。它是「方式」不是「状态」，不用成功/警告色。
 - **桌面端**：设备切换器里的设备都是本机主动连出去的，绿点表示这条出站连接在线。`connectPairedDevice` 在成功时带出 `transport`（`@zcode/shared/paired-devices` 的 `PairedDeviceTransport`），Host 把它记在当前这条物理连接上，`readConnectionStates` 只在 `online` 时投影到远程项目目录主机条目的 `transport` 字段。该字段与 `connectionStatus` 一样是实时只读投影，**不落盘、不是连接实例的第二所有者**；连接换代时更新，断开后不再带出。入站连接（别的设备连进本机）的传输方式不上这个列表。
-- **图标**：两个成对的自绘图形，`size-3.5`、中性色。**局域网直连**——两个设备节点一条直线相连；**经中继**——同样两个节点，中间多一个中转节点、折线相连，节点上方两道短弧。桌面端悬停显示文字（`pairedDevices.transport.lan` / `pairedDevices.transport.relay`）。
+- **图标**：两个成对的自绘图形，`size-3.5`、中性色。**LAN**——两个设备节点一条直线相连；**P2P**——同样两个节点，以交叉弧线表示直达；**relay**——中间增加中转节点、两段折线与两道短弧。桌面端悬停显示本地化文字。
 - **手机端**：见 `docs/mobile/flutter-android-implementation.md`「连接方式的展示」。
 
 ### 局域网发现的接口与生命周期
@@ -575,7 +575,7 @@ hello 已接收但连接尚未返回给 owner 的阶段，流仍可能关闭（�
 ### 2026-12-20：配对申请与回执的跨语言黄金样例（焚诀四端互联架构重构方案 §8.3 施工前准备）
 
 - **样例**：[paired-devices-contract-vectors.json](../../packages/shared/test/fixtures/paired-devices-contract-vectors.json)。四条配对申请（桌面 v1 带产品、旧桌面 v1、手机 v2、手机 v2 缺角色）、LAN 与中继两种批准回执，`checks` 段逐条记录现行行为的期望值。身份由公开测试种子派生，不含私钥。
-- **合同测试**：TypeScript [pairedDevicesContractVectors.test.ts](../../packages/desktop/test/pairedDevicesContractVectors.test.ts)（26 条，在工程回归清单内）与 Go [contract_vectors_test.go](../../services/device-relay/contract_vectors_test.go)（3 个顶层 / 10 个子测试，随 `go test main.go main_test.go contract_vectors_test.go` 运行）读同一份文件。改任一端的线格式、签名载荷或校验规则前，先改样例并让两端同时通过。
+- **合同测试**：TypeScript [pairedDevicesContractVectors.test.ts](../../packages/desktop/test/pairedDevicesContractVectors.test.ts)（26 条，在工程回归清单内）与 Go [contract_vectors_test.go](../../services/device-relay/contract_vectors_test.go)（3 个顶层 / 10 个子测试，随 `go test main.go stun.go main_test.go contract_vectors_test.go fault_boundary_test.go product_test.go p2p_test.go` 运行）读同一份文件。改任一端的线格式、签名载荷或校验规则前，先改样例并让两端同时通过。
 - **钉住的现行边界**：`productId` 不进入签名载荷，篡改后签名仍有效；`clientRole` 与 `displayName` 受签名保护；LAN 回执带批准端 `productId`、中继回执原本不带（2026-12-20 修复 D4 后两条路径一致，样例已同步）；中继 `requester` 结构体无 `productId` 字段；手机申请不带 `productId`，焚诀门禁因此拒绝。
 - **首跑发现（方案 §8.4 D11）**：对 `platform=android` 且无 `clientRole` 的申请，Go 的签名函数直接返回不合法，TypeScript 的签名函数返回 v1 载荷且验签通过，拒绝只在 [LAN acceptor](../../packages/desktop/src/main/paired-devices/inboundAcceptor.ts) 的调用方检查里。运行时两条路径都拒绝，但门禁不在签名函数内，单独复用它做校验会漏掉。样例的 `checks.signatureValid` 按语言记录这一差异。
 - **Dart 侧（2026-12-20 补）**：[contract_vectors_test.dart](../../apps/fenjue-mobile/test/paired/contract_vectors_test.dart) 读同一份样例，用样例的公开种子构造身份，断言申请对象 `jsonEncode` 后与样例逐字节相同、签名值相同——三端的 Ed25519 实现对同一载荷签出同一结果，至此有三份证据。LAN 与中继两处手写的申请构造合并为 [pairing_request.dart](../../apps/fenjue-mobile/lib/paired/pairing_request.dart)，行为等价：外层信封的键、事件顺序均未变；`requestedAt` 的取值从「签名之后」变为「签名之前」，该字段不进签名、无任何一端校验新鲜度，无可观察影响。运行：在 `apps/fenjue-mobile` 下 `flutter test`（此前该工程没有测试目录）。
@@ -766,8 +766,8 @@ node packages/desktop/test/e2e/remote-control/connection/manual-review/pending/p
 中继工程回归（独立 Go 入口，不属于 App 业务单测）：
 
 ```sh
-go test -race services/device-relay/main.go services/device-relay/main_test.go
-go vet services/device-relay/main.go services/device-relay/main_test.go
+go test -race services/device-relay/main.go services/device-relay/stun.go services/device-relay/main_test.go services/device-relay/contract_vectors_test.go services/device-relay/fault_boundary_test.go services/device-relay/product_test.go services/device-relay/p2p_test.go
+go vet services/device-relay/main.go services/device-relay/stun.go services/device-relay/main_test.go services/device-relay/contract_vectors_test.go services/device-relay/fault_boundary_test.go services/device-relay/product_test.go services/device-relay/p2p_test.go
 ```
 
 ### 2026-11-29：4.0.4 真机 + 4.0.5 门禁
@@ -993,7 +993,7 @@ go vet services/device-relay/main.go services/device-relay/main_test.go
 本节与 §10、§8.2 的现行行为由以下测试钉住，运行方式（在 `services/device-relay` 下）：
 
 ```
-mise x go@1.27.4 -- go test -count=1 -race main.go main_test.go contract_vectors_test.go fault_boundary_test.go
+mise x go@1.27.4 -- go test -count=1 -race main.go stun.go main_test.go contract_vectors_test.go fault_boundary_test.go product_test.go p2p_test.go
 ```
 
 共 30 个顶层测试、10 个子测试。

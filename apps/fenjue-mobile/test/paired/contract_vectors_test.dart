@@ -110,13 +110,12 @@ void main() {
     );
   });
 
-  test('手机申请不带 productId（现行行为，方案 §8.4 D5）', () {
-    // 修复 D5 时先改样例的 productGate，再改申请构造，最后改这条断言。
-    expect(requester.containsKey('productId'), false);
+  test('手机申请声明 Fenjue 产品，目标 Main 可执行产品门禁', () {
+    expect(requester['productId'], 'fenjue');
     expect(
       ((_vectors['checks'] as Map<String, dynamic>)['productGate']
           as Map<String, dynamic>)['androidV2']['fenjue'],
-      false,
+      true,
     );
   });
 

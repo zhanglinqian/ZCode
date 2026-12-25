@@ -1,8 +1,8 @@
 // 设备列表的承载标记（docs/mobile/flutter-android-implementation.md「连接方式的展示」）。
 //
 // 此前连接走的是局域网还是中继只在会话页的日志里。这里钉住三件事：
-// - 会话承载的判定：局域网候选拨号拿到通道是局域网，回落中继是中继；
-// - 两种图形画法不同（经中继多一个中转节点与两道弧），承载或颜色变化时重绘；
+// - 会话承载的判定：LAN、P2P 和 relay 只在对应通道完成握手后投影；
+// - 三种图形画法不同（P2P 使用交叉弧，中继有转发节点），承载或颜色变化时重绘；
 // - 图标带无障碍说明，与文字标签一致。
 //
 // 会话页里「通道建立后调用一次 onTransport」的接线依赖 WebView 插件，单元测试驱动不了，
@@ -52,13 +52,18 @@ _RecordingCanvas _paint(
 
 void main() {
   group('会话承载的判定', () {
-    test('局域网候选拨号成功是局域网，回落中继是中继', () {
+    test('LAN、P2P 与中继分别映射为实际承载', () {
       expect(sessionTransport(usedLan: true), DeviceTransport.lan);
+      expect(
+        sessionTransport(usedLan: false, usedP2p: true),
+        DeviceTransport.p2p,
+      );
       expect(sessionTransport(usedLan: false), DeviceTransport.relay);
     });
 
     test('标签与枚举一一对应', () {
       expect(deviceTransportLabel(DeviceTransport.lan), '局域网直连');
+      expect(deviceTransportLabel(DeviceTransport.p2p), 'P2P 直连');
       expect(deviceTransportLabel(DeviceTransport.relay), '经中继');
     });
   });
@@ -70,6 +75,14 @@ void main() {
       expect(canvas.lines, hasLength(1));
       expect(canvas.circles, isEmpty);
       expect(canvas.arcs, isEmpty);
+    });
+
+    test('P2P：两个设备节点、两段直线与两道交叉弧，没有中转节点', () {
+      final canvas = _paint(DeviceTransport.p2p);
+      expect(canvas.rects, hasLength(2));
+      expect(canvas.lines, hasLength(2));
+      expect(canvas.circles, isEmpty);
+      expect(canvas.arcs, hasLength(2));
     });
 
     test('经中继：两个设备节点、两段折线、一个中转节点、两道弧', () {

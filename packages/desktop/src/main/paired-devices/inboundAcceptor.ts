@@ -197,7 +197,10 @@ export function startInboundPairedDeviceAcceptor(
     );
   };
 
-  const handleConnection = (socket: ByteStream, transport: "lan" | "relay") => {
+  const handleConnection = (
+    socket: ByteStream, transport: "lan" | "relay" | "p2p",
+    expectedDeviceId?: PairedDeviceId, onAuthenticated?: () => void,
+  ) => {
     socket.setNoDelay();
     const sessionId = `paired-inbound-${++nextSessionId}`;
     let peer: ActivePeer | undefined;
@@ -349,6 +352,7 @@ export function startInboundPairedDeviceAcceptor(
       if (typeof hello?.deviceId !== "string")
         throw new Error("paired-device.handshake.malformed");
       const deviceId = hello.deviceId as PairedDeviceId;
+      if (expectedDeviceId && deviceId !== expectedDeviceId) throw new Error("paired-device.handshake.identityMismatch");
       const admissionEpoch = admissionEpochs.get(deviceId) ?? 0;
       const peerRecord = await dependencies.resolvePeerRecord(deviceId);
       if ((admissionEpochs.get(deviceId) ?? 0) !== admissionEpoch)
@@ -402,7 +406,7 @@ export function startInboundPairedDeviceAcceptor(
         }
         mobilePeers.add(next);
         clearTimeout(handshakeTimer);
-        socket.write(encodeFrame({ type: "hello", hello: own.hello }));
+        socket.write(encodeFrame({ type: "hello", hello: own.hello })); onAuthenticated?.();
         // 地址通告（docs/paired-devices §4「局域网地址是候选，不是事实」）：握手完成后把本机
         // 当前的可达地址告诉手机，它下一次连接就能先试局域网。
         const endpointsFrame = createMobileSessionEndpointsFrame(session, listeningPort);
@@ -489,7 +493,7 @@ export function startInboundPairedDeviceAcceptor(
       });
       port1.on("close", () => closePeer(next, "port-closed"));
       clearTimeout(handshakeTimer);
-      socket.write(encodeFrame({ type: "hello", hello: own.hello }));
+      socket.write(encodeFrame({ type: "hello", hello: own.hello })); onAuthenticated?.();
       dependencies.logger.info(
         `[paired-devices] peer attached device=${deviceId} session=${sessionId} transport=${transport}`,
       );
@@ -747,6 +751,9 @@ export function startInboundPairedDeviceAcceptor(
     /** 经中枢殿中继打开的入站字节流：与局域网 TCP 连接走同一套握手与转发逻辑。 */
     handleRelayStream(stream: ByteStream) {
       handleConnection(stream, "relay");
+    },
+    handleP2PStream(stream: ByteStream, sourceDeviceId: PairedDeviceId, onAuthenticated: () => void) {
+      handleConnection(stream, "p2p", sourceDeviceId, onAuthenticated);
     },
     disconnectDevice(deviceId: string) {
       // 拒绝撤销前已开始、await后才完成的桌面/手机attachment，防止迟到连接重新发布。

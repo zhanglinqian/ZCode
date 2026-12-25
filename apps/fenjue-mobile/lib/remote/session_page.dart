@@ -8,6 +8,7 @@ import 'transport_icon.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import '../paired/device_identity.dart';
 import '../paired/lan_dial.dart';
+import '../paired/device_p2p.dart';
 import '../paired/pairing_client.dart' show newRequestId;
 import '../paired/lan_candidates.dart';
 import '../paired/relay_transport.dart';
@@ -24,8 +25,7 @@ class RemoteSessionPage extends StatefulWidget {
   /// 目标端通告了当前的局域网可达地址（已认证会话内）。实现方只更新该记录的地址字段。
   final Future<void> Function(List<LanEndpoint> endpoints)? onEndpoints;
 
-  /// 本次会话实际使用的承载：局域网候选拨号成功是 [DeviceTransport.lan]，回落中继是
-  /// [DeviceTransport.relay]。只在通道建立后调用一次，供设备列表展示。
+  /// 本次会话实际使用的承载：局域网、P2P 或中继。只在通道建立后调用一次，供设备列表展示。
   final void Function(DeviceTransport transport)? onTransport;
   const RemoteSessionPage({
     super.key,
@@ -203,6 +203,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
         peerPublicKey: widget.peer['publicKey'] as String,
       );
       final usedLan = channel != null;
+      var usedP2p = false;
       if (channel == null) {
         final relay = await RelayTransport.connect(
           endpoint: widget.endpoint,
@@ -222,15 +223,44 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
           'type': 'pair-sync',
           'targetDeviceId': widget.peer['deviceId'],
         });
-        developer.log('paired-device transport=relay');
-        stream = RelayByteStream.open(relay, widget.peer['deviceId'] as String);
-        final relayChannel = await EncryptedDeviceStream.connect(
-          stream: stream,
-          identity: widget.identity,
-          peerId: widget.peer['deviceId'] as String,
-          peerPublicKey: widget.peer['publicKey'] as String,
-        );
-        channel = relayChannel;
+        try {
+          final p2pStream = await DeviceP2PTransport.connect(
+            relay: relay,
+            relayEndpoint: widget.endpoint,
+            identity: widget.identity,
+            peerId: widget.peer['deviceId'] as String,
+            peerPublicKey: widget.peer['publicKey'] as String,
+            peerProductId: widget.peer['productId'] as String? ?? 'zcode',
+          );
+          channel = await EncryptedDeviceStream.connect(
+            stream: p2pStream,
+            identity: widget.identity,
+            peerId: widget.peer['deviceId'] as String,
+            peerPublicKey: widget.peer['publicKey'] as String,
+          );
+          usedP2p = true;
+          developer.log('paired-device transport=p2p');
+        } on DeviceP2PException catch (error) {
+          if (error.terminal) rethrow;
+          developer.log('paired-device P2P unavailable: ${error.code}');
+        } on HandshakeTimeout {
+          developer.log('paired-device P2P handshake timed out');
+        } on HandshakeConnectionClosed {
+          developer.log('paired-device P2P channel closed before hello');
+        }
+        if (channel == null) {
+          developer.log('paired-device transport=relay');
+          stream = RelayByteStream.open(
+            relay,
+            widget.peer['deviceId'] as String,
+          );
+          channel = await EncryptedDeviceStream.connect(
+            stream: stream,
+            identity: widget.identity,
+            peerId: widget.peer['deviceId'] as String,
+            peerPublicKey: widget.peer['publicKey'] as String,
+          );
+        }
       }
       if (!mounted) {
         await channel.close();
@@ -238,7 +268,9 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
         return;
       }
       _channel = channel;
-      widget.onTransport?.call(sessionTransport(usedLan: usedLan));
+      widget.onTransport?.call(
+        sessionTransport(usedLan: usedLan, usedP2p: usedP2p),
+      );
       var closedNotified = false;
       void notifyClosed() {
         if (_revoked || closedNotified) return;

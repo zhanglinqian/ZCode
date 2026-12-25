@@ -28,7 +28,8 @@ String pairingRequestSigningPayload({
 /// 保证 requester 的字段、键顺序与签名完全相同。
 ///
 /// `platform` 固定为 android，`clientRole` 固定为 controller：手机只作为控制端，
-/// 角色属于签名身份。`productId` 当前不带（方案 §8.4 D5，修复时先改黄金样例）。
+/// 角色属于签名身份。`productId` 声明 Fenjue source-server 产品，目标端逐条检查；它不在
+/// v2 签名载荷中，以保持现有跨版本签名合同。
 Future<Map<String, dynamic>> buildPairingRequest({
   required DeviceIdentity identity,
   required String displayName,
@@ -43,6 +44,7 @@ Future<Map<String, dynamic>> buildPairingRequest({
     'platform': 'android',
     'appVersion': appVersion,
     'publicKey': identity.publicKey,
+    'productId': 'fenjue',
     'clientRole': 'controller',
   };
   final signature = await identity.sign(

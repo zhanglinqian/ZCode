@@ -4,7 +4,7 @@
  */
 export const desktopPairedDevicesModule = {
   id: "desktop-paired-devices",
-  requires: ["client", "desktop", "paired-devices", "services", "shared", "web-remote-relay"],
+  requires: ["client", "desktop", "paired-devices", "paired-device-p2p", "services", "shared", "web-remote-relay"],
   provides: ["desktop-paired-devices"],
   publicEntrypoints: ["index.ts", "contract.ts"],
 } as const;

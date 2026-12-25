@@ -29,6 +29,7 @@ import {
   getOrCreateDeviceIdentity,
   getPairedDeviceRelayUrl,
   renamePairedDevice,
+  verifyDeviceMessage,
   requestPairedDevicePairing,
   revokePairedDevice,
   setPairedDeviceRelayUrl,
@@ -37,7 +38,13 @@ import {
 import { createLanDiscovery, type LanDiscovery } from "./lanDiscovery.js";
 import { startInboundPairedDeviceAcceptor } from "./inboundAcceptor.js";
 import type { InboundAcceptorDependencies } from "./inboundAcceptor.js";
+import { PAIRED_DEVICE_RELAY_PRODUCT_ID } from "@zcode/shared/paired-devices";
 import type { PairedDeviceInboundAcceptor } from "./contract.js";
+import {
+  createSelfHostedStunUrl,
+  createPairedDeviceP2pService,
+  type PairedDeviceP2pService,
+} from "../../shared/paired-devices/p2p/index.js";
 
 export interface PairedDeviceServiceDependencies {
   /** 手机 v2 入站会话；留在入口实现（与官方远控共用窗口 Host attachment），经依赖注入交给服务。 */
@@ -211,6 +218,37 @@ export function createPairedDeviceService(
   );
   // 中枢殿中继客户端（Main 侧）：承担「被配对」与「被连接」的入站方向；发起方的出站连接由 Host 自己的客户端完成。
   let pairedDeviceRelay: RelayClient | undefined;
+  const pairedDeviceP2p: PairedDeviceP2pService = createPairedDeviceP2pService({
+    role: "main",
+    pairedDeviceProductId: ZCODE_PRODUCT_ID,
+    relayProductId: PAIRED_DEVICE_RELAY_PRODUCT_ID,
+    async getLocalDeviceId() {
+      return (await getOrCreateDeviceIdentity()).deviceId;
+    },
+    async resolvePeer(deviceId) {
+      const record = await pairedDeviceStore.resolveRecord(deviceId);
+      return record
+        ? { publicKey: record.publicKey, ...(record.productId ? { productId: record.productId } : {}) }
+        : undefined;
+    },
+    verifyPeerSignature: verifyDeviceMessage,
+    async getStunUrls() {
+      const relayUrl = await getPairedDeviceRelayUrl();
+      const stunUrl = relayUrl ? createSelfHostedStunUrl(relayUrl) : undefined;
+      return stunUrl ? [stunUrl] : [];
+    },
+    sendSignal(targetDeviceId, fields) {
+      if (!pairedDeviceRelay) throw new Error("paired-device.relay.offline");
+      return pairedDeviceRelay.sendP2PSignal(targetDeviceId, fields);
+    },
+    onIncomingStream(stream, sourceDeviceId, markAuthenticated) {
+      pairedDeviceInboundAcceptorRef.current.handleP2PStream(
+        stream,
+        sourceDeviceId,
+        markAuthenticated,
+      );
+    },
+  });
   /** 把一条已在本机落库的配对关系声明给中继；两侧都声明后中继才放行字节流。中继未连上时静默跳过。 */
   function syncPairedDeviceToRelay(
     deviceId: PairedDeviceRecord["deviceId"],
@@ -243,6 +281,8 @@ export function createPairedDeviceService(
                 ),
               );
           },
+          onP2PSignal: (message) => pairedDeviceP2p.handleSignal(message),
+          onP2PError: (negotiationId, code) => pairedDeviceP2p.handleError(negotiationId, code),
           onIncomingStream: (stream) =>
             pairedDeviceInboundAcceptorRef.current.handleRelayStream(stream),
           onPairingRequest: (pending) => {
@@ -507,6 +547,7 @@ export function createPairedDeviceService(
   }
 
   function dispose(): void {
+    pairedDeviceP2p.dispose();
     pairedDeviceLanDiscovery?.stop();
     // 修复原因（2026-12-20，方案 §8.4 D6）：此前中继客户端在退出时不停，连接靠进程退出回收。
     // stop() 幂等：清掉重连与心跳定时器、让挂起的等待以 relay.stopped 失败、断开连接。

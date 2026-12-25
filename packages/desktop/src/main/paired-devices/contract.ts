@@ -30,6 +30,12 @@ export interface PairedDeviceInboundAcceptor {
   listPeers(): PairedDeviceInboundPeer[];
   /** 处理一条经中枢殿中继到达的入站字节流（由中继客户端在收到 stream-open 时调用）。 */
   handleRelayStream(stream: ByteStream): void;
+  /** 处理一条已完成 ICE/DataChannel 建链的 P2P 流；仍需通过原设备签名 hello 才能接入 Host。 */
+  handleP2PStream(
+    stream: ByteStream,
+    sourceDeviceId: PairedDeviceId,
+    onAuthenticated: () => void,
+  ): void;
   /** 为稳定邀请码构造当前 LAN 路由；acceptor 未启动时抛错。 */
   createPairingCode(token: string): Promise<import("@zcode/shared/paired-devices").PersistentLanPairingCodePayload>;
   /** 裁决一条等待中的配对申请；该申请已超时或不存在时返回 false。 */

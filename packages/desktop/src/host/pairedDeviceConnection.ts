@@ -10,6 +10,7 @@ import { RemoteServiceAccess } from "@zcode/client";
 import {
   SERVER_REMOTE_PROTOCOL_VERSION,
   ZCODE_COMPATIBILITY_MANIFEST,
+  ZCODE_PRODUCT_ID,
   ZCODE_VERSION,
   type ServerConnectOptions,
   type ServerRemoteInfo,
@@ -23,6 +24,7 @@ import {
   type PairedDeviceId,
   type PairedDeviceTransport,
 } from "@zcode/shared/paired-devices";
+import { PAIRED_DEVICE_RELAY_PRODUCT_ID } from "@zcode/shared/paired-devices";
 import type { ServerRemoteConnection } from "./serverRemoteConnection.js";
 import { registerPairedTransport } from "./paired-wsl/index.js";
 import {
@@ -34,10 +36,17 @@ import {
   encodeFrame,
   getOrCreateDeviceIdentity,
   getPairedDeviceRelayUrl,
+  verifyDeviceMessage,
   type ByteStream,
   type PairedDevicePeerSession,
   type RelayClient,
 } from "../shared/paired-devices/index.js";
+import {
+  createSelfHostedStunUrl,
+  createPairedDeviceP2pService,
+  PairedDeviceP2pError,
+  type PairedDeviceP2pService,
+} from "../shared/paired-devices/p2p/index.js";
 
 const HANDSHAKE_TIMEOUT_MS = 15_000;
 /** 局域网直连的建连时限：对端不在同一网段时很快失败，然后回退到中继。 */
@@ -74,6 +83,10 @@ const PERMANENT_CONNECT_ERROR_PATTERNS = [
   "paired-device.controllerTarget",
   "paired-device.handshake.productMismatch",
   "paired-device.handshake.badSignature",
+  "paired-device.handshake.malformed",
+  "paired-device.handshake.expectedHello",
+  "paired-device.session.expectedFrame",
+  "paired-device.session.expectedData",
   "paired-device.relay.NOT_PAIRED",
   "paired-device.relay.REVOKED",
   // 目标端经拒绝帧回传的七类原因（paired-device.handshake.rejected.<reason>）整体恒定。
@@ -89,6 +102,7 @@ export function isPermanentPairedDeviceConnectError(error: unknown): boolean {
 
 /** Host 进程自己的中继客户端；地址变化时重建，同一地址复用同一条连接。 */
 let hostRelay: { url: string; client: RelayClient } | undefined;
+let hostP2P: PairedDeviceP2pService | undefined;
 const hostRelayLogger = {
   info: (...args: unknown[]) =>
     process.stderr.write(`[paired-devices][relay][host] ${args.join(" ")}\n`),
@@ -100,6 +114,8 @@ async function getHostRelayClient(): Promise<RelayClient> {
   const url = await getPairedDeviceRelayUrl();
   if (!url) throw new Error("paired-device.relay.notConfigured");
   if (hostRelay?.url !== url) {
+    hostP2P?.dispose();
+    hostP2P = undefined;
     hostRelay?.client.stop();
     const client = createRelayClient({
       url,
@@ -107,12 +123,45 @@ async function getHostRelayClient(): Promise<RelayClient> {
       role: "host",
       identity: getOrCreateDeviceIdentity,
       logger: hostRelayLogger,
+      onP2PSignal: (message) => hostP2P?.handleSignal(message),
+      onP2PError: (negotiationId, code) => hostP2P?.handleError(negotiationId, code),
     });
     client.start();
     hostRelay = { url, client };
   }
   await hostRelay.client.whenOnline();
   return hostRelay.client;
+}
+
+async function getHostP2PService(identity: Awaited<ReturnType<typeof getOrCreateDeviceIdentity>>): Promise<PairedDeviceP2pService> {
+  const relay = await getHostRelayClient();
+  if (!hostP2P) {
+    hostP2P = createPairedDeviceP2pService({
+      role: "host",
+      pairedDeviceProductId: identity.productId ?? ZCODE_PRODUCT_ID,
+      relayProductId: PAIRED_DEVICE_RELAY_PRODUCT_ID,
+      async getLocalDeviceId() {
+        return (await getOrCreateDeviceIdentity()).deviceId;
+      },
+      async resolvePeer(deviceId) {
+        const record = await createPairedDeviceStore().resolveRecord(deviceId);
+        return record
+          ? { publicKey: record.publicKey, ...(record.productId ? { productId: record.productId } : {}) }
+          : undefined;
+      },
+      verifyPeerSignature: verifyDeviceMessage,
+      async getStunUrls() {
+        const relayUrl = await getPairedDeviceRelayUrl();
+        const stunUrl = relayUrl ? createSelfHostedStunUrl(relayUrl) : undefined;
+        return stunUrl ? [stunUrl] : [];
+      },
+      sendSignal(targetDeviceId, fields) {
+        return relay.sendP2PSignal(targetDeviceId, fields);
+      },
+      onIncomingStream() {},
+    });
+  }
+  return hostP2P;
 }
 
 /**
@@ -431,14 +480,37 @@ export async function connectPairedDevice(
       } catch (error) {
         // 目标端的明确拒绝不换路：对端可达、已经说了「不」，经中继到的是同一台设备、同一个拒绝。
         // 方案 §4「已认证拒绝不换路」；回落只会把原因换成中继侧的错误码并多付一次往返。
-        if (isDeviceSessionRejectedError(error)) throw error;
+        if (isDeviceSessionRejectedError(error) || isPermanentPairedDeviceConnectError(error))
+          throw error;
         // 尚未发布，onClose 不会被触发；丢掉这条承载，改走中继。
         options.signal?.throwIfAborted();
       }
     }
   }
+  let p2pError: unknown;
+  const p2p = await getHostP2PService(identity).catch((error: unknown) => {
+    p2pError = error;
+    return undefined;
+  });
+  if (p2p) {
+    try {
+      const connection = await p2p.connect(
+        paired.deviceId as PairedDeviceId,
+        peer.publicKey,
+        options.signal,
+      );
+      const remote = await openSession(connection.stream);
+      connection.markAuthenticated();
+      return withTransport(remote, "p2p");
+    } catch (error) {
+      if (isDeviceSessionRejectedError(error) || isPermanentPairedDeviceConnectError(error) ||
+          (error instanceof PairedDeviceP2pError && error.terminal)) throw error;
+      p2pError = error;
+      options.signal?.throwIfAborted();
+    }
+  }
   const relay = await getHostRelayClient().catch(() => undefined);
-  // 中继未配置：沿用原本的行为，把局域网一侧的原因报给调用方。
-  if (!relay) throw lanError ?? new Error("paired-device.relay.notConfigured");
+  // 中继未配置：沿用已有失败优先级，把 LAN 原因留给调用方；没有 LAN 错误时返回 P2P 原因。
+  if (!relay) throw lanError ?? p2pError ?? new Error("paired-device.relay.notConfigured");
   return withTransport(await openSession(await relay.openStream(paired.deviceId)), "relay");
 }

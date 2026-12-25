@@ -22,7 +22,7 @@ import { verifyDeviceMessage } from "../src/shared/paired-devices/index.js";
  * 不变量：
  * - 三端对同一份样例算出相同的签名载荷与验签结果；任何一端改线格式都要先改样例。
  * - 样例的 checks 段记录的是**现行行为**，包括已知缺陷（productId 不受签名保护、
- *   手机申请缺 productId；中继回执缺 productId 已于 2026-12-20 修复 D4，样例同步更新）。断言失败说明行为变了，需确认是有意的。
+ *   手机 v2 申请声明 productId=fenjue（不进签名载荷）；中继回执缺 productId 已于 2026-12-20 修复 D4，样例同步更新）。断言失败说明行为变了，需确认是有意的。
  * - 这里不放任何密钥；样例身份由公开测试种子派生，见文件 _about.identity。
  */
 interface Vector {
@@ -181,11 +181,11 @@ describe("产品门禁（现行行为）", () => {
     expect(isPairedDeviceProductCompatible("zcode", peer)).toBe(expected.zcode);
   });
 
-  it("手机申请缺 productId：焚诀桌面拒绝，官方桌面接受", () => {
-    // 这是手机首次配对被拒的直接原因（方案 §8.4 D5）。修复时先改样例的 productGate，再改申请。
-    expect(vectors.checks.productGate.androidV2.fenjue).toBe(false);
-    expect(vectors.checks.productGate.androidV2.zcode).toBe(true);
-    expect("productId" in vectors.requests.androidV2.requester).toBe(false);
+  it("手机 v2 申请声明 productId=fenjue：焚诀桌面接受，官方桌面拒绝", () => {
+    // 2026-12-26 修复方案 §8.4 D5 的产品声明部分；appVersion 仍硬编码，待另行修复。
+    expect(vectors.checks.productGate.androidV2.fenjue).toBe(true);
+    expect(vectors.checks.productGate.androidV2.zcode).toBe(false);
+    expect(vectors.requests.androidV2.requester.productId).toBe("fenjue");
   });
 });
 

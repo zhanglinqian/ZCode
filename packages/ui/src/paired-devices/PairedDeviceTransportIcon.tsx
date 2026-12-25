@@ -4,9 +4,8 @@ import { cn } from "@/components/lib/utils.js";
 /**
  * 配对连接当前使用的承载（docs/paired-devices §7.1「连接方式的展示」）。
  *
- * 两个图形成对：局域网直连是两个设备节点一条直线相连；经中继是同样两个节点，中间多一个
- * 中转节点、折线相连，节点上方两道短弧表示转发。它是「方式」不是「状态」，所以用中性色，
- * 不借用成功/警告色。
+ * 三种方式沿用同一对端点：LAN 是直线，P2P 是点到点的交叉弧线，中继在中间加转发节点。
+ * 它是「方式」不是「状态」，所以用中性色，不借用成功/警告色。
  */
 const TRANSPORT_ICON = {
   lan: (
@@ -14,6 +13,13 @@ const TRANSPORT_ICON = {
       <rect x="2" y="8" width="6" height="8" rx="1.5" />
       <rect x="16" y="8" width="6" height="8" rx="1.5" />
       <path d="M8 12h8" />
+    </>
+  ),
+  p2p: (
+    <>
+      <rect x="1" y="9" width="5" height="6" rx="1.5" />
+      <rect x="18" y="9" width="5" height="6" rx="1.5" />
+      <path d="M6 12h2M16 12h2M8 9.5c2.2-2 5.8-2 8 0M8 14.5c2.2 2 5.8 2 8 0" />
     </>
   ),
   relay: (
