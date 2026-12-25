@@ -138,7 +138,8 @@ export function windowsCliInvocation(
   });
   return {
     command: process.env.ComSpec?.trim() || "cmd.exe",
-    args: ["/d", "/s", "/c", [`"${command}"`, ...quoted].join(" ")],
+    // cmd /s /c 会去掉整行的首尾引号，再传一份外层引号才能把路径与最后一个参数完整交给命令。
+    args: ["/d", "/s", "/c", `"${[`"${command}"`, ...quoted].join(" ")}"`],
     windowsVerbatimArguments: true,
   };
 }

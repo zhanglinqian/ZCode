@@ -219,7 +219,7 @@ describe("Windows .cmd CLI 启动", () => {
     expect(launch.windowsVerbatimArguments).toBe(true);
     expect(launch.args.slice(0, 3)).toEqual(["/d", "/s", "/c"]);
     expect(launch.args[3]).toBe(
-      '"C:\\Users\\zhang\\AppData\\Roaming\\npm\\mcode.cmd" "provider" "add" "--name" "Local fixture"',
+      '""C:\\Users\\zhang\\AppData\\Roaming\\npm\\mcode.cmd" "provider" "add" "--name" "Local fixture""',
     );
     expect(windowsCliInvocation("C:\\Tools\\codex.exe", ["--version"], "win32")).toEqual({
       command: "C:\\Tools\\codex.exe",
