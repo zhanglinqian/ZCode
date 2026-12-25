@@ -1,10 +1,11 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createRootTraceContext, createSessionId } from "@zcode/contracts";
 import {
   acpChildEnv,
+  resolveAcpNode,
   streamAcpEngine,
   windowsCliInvocation,
   type AcpEngineAdapter,
@@ -241,5 +242,42 @@ describe("Windows .cmd CLI 启动", () => {
     expect(() => windowsCliInvocation('C:\\npm\\"x.cmd', [], "win32")).toThrow(
       "Invalid CLI command path",
     );
+  });
+});
+
+describe("ACP Node 发现", () => {
+  it("Windows 默认读取 %LOCALAPPDATA%\\mise 下的 Node，不再只查 macOS 路径", async () => {
+    const base = await mkdtemp(join(tmpdir(), "acp-node-"));
+    const nodePath = join(base, "mise", "installs", "node", "24.14.0", "node.exe");
+    await mkdir(dirname(nodePath), { recursive: true });
+    await writeFile(nodePath, "");
+    expect(
+      resolveAcpNode({
+        env: { LOCALAPPDATA: base, MISE_DATA_DIR: "" },
+        platform: "win32",
+        satisfies: (version) => version === "24.14.0",
+      }),
+    ).toBe(nodePath);
+  });
+
+  it("显式 MISE_DATA_DIR 覆盖默认目录，无匹配版本返回 undefined", async () => {
+    const base = await mkdtemp(join(tmpdir(), "acp-node-"));
+    const nodePath = join(base, "installs", "node", "24.14.0", "node.exe");
+    await mkdir(dirname(nodePath), { recursive: true });
+    await writeFile(nodePath, "");
+    expect(
+      resolveAcpNode({
+        env: { MISE_DATA_DIR: base },
+        platform: "win32",
+        satisfies: (version) => version === "24.14.0",
+      }),
+    ).toBe(nodePath);
+    expect(
+      resolveAcpNode({
+        env: { MISE_DATA_DIR: base },
+        platform: "win32",
+        satisfies: (version) => version === "26.15.1",
+      }),
+    ).toBeUndefined();
   });
 });

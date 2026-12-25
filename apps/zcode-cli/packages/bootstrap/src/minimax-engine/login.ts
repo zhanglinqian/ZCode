@@ -141,11 +141,13 @@ export async function minimaxLogout(
   const resolved = resolveMiniMaxRuntimeSync(env);
   if (!resolved) return failure;
   const { runtime } = resolved;
+  const launch = windowsCliInvocation(runtime.command, [...runtime.args, "logout"]);
   try {
-    await run(runtime.command, [...runtime.args, "logout"], {
+    await run(launch.command, launch.args, {
       env: cliEnv(runtime, env),
       timeout: 60_000,
       windowsHide: true,
+      ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
   } catch {
     return failure;

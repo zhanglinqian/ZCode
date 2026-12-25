@@ -74,7 +74,12 @@ function compareVersionDesc(left: string, right: string): number {
  * 满足版本约束的最高版本。找不到返回 undefined，由调用方按引擎文案报错；不自动下载。
  */
 export function resolveAcpNode(
-  options: { override?: string; satisfies?: (version: string) => boolean; env?: NodeJS.ProcessEnv } = {},
+  options: {
+    override?: string;
+    satisfies?: (version: string) => boolean;
+    env?: NodeJS.ProcessEnv;
+    platform?: NodeJS.Platform;
+  } = {},
 ): string | undefined {
   const override = options.override?.trim();
   if (override) {
@@ -82,8 +87,16 @@ export function resolveAcpNode(
     return override;
   }
   const satisfies = options.satisfies ?? (() => true);
+  const platform = options.platform ?? process.platform;
   if (!process.versions.electron && satisfies(process.version)) return process.execPath;
-  const base = options.env?.MISE_DATA_DIR || join(homedir(), ".local", "share", "mise");
+  const env = options.env;
+  // 修复：Windows 的 mise 默认目录是 %LOCALAPPDATA%\mise（与 dsh-manager 的 miseNode 一致），
+  // 原来的 ~/.local/share/mise 只存在于 macOS/Linux，Windows 打包版因此找不到 Node。
+  const base =
+    env?.MISE_DATA_DIR?.trim() ||
+    (platform === "win32"
+      ? join(env?.LOCALAPPDATA?.trim() || join(homedir(), "AppData", "Local"), "mise")
+      : join(homedir(), ".local", "share", "mise"));
   const root = join(base, "installs", "node");
   let versions: string[] = [];
   try {
@@ -92,7 +105,7 @@ export function resolveAcpNode(
     return undefined;
   }
   for (const version of versions) {
-    const bin = join(root, version, process.platform === "win32" ? "node.exe" : "bin/node");
+    const bin = join(root, version, platform === "win32" ? "node.exe" : "bin/node");
     if (existsSync(bin)) return bin;
   }
   return undefined;
