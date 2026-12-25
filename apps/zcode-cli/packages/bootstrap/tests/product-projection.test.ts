@@ -6118,6 +6118,30 @@ describe("goal 状态机", () => {
       allowed: false,
       reasonCode: "noGoalToResume",
     });
+    expect(projection.getSnapshot().availability.clearGoal).toEqual({
+      allowed: false,
+      reasonCode: "noGoalToClear",
+    });
+  });
+
+  it("clearGoal availability：有目标（含 paused）放行", () => {
+    const log = new EventLog();
+    log.push(SessionEventType.SessionCreated, { mode: "default", contextWindow: 1000 });
+    log.push(SessionEventType.TargetChanged, {
+      action: "set",
+      source: "command",
+      target: goalTarget("active"),
+    });
+    const { projection } = runAll(log.events);
+    expect(projection.getSnapshot().availability.clearGoal).toEqual({ allowed: true });
+    projection.applyEvent(
+      new EventLog().push(SessionEventType.TargetChanged, {
+        action: "status_updated",
+        source: "command",
+        target: goalTarget("paused"),
+      }),
+    );
+    expect(projection.getSnapshot().availability.clearGoal).toEqual({ allowed: true });
   });
 });
 

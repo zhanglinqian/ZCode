@@ -35,6 +35,8 @@ export function resolveEditedInput(
   if (
     result.kind === "emptyGoal" ||
     result.kind === "unsupportedGoal" ||
+    // 编辑历史消息不能改成 clearGoal 语义（删除目标不是对某轮输入的替换，replacementInputKind 也不含它）。
+    result.kind === "clearGoal" ||
     (payload.replacementKind !== undefined && payload.replacementKind !== result.kind)
   ) {
     throw new V4InputAdmissionRejectedError(

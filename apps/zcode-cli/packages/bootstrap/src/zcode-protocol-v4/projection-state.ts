@@ -181,6 +181,9 @@ export function computeAvailability(
       goalStatus === "paused"
         ? ALLOWED
         : denied(goalStatus === null ? "noGoalToResume" : "goalNotPaused"),
+    // clearGoal：删除目标，任何非空目标状态（含 paused/verified）都允许；运行中由
+    // 处理器先 abort 再清除（删除 = 用户显式放弃），不在 availability 层拒绝。
+    clearGoal: goalStatus === null ? denied("noGoalToClear") : ALLOWED,
     rewindFiles: compacting
       ? denied("compactOperationLock")
       : context.activeWorkCount > 0 || context.pendingInteractionCount > 0

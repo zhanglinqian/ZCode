@@ -365,6 +365,7 @@ completion-blocking active work，分别表达为 `activeWork.kind=compact` 和 
 | `running, followupMode=guide`，已有普通 queue                                                                | 发普通消息                               | guide 仍进入当前 active turn；既有 queue 作为未来 turn FIFO 保持原相对顺序，不构成 fallback guard                                                     |
 | `running, followupMode=guide`，无 tool batch 即终态，或因附件/Stop/不可 steer active work 不满足 eligibility | 发普通消息                               | 同一 intent 原地回退 queue；保留 payload、IDs 和 admission FIFO；模型/provider 不能作为 fallback guard                                                |
 | `running`                                                                                                    | 发 `/goal xxx`                           | 追加到 queue；消费时已有 goal 就更新，没有 goal 就设置                                                                                                |
+| `running`                                                                                                    | 发 `/goal clear`                         | 不入队：abort 当前 work 并删除目标（用户显式放弃，同 pause 的可打断语义）                                                                             |
 | `running`                                                                                                    | 发 `/compact`                            | 以 `kind=compact` 追加到 queue，不打断当前 active work；轮到时才启动 compact                                                                          |
 | `running`                                                                                                    | stop                                     | 当前轮结束为 `completed(interrupted)`；queue 原样保留；`autoDrain=false`                                                                              |
 | `running`                                                                                                    | fork stable assistant                    | allow；目标必须是更早 `completedSuccess` turn 的最后一段 completed assistant；child 只复制稳定对话历史，父 session 继续运行，共享 workspace 不 rewind |
@@ -567,6 +568,15 @@ noop marker，但 UI/CLI 不能静默移除。queued manual compact 失败或被
 - 如果之前已有 goal，就是更新目标。
 - 没有需要禁止用户操作的 `goal validating` 产品状态。
 - running 或 compacting 中发送 `/goal xxx` 时，不立即执行，追加 queue。
+
+`/goal clear`（2026-12-26）删除 session goal：
+
+- 任何非空目标状态（active/paused/verifying/notSatisfied/verified）都可删除；与 pause 同为可打断当前工作的控制命令，运行中先 abort 当前 work 再清除，不入 queue。
+- CAS 命令（`clearGoal`，必带 baseRevision）；无目标时幂等成功。
+- 清除后 `incompleteGoalBlocksQueueDrain` 解除，队列按既有 auto-drain 语义恢复消费（队首若为排队的 `/goal xxx` 会重新设置目标）。
+- 清除提示只进模型上下文（`goal_state_change`，model-only），不产生可见对话行；UI 反馈由目标面板消失（投影 `goal:null`）承载。
+- 编辑历史消息不能改成 `/goal clear` 语义（replacementInputKind 不含它，入口拒绝）。
+- Plan 模式不拦 `/goal clear`：删除是收敛操作，只拒绝会创建/推进 goal 的 set/replace/resume。
 
 ### Model 和思考深度
 

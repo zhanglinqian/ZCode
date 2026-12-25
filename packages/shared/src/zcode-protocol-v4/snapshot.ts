@@ -166,6 +166,7 @@ export const sessionActionAvailabilitySchema = z.object({
   sendQueuedNow: actionAvailabilitySchema,
   pauseGoal: actionAvailabilitySchema,
   resumeGoal: actionAvailabilitySchema,
+  clearGoal: actionAvailabilitySchema,
   // 文件撤销的 session 锁；目标资格看 turnHeader.actions.canRewindFiles。
   // optional 只用于兼容旧 CLI 的帧（旧 CLI 把锁写在行上）：客户端缺失时按允许处理。
   rewindFiles: actionAvailabilitySchema.optional(),

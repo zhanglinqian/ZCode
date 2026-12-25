@@ -102,6 +102,13 @@ describe("CommandInbox ACK 裁决", () => {
     if (missing.kind !== "ack") return;
     expect(missing.ack.reasonCode).toBe("proto.invalidPayload");
 
+    const missingGoalClearRevision = await inbox.handle(
+      envelope({ commandId: "cmd-clear-missing-revision", type: "clearGoal", payload: {} }),
+    );
+    expect(missingGoalClearRevision.kind).toBe("ack");
+    if (missingGoalClearRevision.kind === "ack")
+      expect(missingGoalClearRevision.ack.reasonCode).toBe("proto.invalidPayload");
+
     const stale = await inbox.handle(
       envelope({
         commandId: "cmd-2",
@@ -133,6 +140,22 @@ describe("CommandInbox ACK 裁决", () => {
         reasonCode: "proto.staleRevision",
       });
     }
+
+    const staleGoalClear = await inbox.handle(
+      envelope({
+        commandId: "cmd-clear-stale-revision",
+        type: "clearGoal",
+        payload: {},
+        baseRevision: 3,
+        baseLogEpoch: "epoch-current",
+      }),
+    );
+    expect(staleGoalClear.kind).toBe("ack");
+    if (staleGoalClear.kind === "ack")
+      expect(staleGoalClear.ack).toMatchObject({
+        status: "stale",
+        reasonCode: "proto.staleRevision",
+      });
   });
 
   it("Host 编排的 fork 到新 worktree（targetCwd）不按 revision CAS，仍校验 log epoch 与行目标", async () => {

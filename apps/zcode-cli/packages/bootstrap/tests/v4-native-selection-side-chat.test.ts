@@ -206,6 +206,7 @@ describe("v4 native selection side chat", () => {
   it.each([
     "sendGoalCommand",
     "resumeGoal",
+    "clearGoal",
     "editUserQuery",
     "retryTurn",
     "forkAssistant",

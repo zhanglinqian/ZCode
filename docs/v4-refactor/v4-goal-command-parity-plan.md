@@ -16,7 +16,7 @@ Out of scope for this pass:
 
 - The `Multiple system messages that are separated by user/assistant messages` failure. That is a provider SDK/version issue and should not be mixed into this fix.
 - Full standalone goal setup mode parity (`direct` / `quick` / `grill` and `ExitGoalSetup` approval cards). z-code-2 added that later, but current v4 protocol only exposes `sendGoalCommand(text)` and `resumeGoal`.
-- `/goal show`, `/goal pause`, and `/goal clear` protocol behavior. The old parser recognized these actions, but v4 has no matching command payloads yet.
+- `/goal show`, `/goal pause`, and `/goal clear` protocol behavior. The old parser recognized these actions, but v4 has no matching command payloads yet.（2026-12-26 更新：`clear` 已实现为 v4 `clearGoal` 命令（`goal-compact.ts`，仿 pauseGoal 直驱 `app.clearTarget()`，运行中先 abort，CAS baseRevision，无目标幂等），前端 `/goal clear` 与目标面板删除入口已接通；`show`/`pause` 仍是 unsupported，`pause` 走独立按钮。）
 - UI redesign of the goal card/sidebar. The target of this plan is command semantics and queue preservation.
 
 ## Source Review
@@ -266,5 +266,5 @@ Required checks before commit:
 ## Open Product Questions
 
 - Should v4 show a visible command row for `/goal <objective>`, or should it only surface the target card/banner? z-code-2 preserved the visible command shape, but current v4 acceptance can first assert the stronger invariant: it must not become an ordinary model prompt.
-- Should `/goal show`, `/goal pause`, and `/goal clear` be added to v4 command schema now, or left for full standalone parity?
+- Should `/goal show`, `/goal pause`, and `/goal clear` be added to v4 command schema now, or left for full standalone parity?（2026-12-26：`clear` 已按上述裁决落地为 `clearGoal`；`show`/`pause` 维持 out of scope，pause 已由独立按钮承载。）
 - Should setup-mode parity from z-code-2 (`direct` / `quick` / `grill`) be planned as a separate v4 protocol extension after this command-routing fix?

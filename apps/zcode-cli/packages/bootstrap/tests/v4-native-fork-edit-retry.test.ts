@@ -389,6 +389,9 @@ describe("v4 原生 editUserQuery", () => {
     ["/goal", "sendGoalCommand"],
     ["/goal new", "sendText"],
     ["/compact", "sendGoalCommand"],
+    // 编辑历史消息不能改成 clearGoal 语义：显式 kind 与隐式解析都拒绝。
+    ["/goal clear", "sendText"],
+    ["/goal clear", "clearGoal"],
   ])("invalid replacement %s / %s is rejected before rewind", async (newText, replacementKind) => {
     const app = makeApp();
     const host = makeHost(makeRecord({ app }), { getTurnRewindAnchor: () => "msg-user" });

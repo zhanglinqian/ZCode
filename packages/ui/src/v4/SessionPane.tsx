@@ -4130,6 +4130,10 @@ export function SessionPane({
           type = "resumeGoal";
           withBaseRevision = true;
           break;
+        case "clearGoal":
+          type = "clearGoal";
+          withBaseRevision = true;
+          break;
         case "emptyGoal":
           logger.warn("[v4-pane] /goal 需要目标文本");
           return true;
@@ -4162,6 +4166,11 @@ export function SessionPane({
         } else if (command.kind === "compact" && ack.reasonCode === "activeTurn") {
           // 兼容尚未升级的 CLI：旧端仍会返回 activeTurn，不能再次无声清空命令。
           toast(intl.formatMessage({ id: "chat.compact.runningBlocked" }));
+        } else if (command.kind === "clearGoal") {
+          // 兼容尚未升级的 CLI：旧端没有 clearGoal 命令，失败必须可见。
+          toast(
+            intl.formatMessage({ id: "chat.goal.clearFailed" }, { reason: ack.reasonCode ?? "" }),
+          );
         }
       } else if (command.kind === "compact" && compactExpectedToQueue) {
         toast(intl.formatMessage({ id: "chat.compact.queued" }));
@@ -4517,6 +4526,11 @@ export function SessionPane({
           onAcceptedSelection?.();
           return;
         }
+      }
+      if (slashCommand?.kind === "clearGoal") {
+        // 草稿（无会话）必然无目标：不建会话，直接提示并保留输入。
+        toast(intl.formatMessage({ id: "chat.goal.nothingToClear" }));
+        return "blocked" as const;
       }
       const draftSlashCommand =
         slashCommand?.kind === "sendGoalCommand" || slashCommand?.kind === "resumeGoal"
@@ -4903,7 +4917,12 @@ export function SessionPane({
           ? availableSelectionSideSlashCommandNames
           : [],
       });
-      if (intent.kind === "emptyGoal" || intent.kind === "unsupportedGoal") {
+      if (
+        intent.kind === "emptyGoal" ||
+        intent.kind === "unsupportedGoal" ||
+        // 编辑历史消息不能改成 clearGoal 语义（replacementInputKind 不含它，后端也会拒绝）。
+        intent.kind === "clearGoal"
+      ) {
         toast(
           intl.formatMessage({
             id:
@@ -6100,6 +6119,18 @@ export function SessionPane({
     });
   }, [dispatchCommand, sessionId]);
 
+  const handleClearGoal = useCallback(() => {
+    const current = snapshotRef.current;
+    if (!sessionId || !current?.availability.clearGoal.allowed) return;
+    void dispatchCommand("clearGoal", {}, sessionId, current.revision).then((ack) => {
+      if (ack.status !== "accepted" && ack.status !== "noop") {
+        // 旧 CLI 没有 clearGoal（未知命令 failed）：失败要可见，不能静默吞掉。
+        logger.warn(`[v4-pane] clearGoal 被拒绝: ${ack.status} ${ack.reasonCode ?? ""}`);
+        toast(intl.formatMessage({ id: "chat.goal.clearFailed" }, { reason: ack.reasonCode ?? "" }));
+      }
+    });
+  }, [dispatchCommand, intl, sessionId]);
+
   // 主、辅对话可同时 focused（各自布局的可见态），不能据此争抢窗口 Esc。
   // 面板打开时按 DOM 归属隔离；关闭时由 Shell 授权主区接收对话外 Esc，避免焦点离开输入框后无法停止。
   // 保留窗口冒泡阶段，让 mention/slash 的 preventDefault 和 dialog 优先处理。
@@ -7055,6 +7086,11 @@ export function SessionPane({
       onResumeGoal={
         !readOnly && !selectionSideChat && snapshot?.availability.resumeGoal.allowed
           ? handleResumeGoal
+          : undefined
+      }
+      onClearGoal={
+        !readOnly && !selectionSideChat && snapshot?.availability.clearGoal.allowed
+          ? handleClearGoal
           : undefined
       }
       onOpenBackgroundBash={

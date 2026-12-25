@@ -20,6 +20,7 @@ import { SUBAGENT_WORKFLOW_COLOR } from "@/lib/subagentColors.js";
 import { useToolPresentationCapabilities } from "@/ToolCallBlocks/presentationCapabilities.js";
 /* oxlint-disable eslint(max-lines) -- 状态胶囊复用各类详情与已有操作，保持摘要和详情使用同一数据源。 */
 import { useIsOfficeMode } from "@/hooks/useInterfaceMode.js";
+import { useConfirmDialog } from "@/hooks/useConfirmDialog.js";
 import {
   createContext,
   useContext,
@@ -52,6 +53,7 @@ import {
   PlayIcon,
   CircleStopIcon,
   SquareTerminalIcon,
+  Trash2Icon,
   WorkflowIcon,
 } from "lucide-react";
 import {
@@ -391,6 +393,8 @@ export interface ConversationStatusPanelProps {
   parentSessionId?: string;
   onPauseGoal?: () => void;
   onResumeGoal?: () => void;
+  /** 删除目标；absent = 宿主不支持或不可写，按钮隐藏。任何非空目标状态都可见（含 verified）。 */
+  onClearGoal?: () => void;
   onOpenBackgroundBash?: (work: BackgroundWorkSummary) => void;
   onCancelBackgroundWork?: (workId: string) => void;
   onStopSubagent?: (control: { taskId: string; executionId: string }) => void;
@@ -435,12 +439,15 @@ function GoalStatusSection({
   model,
   onPauseGoal,
   onResumeGoal,
+  onClearGoal,
 }: {
   model: ConversationStatusPanelModel;
   onPauseGoal?: () => void;
   onResumeGoal?: () => void;
+  onClearGoal?: () => void;
 }) {
   const { intl } = useZCodeIntl();
+  const requestConfirmation = useConfirmDialog();
   const goal = model.goal;
   const isPausable =
     goal?.status === "active" || goal?.status === "verifying" || goal?.status === "notSatisfied";
@@ -499,6 +506,31 @@ function GoalStatusSection({
       className="size-4 shrink-0 text-success"
     />
   ) : null;
+  // 删除入口独立于三态 control：active/paused/verified 全状态可见（verified 目前无任何按钮，
+  // 是这个入口的主要收益）；absent = 宿主不支持，按钮隐藏。
+  const clearControl = onClearGoal ? (
+    <ControlHintTooltip title={intl.formatMessage({ id: "chat.target.clear" })}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="shrink-0"
+        data-goal-action="clear"
+        aria-label={intl.formatMessage({ id: "chat.target.clear" })}
+        onClick={() => {
+          void requestConfirmation({
+            title: intl.formatMessage({ id: "chat.target.clear" }),
+            description: intl.formatMessage({ id: "chat.target.clearConfirm" }),
+          }).then((confirmed) => {
+            if (confirmed) onClearGoal();
+          });
+        }}
+      >
+        <Trash2Icon className="size-3.5" />
+        {intl.formatMessage({ id: "chat.target.clear" })}
+      </Button>
+    </ControlHintTooltip>
+  ) : null;
 
   return (
     <section data-status-section="goal" className="min-w-0">
@@ -515,7 +547,10 @@ function GoalStatusSection({
         >
           {intl.formatMessage({ id: "chat.target.elapsed" }, { duration: elapsed })}
         </span>
-        {control}
+        <span className="flex shrink-0 items-center gap-1">
+          {control}
+          {clearControl}
+        </span>
       </div>
       <div className="space-y-0">
         {/* 首轮摘要是模型自动生成的占位；没有轮次数据时不重复展示目标短标题。 */}
@@ -1503,6 +1538,7 @@ function ConversationStatusPanelImpl(props: ConversationStatusPanelProps) {
             model={model}
             onPauseGoal={props.onPauseGoal}
             onResumeGoal={props.onResumeGoal}
+            onClearGoal={props.onClearGoal}
           />
         </StatusCapsule>
       ) : null}

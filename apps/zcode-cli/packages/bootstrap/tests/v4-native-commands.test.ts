@@ -2122,6 +2122,7 @@ describe("supports 分流", () => {
       "switchModelConfig",
       "setFollowupMode",
       "resumeGoal",
+      "clearGoal",
       "cancelBackgroundWork",
       "renameSession",
       "deleteSession",

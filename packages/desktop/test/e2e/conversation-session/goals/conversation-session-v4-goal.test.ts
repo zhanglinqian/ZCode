@@ -132,6 +132,53 @@ describe("v4 M4 门禁：sendGoalCommand（/goal slash）", () => {
     );
   });
 
+  it("clearGoal：目标面板删除入口确认后删除目标（含确认弹窗）", async () => {
+    await prepareV4ConversationE2E();
+    await sendV4Prompt("E2E_V4_GOAL_SEED clear seed");
+    await waitForV4TimelineContaining("V4_GOAL_SEED_OK", 45000);
+    await setInputValueByTestIdDom(
+      TID_V4_COMPOSER_INPUT,
+      "/goal E2E_V4_GOAL_CLEAR 待删除目标",
+      { timeout: 15000, timeoutMsg: "composer 输入框没有出现" },
+    );
+    await clickV4Send();
+    await browser.waitUntil(
+      async () => {
+        const banner = await getV4GoalProjection();
+        return banner !== null && (banner.objective ?? "").includes("E2E_V4_GOAL_CLEAR");
+      },
+      { timeout: 45000, timeoutMsg: "待删除目标没有投影出来" },
+    );
+
+    await openStatusCapsule("goal", 15000);
+    await browser.waitUntil(
+      async () =>
+        browser.execute(() => {
+          const button = document.querySelector<HTMLButtonElement>('[data-goal-action="clear"]');
+          return Boolean(button && !button.disabled);
+        }),
+      { timeout: 15000, timeoutMsg: "目标面板没有可用的 clearGoal 删除按钮" },
+    );
+    const clicked = await browser.execute(() => {
+      const button = document.querySelector<HTMLButtonElement>('[data-goal-action="clear"]');
+      if (!button || button.disabled) return false;
+      button.click();
+      return true;
+    });
+    expect(clicked).toBe(true);
+    // 删除是破坏性动作：确认弹窗出现后才真正下发命令。
+    const confirm = await $('[data-testid="confirm-dialog-confirm"]');
+    await confirm.waitForDisplayed({ timeout: 10000 });
+    await confirm.click();
+    expect(await waitForLatestV4CommandAck("clearGoal")).toMatchObject({
+      status: "accepted",
+    });
+    await browser.waitUntil(async () => (await getV4GoalProjection()) === null, {
+      timeout: 15000,
+      timeoutMsg: "clearGoal 后目标投影没有消失",
+    });
+  });
+
   it("编辑普通文本为 Goal，再编辑为普通文本：目标类型和状态随新输入转换", async () => {
     await prepareV4ConversationE2E();
     await sendV4Prompt("E2E_V4_GOAL_SEED editable seed");

@@ -2252,6 +2252,7 @@ export function createConversationV4Gateway(
         envelope.sessionId &&
         (isConversationInputAdmissionCommand(envelope.type) ||
           envelope.type === "resumeGoal" ||
+          envelope.type === "clearGoal" ||
           envelope.type === "sendQueuedNow" ||
           envelope.type === "forkAssistant" ||
           envelope.type === "createSelectionSideSession")

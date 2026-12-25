@@ -8,6 +8,7 @@ export type V4VisibleSlashCommand =
   | { kind: "compact"; displayText: string }
   | { kind: "sendGoalCommand"; objective: string; displayText: string }
   | { kind: "resumeGoal"; displayText: string }
+  | { kind: "clearGoal"; displayText: string }
   | { kind: "emptyGoal"; displayText: string }
   | { kind: "unsupportedGoal"; action: string; displayText: string };
 
@@ -42,7 +43,8 @@ export function parseV4VisibleSlashCommand(
   if (!args) return { kind: "emptyGoal", displayText };
   const action = args.split(/\s+/, 1)[0]?.toLowerCase() ?? "";
   if (action === "resume") return { kind: "resumeGoal", displayText };
-  if (action === "pause" || action === "clear" || action === "show") {
+  if (action === "clear") return { kind: "clearGoal", displayText };
+  if (action === "pause" || action === "show") {
     return { kind: "unsupportedGoal", action, displayText };
   }
   const objective = action === "replace" ? args.replace(/^replace\s*/i, "").trim() : args;

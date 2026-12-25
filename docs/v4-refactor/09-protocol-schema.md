@@ -133,6 +133,7 @@ interface SessionActionAvailability {
   queueEdit: ActionAvailability;
   sendQueuedNow: ActionAvailability;
   resumeGoal: ActionAvailability;
+  clearGoal: ActionAvailability; // goal 为 null → denied("noGoalToClear")；其余状态（含 paused/verified）放行
 }
 
 interface RowActions {

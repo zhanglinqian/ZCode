@@ -563,4 +563,28 @@ async function runGoalContinuationInBackground(
   await host.afterLegacyStateMutation?.(record, mutationReason);
 }
 
-export const goalCompactHandlers = { compact, pauseGoal, resumeGoal, sendGoalCommand };
+/**
+ * clearGoal：删除会话目标（/goal clear 与目标面板删除入口）。
+ * 语义对齐 pauseGoal 的直通控制：任何状态（active/paused/verifying/verified）都可删除；
+ * 有 active turn 先 abort（删除 = 用户显式放弃目标），再走 record.app.clearTarget()
+ * （持久化清除 + model-only 提醒 + TargetChanged{cleared} → 投影 goal:null）。
+ * 无 target 时幂等成功（不广播、不报错）；不续跑、不入队列。
+ */
+async function clearGoal(
+  host: V4CommandCoreHost,
+  envelope: CommandEnvelope,
+): Promise<CommandResult | undefined> {
+  const record = requireRecord(host, envelope.sessionId);
+  const target = await record.app.readTarget();
+  if (!target) return undefined;
+
+  const activeController = record.activeAbortController;
+  const cleared = await record.app.clearTarget();
+  if (!cleared) return undefined;
+
+  activeController?.abort(new Error("v4 goal cleared"));
+  await host.afterLegacyStateMutation?.(record, "goal_cleared");
+  return undefined;
+}
+
+export const goalCompactHandlers = { compact, pauseGoal, resumeGoal, clearGoal, sendGoalCommand };

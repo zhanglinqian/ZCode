@@ -31,6 +31,7 @@ function makeApp(overrides: Record<string, unknown> = {}) {
     updateTargetStatus: vi
       .fn()
       .mockResolvedValue({ targetID: "g1", objective: "旧目标", status: "active" }),
+    clearTarget: vi.fn().mockResolvedValue(true),
     continueActiveTarget: vi.fn().mockResolvedValue(null),
     ...overrides,
   };
@@ -616,9 +617,76 @@ describe("v4 原生 pauseGoal", () => {
   });
 });
 
+describe("v4 原生 clearGoal", () => {
+  it("有 target：clearTarget 被调 + 广播 goal_cleared，不续跑", async () => {
+    const app = makeApp({
+      readTarget: vi
+        .fn()
+        .mockResolvedValue({ targetID: "g1", objective: "旧目标", status: "active" }),
+    });
+    const host = makeHost(makeRecord({ app }));
+
+    await expect(
+      new V4CommandExecutor(host).execute(envelope("clearGoal", {})),
+    ).resolves.toBeUndefined();
+
+    expect(app.clearTarget).toHaveBeenCalledTimes(1);
+    expect(app.continueActiveTarget).not.toHaveBeenCalled();
+    expect(host.legacyMutations).toEqual(["goal_cleared"]);
+  });
+
+  it("无 target：幂等 noop（不调 clearTarget、不广播）", async () => {
+    const app = makeApp();
+    const host = makeHost(makeRecord({ app }));
+
+    await expect(
+      new V4CommandExecutor(host).execute(envelope("clearGoal", {})),
+    ).resolves.toBeUndefined();
+    expect(app.clearTarget).not.toHaveBeenCalled();
+    expect(host.legacyMutations).toEqual([]);
+  });
+
+  it("有 active turn：先清除 target，再终止当前 goal work", async () => {
+    const controller = new AbortController();
+    const app = makeApp({
+      readTarget: vi
+        .fn()
+        .mockResolvedValue({ targetID: "g1", objective: "旧目标", status: "active" }),
+    });
+    const record = makeRecord({ app, activeAbortController: controller });
+    const host = makeHost(record);
+
+    await new V4CommandExecutor(host).execute(envelope("clearGoal", {}));
+
+    expect(app.clearTarget).toHaveBeenCalledTimes(1);
+    expect(controller.signal.aborted).toBe(true);
+    expect(host.legacyMutations).toEqual(["goal_cleared"]);
+  });
+
+  it("clearTarget 返回 false（存储已无目标）：不广播", async () => {
+    const app = makeApp({
+      readTarget: vi
+        .fn()
+        .mockResolvedValue({ targetID: "g1", objective: "旧目标", status: "paused" }),
+      clearTarget: vi.fn().mockResolvedValue(false),
+    });
+    const host = makeHost(makeRecord({ app }));
+
+    await expect(
+      new V4CommandExecutor(host).execute(envelope("clearGoal", {})),
+    ).resolves.toBeUndefined();
+    expect(host.legacyMutations).toEqual([]);
+  });
+});
+
 describe("supports 分流（goal/compact 组）", () => {
   it("pauseGoal 已原生", () => {
     const executor = new V4CommandExecutor(makeHost(makeRecord()));
     expect(executor.supports("pauseGoal")).toBe(true);
+  });
+
+  it("clearGoal 已原生", () => {
+    const executor = new V4CommandExecutor(makeHost(makeRecord()));
+    expect(executor.supports("clearGoal")).toBe(true);
   });
 });
