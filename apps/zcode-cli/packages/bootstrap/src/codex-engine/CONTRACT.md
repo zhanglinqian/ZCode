@@ -68,6 +68,11 @@ CLI 管理器 → DSH 独立平台目录 → 已验候选写入精确 Node 与�
 
 隔离 CLI 探针 → 官方 SDK 或 ACP 子进程 → 无凭据回合终态 → 关闭进程 → 同一临时数据根冷恢复。只接受本会话对应 turn/start 与 turn/end，忽略其他会话与入队回执。未验证审批与取消前不注册到可选执行引擎。探针不使用继承的账号或工作区。
 
+## 本机凭据管理
+
+- **Codex API Key**：沿用本机 `manageCodex`，调用官方 `codex login --with-api-key`，key 只写入子进程 stdin；提交前读取 app-server 账号态，拒绝覆盖 ChatGPT / Bedrock / GCP 登录，完成后重新读取并只确认 `auth=apiKey`。管理结果只回报状态，不回传 key；API Key 状态仍由 Codex 官方凭据存储所有。
+- **DSH API Key**：quota 与状态统一按 credential seam `refs.DEEPSEEK_API_KEY` 优先、启动环境变量回退读取。焚诀只更新该 refs 项，保留版本、records、其他 refs 和注释，使用私有权限原子写入；清除只移除持久化 refs 项。`credentialClearable` 表示文件中存在该项；环境变量仍生效时清除后状态可继续为 `configured`。不读取 DSH account token，不经配对设备操作凭据。
+
 
 ## 第三方 npm CLI 受管安装底层（WorkBuddy / MiniMax）
 

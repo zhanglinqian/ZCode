@@ -31,3 +31,7 @@ WorkBuddy CLI（腾讯 WorkBuddy.app 内置的 CodeBuddy Code）作为焚诀执�
 ## 不做
 
 会话续接、CUA、配对设备、思考强度控件、自动记忆/定时任务/后台会话、HTTP 服务；不自动安装或更新 WorkBuddy GUI App。
+
+## 本机 CLI 凭据管理
+
+本机 `manageCodex` 只写 `settings.json` 的 `env.CODEBUDDY_API_KEY` 或 `env.CODEBUDDY_AUTH_TOKEN`，保留其余设置；凭据文件按私有权限原子替换。清除只删这两个 env 项，保留 `apiKeyHelper` 和其他 env。状态只回报 `configured / missing` 与 `credentialClearable`；`credentialClearable` 仅代表文件内有可清除的 env 项。启动环境变量或 `apiKeyHelper` 仍生效时，清除后状态仍可为 `configured`。状态、错误和协议结果不含 token/key 值；配对设备无凭据管理动作。

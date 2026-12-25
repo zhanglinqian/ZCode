@@ -99,6 +99,7 @@ export async function miniMaxRuntimeOrThrow(
 
 type ModelEntry = {
   name?: unknown;
+  enabled?: unknown;
   limit?: { context?: unknown; output?: unknown };
   modalities?: { input?: unknown };
   variants?: unknown;
@@ -107,6 +108,8 @@ type ModelEntry = {
 type ProviderEntry = { models?: Record<string, ModelEntry>; model_order?: unknown };
 type MiniMaxConfig = {
   provider?: Record<string, ProviderEntry>;
+  custom_provider?: Record<string, ProviderEntry>;
+  minimax_api?: { apiKey?: unknown };
   defaultModel?: unknown;
   defaultModelVariant?: unknown;
 };
@@ -163,13 +166,41 @@ export function minimaxModelsFromConfig(config: YamlValue): {
       } else models.push({ id: base, name, ...common });
     }
   }
+  for (const [providerId, provider] of Object.entries(root.custom_provider ?? {})) {
+    const entries = provider?.models ?? {};
+    const order = Array.isArray(provider?.model_order)
+      ? provider.model_order.filter((item): item is string => typeof item === "string")
+      : Object.keys(entries);
+    for (const modelId of order) {
+      const entry = entries[modelId];
+      if (!entry || typeof entry !== "object" || entry.enabled === false) continue;
+      const input = Array.isArray(entry.modalities?.input) ? entry.modalities.input : [];
+      const common = {
+        maxInputTokens: numberOrUndefined(entry.limit?.context),
+        maxOutputTokens: numberOrUndefined(entry.limit?.output),
+        supportsImages: input.includes("image"),
+        reasoningEfforts: [] as string[],
+      };
+      const base = `custom_provider:${providerId}/${modelId}`;
+      const name = typeof entry.name === "string" && entry.name.trim() ? entry.name : modelId;
+      const variants = variantNames(entry);
+      if (variants.length) {
+        for (const variant of variants)
+          models.push({ id: `${base}#${variant}`, name: `${name} (${variant})`, ...common });
+      } else models.push({ id: base, name, ...common });
+    }
+  }
   let defaultModelId =
     typeof root.defaultModel === "string" && root.defaultModel.trim()
       ? root.defaultModel.trim()
       : undefined;
   if (defaultModelId) {
     const [providerId, modelId] = defaultModelId.split("/");
-    const entry = providers[providerId]?.models?.[modelId];
+    const customKey = providerId?.startsWith("custom_provider:")
+      ? providerId.slice("custom_provider:".length)
+      : undefined;
+    const provider = providers[providerId!] ?? (customKey ? root.custom_provider?.[customKey] : undefined);
+    const entry = provider?.models?.[modelId!];
     const variant = defaultVariant(entry);
     if (variant) {
       const preferred =
@@ -212,6 +243,37 @@ export function readMiniMaxModelsSync(dataDir = minimaxDataDir()): {
   return parsed;
 }
 
+/** 只读取凭据是否配置与 BYOK provider id；绝不返回 key 或 token。 */
+export function readMinimaxCredentialInfo(dataDir = minimaxDataDir()): {
+  credential: "configured" | "missing";
+  providers: string[];
+} {
+  let root: MiniMaxConfig;
+  try {
+    root = (parseYamlSubset(readFileSync(join(dataDir, "config.yaml"), "utf8")) ??
+      {}) as MiniMaxConfig;
+  } catch {
+    return { credential: "missing", providers: [] };
+  }
+  const custom = root.custom_provider && typeof root.custom_provider === "object"
+    ? root.custom_provider
+    : {};
+  const providers = Object.keys(custom);
+  let configured = providers.length > 0;
+  const ownKey = root.minimax_api?.apiKey;
+  if (!configured && typeof ownKey === "string" && ownKey.trim()) configured = true;
+  if (!configured && root.provider && typeof root.provider === "object") {
+    for (const value of Object.values(root.provider)) {
+      const apiKey = (value as { apiKey?: unknown } | undefined)?.apiKey;
+      if (typeof apiKey === "string" && apiKey.trim()) {
+        configured = true;
+        break;
+      }
+    }
+  }
+  return { credential: configured ? "configured" : "missing", providers };
+}
+
 export function minimaxContextWindow(modelId: string): number {
   return (
     readMiniMaxModelsSync().models.find((model) => model.id === modelId)?.maxInputTokens ?? 512_000
@@ -244,6 +306,7 @@ export async function minimaxStatus(
   const { models, defaultModelId } = readMiniMaxModelsSync(dataDir);
   const resolved = resolveMiniMaxRuntimeSync(env);
   const account = await readMinimaxAccountState(dataDir);
+  const credentialInfo = readMinimaxCredentialInfo(dataDir);
   const resolvedCliPath = resolved?.cliPath;
   const installDirectory = resolvedCliPath
     ? resolvedCliPath === minimaxManagedCliPath(env)
@@ -255,6 +318,8 @@ export async function minimaxStatus(
     models,
     defaultModelId,
     account,
+    credential: credentialInfo.credential,
+    providers: credentialInfo.providers,
     installDirectory,
     source: resolved?.source ?? ("managed" as const),
   };

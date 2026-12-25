@@ -1,4 +1,3 @@
-import { resolve } from "node:path";
 import { resolveStoredWorkspaceDirectories, workspaceRefWithCwd } from "./workspace.js";
 import { SessionLifecycleError } from "../session-lifecycle/index.js";
 import { closeSessionRuntime, getSessionLifecycle } from "./session-residency.js";
@@ -56,11 +55,21 @@ import {
   readCodexQuota,
   readDshQuota,
   readDshCuaPermission,
+  setCodexApiKey,
+  setDshApiKey,
+  clearDshApiKey,
+  readDshCredentialState,
   consumeResetCredit,
   changeCodexRuntime,
   manageEngineSettings,
 } from "../codex-engine/index.js";
-import { workbuddyStatus, workbuddyInstall } from "../workbuddy-engine/index.js";
+import {
+  workbuddyStatus,
+  workbuddyInstall,
+  workbuddyConfigDir,
+  setWorkbuddyCredential,
+  clearWorkbuddyCredential,
+} from "../workbuddy-engine/index.js";
 import {
   minimaxCancelLogin,
   minimaxInstall,
@@ -68,6 +77,10 @@ import {
   minimaxLoginStatus,
   minimaxLogout,
   minimaxStatus,
+  minimaxDataDir,
+  readMinimaxCredentialInfo,
+  setMinimaxProvider,
+  removeMinimaxProvider,
 } from "../minimax-engine/index.js";
 import type {
   V4CommandCoreHost,
@@ -2103,6 +2116,71 @@ export function createConversationV4Gateway(
       if (params.action === "minimaxLoginStatus") return minimaxLoginStatus(params.loginId);
       if (params.action === "minimaxCancelLogin") return minimaxCancelLogin(params.loginId);
       if (params.action === "minimaxLogout") return minimaxLogout();
+      // 凭据写入只走本机 Host 内存与官方 CLI/凭据入口，结果不回传任何密钥。
+      if (params.action === "codexApiKeySet") return setCodexApiKey(params.apiKey);
+      if (params.action === "dshApiKeySet") {
+        try {
+          await setDshApiKey(params.apiKey);
+          return { kind: "credential", engine: "dsh", state: await readDshCredentialState() };
+        } catch {
+          return { kind: "error", reason: "credentialFailed" };
+        }
+      }
+      if (params.action === "dshApiKeyClear") {
+        try {
+          await clearDshApiKey();
+          return { kind: "credential", engine: "dsh", state: await readDshCredentialState() };
+        } catch {
+          return { kind: "error", reason: "credentialFailed" };
+        }
+      }
+      if (params.action === "minimaxProviderSet") {
+        try {
+          await setMinimaxProvider({
+            name: params.name,
+            baseUrl: params.baseUrl,
+            apiFormat: params.apiFormat,
+            model: params.model,
+            apiKey: params.apiKey,
+          });
+          return {
+            kind: "credential",
+            engine: "minimax",
+            state: readMinimaxCredentialInfo(minimaxDataDir()).credential,
+          };
+        } catch {
+          return { kind: "error", reason: "credentialFailed" };
+        }
+      }
+      if (params.action === "minimaxProviderRemove") {
+        try {
+          await removeMinimaxProvider(params.providerId);
+          return {
+            kind: "credential",
+            engine: "minimax",
+            state: readMinimaxCredentialInfo(minimaxDataDir()).credential,
+          };
+        } catch {
+          return { kind: "error", reason: "credentialFailed" };
+        }
+      }
+      if (params.action === "workbuddyCredentialSet") {
+        try {
+          const configDir = workbuddyConfigDir();
+          const state = await setWorkbuddyCredential(params.kind, params.credential, configDir);
+          return { kind: "credential", engine: "workbuddy", state };
+        } catch {
+          return { kind: "error", reason: "credentialFailed" };
+        }
+      }
+      if (params.action === "workbuddyCredentialClear") {
+        try {
+          const state = await clearWorkbuddyCredential(workbuddyConfigDir());
+          return { kind: "credential", engine: "workbuddy", state };
+        } catch {
+          return { kind: "error", reason: "credentialFailed" };
+        }
+      }
       if (["settings","candidate","sourceSave","sourceProbe","dshInstall"].includes(params.action)) {
         const result = await manageEngineSettings(params);
         if (result.kind !== "settings") return result;

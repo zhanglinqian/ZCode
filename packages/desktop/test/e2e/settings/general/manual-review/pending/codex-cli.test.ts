@@ -115,6 +115,11 @@ describe("本机 Codex CLI 管理", () => {
       timeout: 30000,
     });
     await $('[data-testid="codex-login"]').waitForEnabled();
+    const apiKeyInput = $('[data-testid="codex-api-key-input"]');
+    await apiKeyInput.waitForDisplayed();
+    expect(await apiKeyInput.getAttribute("type")).toBe("password");
+    expect(await apiKeyInput.getAttribute("autocomplete")).toBe("off");
+    expect(await $('[data-testid="codex-api-key-save"]').isEnabled()).toBe(false);
     const external = await browser.electron.mock("shell", "openExternal");
     try {
       await external.mockResolvedValue(undefined);

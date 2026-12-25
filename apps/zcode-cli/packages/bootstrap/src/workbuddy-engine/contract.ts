@@ -19,6 +19,8 @@ export interface LocalEngineStatus {
   path?: string;
   installDirectory?: string;
   dataDir?: string;
+  credential?: "configured" | "missing";
+  credentialClearable?: boolean;
   defaultModelId?: string;
   models: LocalEngineModel[];
   nodeReady?: boolean;

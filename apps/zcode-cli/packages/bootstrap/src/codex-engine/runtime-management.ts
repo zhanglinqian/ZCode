@@ -1,3 +1,4 @@
+import { readDshCredentialInfo } from "./dsh-credentials.js";
 import { probeCodexSource } from "./runtime-archive.js";
 import { latestSource, readSource, saveSource } from "./engine-source.js";
 import type { CodexManagementParams, CodexManagementResult } from "@zcode/shared/zcode-protocol-v4";
@@ -150,8 +151,8 @@ export async function manageEngineSettings(
       installDirectory: runtimeStore(),
       dsh: {
         ...(await localDsh.status()),
-        // 与 dsh-acp.ts 运行路径同源：DeepSeek 凭据只认进程环境变量，不读取 DSH 凭据存储。
-        credential: process.env.DEEPSEEK_API_KEY?.trim() ? ("configured" as const) : ("missing" as const),
+        // 与 DSH 官方 credential seam 同源：只回报状态与是否有可清除的文件值。
+        ...(await readDshCredentialInfo()),
       },
       selection,
       missing: managed && !bundle && !current,

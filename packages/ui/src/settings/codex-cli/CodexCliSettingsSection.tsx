@@ -27,11 +27,11 @@ import {
 } from "@/settings/SettingsDetailCard.js";
 import { CodexQuotaSection, DshQuotaSection } from "./EngineQuota.js";
 import {
-  DshCredentialCard,
   DshModelCard,
   EngineRuntimeStatusCard,
   engineManagementAdapters,
 } from "./LocalEngineStatusCard.js";
+import { CodexAccountCard, DshCredentialCard } from "./EngineCredentialPanels.js";
 import { MiniMaxEnginePanel, WorkBuddyEnginePanel } from "./LocalEnginePanels.js";
 
 export function CodexCliSettingsSection() {
@@ -104,7 +104,6 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
     cancel,
   } = useCodexManagement(peer);
   const identity = account.result?.kind === "account" ? account.result : undefined;
-  const [confirmLogout, setConfirmLogout] = useState(false);
   const runtime = version.result?.kind === "version" ? version.result : undefined;
   type Settings = Extract<CodexManagementResult, { kind: "settings" }>;
   const [settings, setSettings] = useState<Settings>();
@@ -300,7 +299,13 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
         </EngineRuntimeStatusCard>
       )}
       {engine === "dsh" && dsh?.state === "installed" && (
-        <DshCredentialCard credential={dsh.credential} />
+        <DshCredentialCard
+          credential={dsh.credential}
+          credentialClearable={dsh.credentialClearable}
+          local={!peer}
+          request={request}
+          onRefresh={refreshSettings}
+        />
       )}
       {engine === "dsh" && dsh?.state === "installed" && (
         <DshQuotaSection
@@ -315,6 +320,7 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
           status={workbuddy}
           local={!peer}
           missingHint={t("workbuddyMissing")}
+          request={request}
           onRefresh={refreshSettings}
           install={
             workbuddy
@@ -492,85 +498,23 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
         {!missing && (
           <>
             {!peer && (
-              <SettingsDetailCard data-testid="codex-account" data-auth={identity?.auth}>
-                <SettingsDetailCardHeader
-                  title={t("account")}
-                  action={
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={account.busy || authBusy || !!pending}
-                      onClick={() => {
-                        setConfirmLogout(false);
-                        void account.read("account");
-                        void quota.read("quota");
-                      }}
-                    >
-                      {t(account.busy ? "loading" : "reloadAccount")}
-                    </Button>
-                  }
-                />
-                {identity && (
-                  <p className="break-all">
-                    {identity.auth === "none"
-                      ? t("none")
-                      : identity.auth === "chatgpt"
-                        ? "ChatGPT"
-                        : identity.auth === "apiKey"
-                          ? "API Key"
-                          : identity.auth}{" "}
-                    {identity.email}
-                  </p>
-                )}
-                {identity?.auth === "chatgpt" && (
-                  <p>
-                    {t("plan")} {identity.plan === "unknown" ? t("unknown") : identity.plan}
-                  </p>
-                )}
-                {waiting ? (
-                  <div className="flex items-center gap-2" role="status">
-                    {t("waiting")}
-                    <Button size="sm" variant="outline" onClick={cancel}>
-                      {t("cancel")}
-                    </Button>
-                  </div>
-                ) : identity?.auth === "none" ? (
-                  <Button
-                    size="sm"
-                    data-testid="codex-login"
-                    disabled={authBusy || account.busy || !!pending}
-                    onClick={() => void authenticate("login")}
-                  >
-                    {t("login")}
-                  </Button>
-                ) : (
-                  identity && (
-                    <div className="flex flex-wrap items-center gap-2">
-                      {confirmLogout && <p className="w-full">{t("logoutWarning")}</p>}
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={authBusy || account.busy || !!pending}
-                        onClick={() => {
-                          if (!confirmLogout) return setConfirmLogout(true);
-                          setConfirmLogout(false);
-                          void authenticate("logout");
-                        }}
-                      >
-                        {t(confirmLogout ? "confirmLogout" : "logout")}
-                      </Button>
-                      {confirmLogout && (
-                        <Button size="sm" variant="outline" onClick={() => setConfirmLogout(false)}>
-                          {t("cancel")}
-                        </Button>
-                      )}
-                    </div>
-                  )
-                )}
-                {(authError || account.error) && (
-                  <p role="alert">{t(account.error ?? "accountFailed")}</p>
-                )}
-              </SettingsDetailCard>
+              <CodexAccountCard
+                identity={identity}
+                accountBusy={account.busy}
+                accountError={account.error}
+                authBusy={authBusy}
+                authError={authError}
+                pending={!!pending}
+                waiting={waiting}
+                onReload={() => {
+                  void account.read("account");
+                  void quota.read("quota");
+                }}
+                onLogin={() => void authenticate("login")}
+                onLogout={() => void authenticate("logout")}
+                onCancel={cancel}
+                request={request}
+              />
             )}
             <CodexQuotaSection
               quota={quota.result?.kind === "quota" ? quota.result : undefined}

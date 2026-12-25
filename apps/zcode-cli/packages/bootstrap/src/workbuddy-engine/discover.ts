@@ -21,6 +21,7 @@ export {
   workbuddyManagedCliPath,
 } from "./install.js";
 import type { LocalEngineModel, LocalEngineStatus } from "./contract.js";
+import { readWorkbuddyCredentialInfo } from "./credentials.js";
 
 /**
  * WorkBuddy CLI 发现：复用用户已安装的 WorkBuddy.app 内置 codebuddy 与 `~/.workbuddy` 配置。
@@ -255,6 +256,7 @@ export async function workbuddyStatus(
     defaultModelId: models[0]?.id,
     installDirectory,
     source: resolved?.source ?? ("managed" as const),
+    ...(await readWorkbuddyCredentialInfo(configDir, env)),
   };
   if (!resolved) return { ...base, state: "missing", ...(await workbuddyInstallInfo(env)) };
   const { runtime, appPath, cliPath } = resolved;

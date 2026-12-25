@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { CodexManagementResult } from "@zcode/shared/zcode-protocol-v4";
 import { AppServer } from "./app-server.js";
+import { resolveDshApiKey } from "./dsh-credentials.js";
 import { resolveCodexRuntime } from "./runtime.js";
 
 const windowSchema = z
@@ -151,10 +152,10 @@ const dshBalanceSchema = z
 
 /**
  * 用 DSH 执行所用的 DeepSeek API Key 查询官方余额接口。
- * 不读取 DSH 凭据存储或平台账号；未配置 Key 时明确返回不可用，其他金额不能顶替。
+ * 与 DSH credential seam 同源（保存文件优先，环境变量回退）；未配置 Key 时明确返回不可用。
  */
 export async function readDshQuota(): Promise<CodexManagementResult> {
-  const key = process.env.DEEPSEEK_API_KEY?.trim();
+  const key = await resolveDshApiKey();
   if (!key) return { kind: "error", reason: "quotaUnavailable" };
   const base = process.env.DEEPSEEK_BASE_URL?.trim() || "https://api.deepseek.com";
   let url: string;

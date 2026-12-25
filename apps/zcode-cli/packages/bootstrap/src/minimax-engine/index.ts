@@ -10,6 +10,7 @@ export {
   minimaxStatus,
   mcodeNodeSatisfies,
   readMiniMaxModelsSync,
+  readMinimaxCredentialInfo,
   resolveMiniMaxRuntimeSync,
 } from "./discover.js";
 export { minimaxInstall, minimaxInstallInfo } from "./install.js";
@@ -20,6 +21,13 @@ export {
   minimaxLoginStatus,
   minimaxLogout,
 } from "./login.js";
+export {
+  MINIMAX_API_FORMATS,
+  removeMinimaxProvider,
+  setMinimaxProvider,
+  type MinimaxApiFormat,
+  type MinimaxProviderInput,
+} from "./credentials.js";
 export { parseYamlSubset } from "./yaml.js";
 export type { LocalEngineModel, LocalEngineStatus, MiniMaxEngineContract } from "./contract.js";
 

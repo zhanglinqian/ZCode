@@ -1,7 +1,8 @@
+import { spawn } from "node:child_process";
 import { z } from "zod";
 import type { CodexManagementParams, CodexManagementResult } from "@zcode/shared/zcode-protocol-v4";
 import { AppServer } from "./app-server.js";
-import { resolveCodexRuntime } from "./runtime.js";
+import { codexProcessEnv, resolveCodexRuntime } from "./runtime.js";
 
 const failure = { kind: "error", reason: "accountFailed" } as const;
 const accountSchema = z.object({
@@ -124,4 +125,91 @@ export function createCodexAccount(
       busy = false;
     }
   };
+}
+
+type CodexAccountSnapshot = Awaited<ReturnType<typeof readAccount>>;
+
+async function readCodexAccountSnapshot(): Promise<CodexAccountSnapshot | undefined> {
+  let server: AppServer | undefined;
+  try {
+    server = new AppServer(process.cwd(), await resolveCodexRuntime());
+    await server.request("initialize", { clientInfo: { name: "fenjue_account", version: "1" } });
+    server.send({ method: "initialized" });
+    return await readAccount(server);
+  } catch {
+    return undefined;
+  } finally {
+    await server?.close().catch(() => {});
+  }
+}
+
+async function loginCodexWithApiKey(apiKey: string): Promise<boolean> {
+  let runtime: Awaited<ReturnType<typeof resolveCodexRuntime>>;
+  try {
+    runtime = await resolveCodexRuntime();
+  } catch {
+    return false;
+  }
+  const shell = process.platform === "win32" && !/\.exe$/iu.test(runtime.executable);
+  if (shell && runtime.executable.includes('"')) return false;
+  const executable = shell ? `"${runtime.executable}"` : runtime.executable;
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    const finish = (value: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(value);
+    };
+    const child = spawn(executable, ["login", "--with-api-key"], {
+      env: codexProcessEnv(runtime),
+      shell,
+      stdio: ["pipe", "ignore", "ignore"],
+      windowsHide: true,
+    });
+    timer = setTimeout(() => {
+      child.kill();
+      finish(false);
+    }, 15000);
+    timer.unref?.();
+    child.once("error", () => finish(false));
+    child.once("exit", (code) => finish(code === 0));
+    child.stdin?.on("error", () => finish(false));
+    // Codex CLI 只从 stdin 接收 API Key；不放进命令行参数、app-server 协议或错误信息。
+    child.stdin?.end(apiKey + "\n");
+  });
+}
+
+export function createCodexApiKeyManager(input: {
+  readAccount: () => Promise<CodexAccountSnapshot | undefined>;
+  login: (apiKey: string) => Promise<boolean>;
+}) {
+  return async (apiKey: string): Promise<CodexManagementResult> => {
+    const normalized = apiKey.trim();
+    if (!normalized || /[\r\n]/u.test(normalized) || normalized.includes("\u0000")) return failure;
+    try {
+      const current = await input.readAccount();
+      if (!current) return failure;
+      // ChatGPT 登录与 API Key 互斥；已有 ChatGPT 账号时不在后台覆盖，UI 要求先明确退出。
+      if (current.auth === "chatgpt" || current.auth === "amazonBedrock" || current.auth === "gcp")
+        return failure;
+      if (!(await input.login(normalized))) return failure;
+      const after = await input.readAccount();
+      return after?.auth === "apiKey"
+        ? { kind: "credential", engine: "codex", state: "configured" }
+        : failure;
+    } catch {
+      return failure;
+    }
+  };
+}
+
+const codexApiKeyManager = createCodexApiKeyManager({
+  readAccount: readCodexAccountSnapshot,
+  login: loginCodexWithApiKey,
+});
+
+export function setCodexApiKey(apiKey: string): Promise<CodexManagementResult> {
+  return codexApiKeyManager(apiKey);
 }

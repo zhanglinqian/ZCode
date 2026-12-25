@@ -3051,6 +3051,11 @@ exceptions:
     paths:
       - packages/ui/src/settings/codex-cli/LocalEnginePanels.tsx
     reason: 第三方执行引擎（DSH / MiniMax Code / WorkBuddy CLI）的模型偏好、账号卡与 MiniMax 套餐额度区块：从 CodexCliSettingsSection 抽出以守住 800 行 max-lines；偏好存本机 localStorage，账号/额度走既有 manageCodex 本机管理，不新增状态 owner；接管整个 ui 未受管模块不在本次范围内。
+  - id: engine-credential-panels-unmanaged-new-file
+    rule: unmanaged-new-file
+    paths:
+      - packages/ui/src/settings/codex-cli/EngineCredentialPanels.tsx
+    reason: 执行引擎登录与 API Key 管理方案（documents/方案设计/焚诀执行引擎登录与 API Key 管理方案.md）：Codex / DSH / MiniMax BYOK / WorkBuddy CLI 凭据表单，只做本机管理调用和状态展示，不新增本地密钥存储或状态 owner；从 LocalEnginePanels 拆出以守住文件行数上限，接管整个 ui 未受管模块不在本次范围内。
   - id: codex-engine-thread-binding-unmanaged-new-file
     rule: unmanaged-new-file
     paths:

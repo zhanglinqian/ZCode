@@ -426,7 +426,14 @@ export type {
   CodexModelCatalogReader,
 } from "./model-catalog.js";
 
-export { createCodexAccount } from "./account.js";
+export { createCodexAccount, setCodexApiKey } from "./account.js";
+export {
+  clearDshApiKey,
+  readDshCredentialInfo,
+  readDshCredentialState,
+  resolveDshApiKey,
+  setDshApiKey,
+} from "./dsh-credentials.js";
 export { changeCodexRuntime, manageEngineSettings } from "./runtime-management.js";
 export { readCodexVersion } from "./runtime-info.js";
 export { readCodexQuota, readDshQuota, consumeResetCredit } from "./quota.js";

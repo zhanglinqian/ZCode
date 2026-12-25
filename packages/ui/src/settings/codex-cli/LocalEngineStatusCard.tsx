@@ -208,18 +208,6 @@ export function LocalEngineStatusCard({
   );
 }
 
-export function DshCredentialCard({ credential }: { credential?: "configured" | "missing" }) {
-  const { intl } = useZCodeIntl();
-  if (!credential) return null;
-  const t = (key: string) => intl.formatMessage({ id: `settings.codex.${key}` });
-  return (
-    <SettingsDetailCard data-testid="dsh-credential" data-state={credential}>
-      <SettingsDetailCardHeader title={t("dshCredential")} />
-      <p>{t(credential === "configured" ? "dshCredentialConfigured" : "dshCredentialMissing")}</p>
-    </SettingsDetailCard>
-  );
-}
-
 export function DshModelCard({ visible }: { visible: boolean }) {
   const { intl } = useZCodeIntl();
   if (!visible) return null;

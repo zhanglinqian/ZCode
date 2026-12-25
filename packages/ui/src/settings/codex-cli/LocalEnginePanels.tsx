@@ -4,7 +4,6 @@ import { TID_MINIMAX_ENGINE, TID_WORKBUDDY_ENGINE } from "@zcode/shared/test-ids
 import type { CodexManagementParams, CodexManagementResult } from "@zcode/shared/zcode-protocol-v4";
 import { Button } from "@/components/ui/button.js";
 import { usePlatform } from "@/hooks/usePlatform.js";
-import { useLocalEngineModelPreferences } from "@/hooks/useCodexModelPreferences.js";
 import { useProviderSettingsView } from "@/hooks/useProviderSettingsView.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import {
@@ -13,113 +12,16 @@ import {
 } from "@/settings/model-provider-section/ProviderSelfQuotaSection.js";
 import { SettingsDetailCard, SettingsDetailCardHeader } from "@/settings/SettingsDetailCard.js";
 import { LocalEngineStatusCard } from "./LocalEngineStatusCard.js";
+import {
+  ACCOUNT_TEXT,
+  LocalEngineModelsCard,
+  MiniMaxByokCard,
+  WorkBuddyAccountCard,
+  type LocalEngineStatusLike,
+} from "./EngineCredentialPanels.js";
 
 type Request = (params: CodexManagementParams) => Promise<CodexManagementResult | undefined>;
 
-interface LocalEngineStatusLike {
-  state: "missing" | "installed" | "broken";
-  models: readonly { id: string; name: string }[];
-  defaultModelId?: string;
-  account?: { state: "authenticated" | "authorizing" | "signed-out" | "unknown"; region?: string };
-}
-
-/**
- * WorkBuddy / MiniMax 的模型区（对齐 Codex 的可见模型/默认/隐藏）：显示模型目录与名称，
- * 设默认、隐藏/恢复只存在本机 localStorage（`useLocalEngineModelPreferences`），不改 CLI/App 的配置文件。
- */
-export function LocalEngineModelsCard({
-  testId,
-  engine,
-  status,
-  local = true,
-  onRefresh,
-}: {
-  testId: string;
-  engine: "workbuddy" | "minimax";
-  status: LocalEngineStatusLike | undefined;
-  local?: boolean;
-  onRefresh: () => void;
-}) {
-  const { intl } = useZCodeIntl();
-  const t = (key: string) => intl.formatMessage({ id: `settings.codex.${key}` });
-  const models = status?.models ?? [];
-  const prefs = useLocalEngineModelPreferences(engine, models, status?.defaultModelId, local);
-  if (!status || status.state !== "installed" || models.length === 0) return null;
-  return (
-    <section className="space-y-3" data-testid={`${testId}-models`}>
-      <SettingsDetailCardHeader
-        title={
-          <>
-            {t("models")} ({prefs.visible.length}/{prefs.models.length})
-          </>
-        }
-        action={
-          <Button
-            data-testid={`${testId}-models-refresh`}
-            variant="outline"
-            size="sm"
-            onClick={onRefresh}
-          >
-            {t("localEngineRefresh")}
-          </Button>
-        }
-      />
-      <p className="text-remote-foreground-muted">{t("localEnginePreferences")}</p>
-      <ul
-        data-testid={`${testId}-models-list`}
-        className="divide-y divide-border rounded-xl border border-border"
-      >
-        {prefs.models.map((model) => (
-          <li
-            data-engine-model={model.id}
-            data-hidden={prefs.hidden.has(model.id)}
-            data-default={prefs.preferred === model.id}
-            key={model.id}
-            className="space-y-1 break-words px-4 py-3"
-          >
-            <p className="font-medium">{model.name || model.id}</p>
-            {model.name && model.name !== model.id && <code>{model.id}</code>}
-            <div className="flex flex-wrap items-center gap-2">
-              {prefs.preferred === model.id
-                ? t("preferred")
-                : !prefs.hidden.has(model.id) && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      data-testid={`${testId}-default-${model.id}`}
-                      onClick={() => prefs.select(model.id)}
-                    >
-                      {t("setDefault")}
-                    </Button>
-                  )}
-              <Button
-                size="sm"
-                variant="outline"
-                data-testid={`${testId}-hide-${model.id}`}
-                disabled={!prefs.hidden.has(model.id) && prefs.visible.length <= 1}
-                onClick={() => prefs.toggle(model.id)}
-              >
-                {t(prefs.hidden.has(model.id) ? "show" : "hide")}
-              </Button>
-            </div>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-const ACCOUNT_TEXT: Record<string, string> = {
-  authenticated: "minimaxAccountAuthenticated",
-  authorizing: "minimaxAccountAuthorizing",
-  "signed-out": "minimaxAccountSignedOut",
-  unknown: "minimaxAccountUnknown",
-};
-
-/**
- * MiniMax 账号卡：显示 mcode auth-state 的登录态，走官方 `mcode login --no-browser` 流程（打开返回的
- * 授权 URL 并轮询）与 `mcode logout`。只在本机设置显示（配对设备不开放账号写操作）。
- */
 export function MiniMaxAccountCard({
   status,
   request,
@@ -270,30 +172,6 @@ export function MiniMaxAccountCard({
   );
 }
 
-/**
- * WorkBuddy 账号说明：CLI 没有 login/logout 命令，账号与网关凭据由 WorkBuddy App 管理；
- * 焚诀不读取或修改。
- */
-export function WorkBuddyAccountCard({ visible }: { visible: boolean }) {
-  const { intl } = useZCodeIntl();
-  if (!visible) return null;
-  return (
-    <SettingsDetailCard data-testid="workbuddy-account">
-      <SettingsDetailCardHeader
-        title={intl.formatMessage({ id: "settings.codex.localEngineAccount" })}
-      />
-      <p className="text-ui-sm text-foreground-subtle">
-        {intl.formatMessage({ id: "settings.codex.workbuddyAccount" })}
-      </p>
-    </SettingsDetailCard>
-  );
-}
-
-/**
- * MiniMax 套餐额度：复用既有 ProviderSelfQuotaSection（经 usageStatsService 直查
- * `/v1/token_plan/remains`），Key 来自 ZCode 模型设置中命中 MiniMax 官方 host 的 Provider。
- * 该额度和 mcode 登录账号不是同一事实，界面标为「套餐额度」。
- */
 export function MiniMaxQuotaSection() {
   const read = useProviderSettingsView();
   const view = read.state.status === "ready" ? read.state.view : null;
@@ -322,12 +200,14 @@ export function WorkBuddyEnginePanel({
   local,
   missingHint,
   install,
+  request,
   onRefresh,
 }: {
   status: SettingsView["workbuddy"];
   local: boolean;
   missingHint: string;
   install: LocalInstall | undefined;
+  request: Request;
   onRefresh: () => void;
 }) {
   return (
@@ -342,7 +222,12 @@ export function WorkBuddyEnginePanel({
       />
       {status?.state === "installed" && (
         <>
-          <WorkBuddyAccountCard visible={local} />
+          <WorkBuddyAccountCard
+            status={status}
+            request={request}
+            local={local}
+            onRefresh={onRefresh}
+          />
           <LocalEngineModelsCard
             testId={TID_WORKBUDDY_ENGINE}
             engine="workbuddy"
@@ -385,6 +270,12 @@ export function MiniMaxEnginePanel({
       {status?.state === "installed" && (
         <>
           <MiniMaxAccountCard
+            status={status}
+            request={request}
+            local={local}
+            onRefresh={onRefresh}
+          />
+          <MiniMaxByokCard
             status={status}
             request={request}
             local={local}

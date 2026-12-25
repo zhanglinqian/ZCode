@@ -127,9 +127,19 @@ const localEngineStatus = z.object({
   path: z.string().optional(),
   installDirectory: z.string().optional(),
   dataDir: z.string().optional(),
+  credential: z.enum(["configured", "missing"]).optional(),
+  credentialClearable: z.boolean().optional(),
+  providers: z.array(z.string().min(1)).optional(),
   defaultModelId: z.string().optional(),
   models: z.array(localEngineModel),
 }).strict();
+const apiKeyValue = z.string().min(1).max(4096);
+const minimaxApiFormat = z.enum([
+  "anthropic-messages",
+  "openai-completions",
+  "openai-responses",
+  "google-generative-ai",
+]);
 /** 外部 CLI 自己的账号登录态（只读，取自 CLI 状态文件，不含凭据）。 */
 const localEngineAccount = z.object({
   state: z.enum(["authenticated", "authorizing", "signed-out", "unknown"]),
@@ -147,6 +157,13 @@ export const codexManagementParamsSchema = z.union([
   z.object({action:z.literal("minimaxLoginStatus"),loginId}).strict(),
   z.object({action:z.literal("minimaxCancelLogin"),loginId}).strict(),
   z.object({action:z.literal("minimaxLogout")}).strict(),
+  z.object({action:z.literal("codexApiKeySet"),apiKey:apiKeyValue}).strict(),
+  z.object({action:z.literal("dshApiKeySet"),apiKey:apiKeyValue}).strict(),
+  z.object({action:z.literal("dshApiKeyClear")}).strict(),
+  z.object({action:z.literal("minimaxProviderSet"),name:z.string().min(1).max(160),baseUrl:z.string().url().max(2048),apiFormat:minimaxApiFormat,model:z.string().min(1).max(256),apiKey:apiKeyValue}).strict(),
+  z.object({action:z.literal("minimaxProviderRemove"),providerId:z.string().min(1).max(200)}).strict(),
+  z.object({action:z.literal("workbuddyCredentialSet"),kind:z.enum(["apiKey","authToken"]),credential:apiKeyValue}).strict(),
+  z.object({action:z.literal("workbuddyCredentialClear")}).strict(),
   z.object({action:z.enum(["settings","candidate"])}).strict(),
   z.object({action:z.literal("sourceSave"),expected:generation,source:engineSource}).strict(),
   z.object({action:z.literal("sourceProbe"),source:engineSource}).strict(),
@@ -164,7 +181,7 @@ export const codexManagementParamsSchema = z.union([
 ]);
 export type CodexManagementParams = z.infer<typeof codexManagementParamsSchema>;
 export const codexManagementResultSchema = z.discriminatedUnion("kind", [
-  z.object({kind:z.literal("settings"),dsh:z.object({state:z.enum(["missing","installed","broken"]),generation,candidate:z.string(),nodeReady:z.boolean(),version:z.string().optional(),source:engineRuntimeSource.optional(),installDirectory:z.string().optional(),credential:z.enum(["configured","missing"]).optional()}).strict().optional(),workbuddy:localEngineStatus.extend({nodeReady:z.boolean().optional(),candidate:z.string().optional()}).optional(),minimax:localEngineStatus.extend({nodeReady:z.boolean().optional(),candidate:z.string().optional(),account:localEngineAccount.optional()}).optional(),source:engineSource,revision:generation,selection:generation,installDirectory:z.string().optional(),missing:z.boolean(),rollback:z.boolean(),migration:z.boolean(),candidate:z.string().optional(),mirrorOnly:z.boolean().optional()}).strict(),
+  z.object({kind:z.literal("settings"),dsh:z.object({state:z.enum(["missing","installed","broken"]),generation,candidate:z.string(),nodeReady:z.boolean(),version:z.string().optional(),source:engineRuntimeSource.optional(),installDirectory:z.string().optional(),credential:z.enum(["configured","missing"]).optional(),credentialClearable:z.boolean().optional()}).strict().optional(),workbuddy:localEngineStatus.extend({nodeReady:z.boolean().optional(),candidate:z.string().optional()}).optional(),minimax:localEngineStatus.extend({nodeReady:z.boolean().optional(),candidate:z.string().optional(),account:localEngineAccount.optional()}).optional(),source:engineSource,revision:generation,selection:generation,installDirectory:z.string().optional(),missing:z.boolean(),rollback:z.boolean(),migration:z.boolean(),candidate:z.string().optional(),mirrorOnly:z.boolean().optional()}).strict(),
   z.object({kind:z.literal("probe"),ok:z.boolean(),stage:z.enum(["network","package","signature","archive"])}).strict(),
   z.object({kind:z.literal("account"),auth:z.enum(["none","chatgpt","apiKey","amazonBedrock","gcp"]),email:z.string().optional(),plan:z.string().optional()}).strict(),
   z.object({kind:z.literal("login"),loginId,url:z.string().url()}).strict(),
@@ -195,6 +212,7 @@ export const codexManagementResultSchema = z.discriminatedUnion("kind", [
   // 焚诀电脑控制（DSH Computer Use.app）的 macOS 系统权限状态：未装/查询失败时 available:false。
   z.object({kind:z.literal("dshCuaPermission"),available:z.boolean(),accessibility:z.enum(["granted","denied"]).optional(),screenRecording:z.enum(["granted","denied"]).optional(),checkedAt:z.number()}).strict(),
   z.object({kind:z.literal("minimaxAccount"),state:z.enum(["authenticated","authorizing","signed-out","unknown"]),region:z.string().optional()}).strict(),
-  z.object({ kind: z.literal("error"), reason: z.enum(["runtime", "registry", "unsupported", "changed", "installFailed", "rollbackFailed", "accountFailed", "quotaFailed", "quotaUnavailable", "quotaConsumeFailed"]) }).strict(),
+  z.object({kind:z.literal("credential"),engine:z.enum(["codex","dsh","minimax","workbuddy"]),state:z.enum(["configured","missing"])}).strict(),
+  z.object({ kind: z.literal("error"), reason: z.enum(["runtime", "registry", "unsupported", "changed", "installFailed", "rollbackFailed", "accountFailed", "credentialFailed", "quotaFailed", "quotaUnavailable", "quotaConsumeFailed"]) }).strict(),
 ]);
 export type CodexManagementResult = z.infer<typeof codexManagementResultSchema>;
