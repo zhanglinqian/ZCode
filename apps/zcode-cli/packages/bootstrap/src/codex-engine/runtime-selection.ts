@@ -18,34 +18,58 @@ function selection(engine: "codex" | "dsh") {
   }).strict().transform(({ current, previous }) => ({ current, previous }));
 }
 
+// 焚诀打包版的受管引擎根：macOS 为应用同级 Fen Jue Tools，Windows 为安装目录 resources\tools。
+// 仅带独立许可的桌面托管环境启用；其余平台与开发态保持数据根。
+function fenJueToolsRoot(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): string | undefined {
+  const tools = env.ZCODE_FENJUE_TOOLS_ROOT?.trim();
+  if (!tools || !env.ZCODE_CODEX_LICENSE_PATH?.trim()) return undefined;
+  if (platform !== "darwin" && platform !== "win32") return undefined;
+  if (!isAbsolute(tools)) throw Error("Invalid Fen Jue Tools directory");
+  return tools;
+}
+
 export function runtimeStore(
   env = process.env,
   platform = process.platform,
   arch: string = process.arch,
   engine: "codex" | "dsh" = "codex",
 ) {
-  const tools = env.ZCODE_FENJUE_TOOLS_ROOT;
+  const tools = fenJueToolsRoot(env, platform);
   const target = platform + "-" + arch;
-  if (platform === "darwin" && tools && env.ZCODE_CODEX_LICENSE_PATH?.trim()) {
-    if (!isAbsolute(tools)) throw Error("Invalid Fen Jue Tools directory");
-    return join(tools, engine === "codex" ? "codex" : "deepseek-harness", target);
-  }
+  if (tools) return join(tools, engine === "codex" ? "codex" : "deepseek-harness", target);
   return join(resolveZCodeDataRootDir(env), engine + "-runtimes", target);
 }
 
 type Engine = "codex" | "dsh";
 
-async function migrateStore(root: string, engine: Engine, tools: string) {
+async function migrateStore(
+  root: string,
+  engine: Engine,
+  tools: string,
+  platform: NodeJS.Platform,
+) {
   for (const dir of [tools, dirname(root), root]) {
     const info = await lstat(dir).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
     });
-    if (info && (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o022)))
+    // Windows 安装目录下的引擎根权限由安装器授予，没有 POSIX 属主与权限位可校验。
+    const unsafePosix =
+      platform !== "win32" &&
+      !!info &&
+      (info.uid !== process.getuid?.() || (info.mode & 0o022) !== 0);
+    if (info && (!info.isDirectory() || unsafePosix))
       throw Error("Unsafe Fen Jue Tools directory");
   }
   const existing = await loadSelection(root, engine);
   if (existing.generation) return existing;
-  const legacy = join(resolveZCodeDataRootDir(process.env), engine + "-runtimes", "darwin-" + process.arch);
+  const legacy = join(
+    resolveZCodeDataRootDir(process.env),
+    engine + "-runtimes",
+    platform + "-" + process.arch,
+  );
   const before = await loadSelection(legacy, engine);
   if (!before.generation) return existing;
   await mkdir(dirname(root), { recursive: true, mode: 0o700 });
@@ -57,10 +81,12 @@ async function migrateStore(root: string, engine: Engine, tools: string) {
       if (!(await lstat(source)).isDirectory()) throw Error("Invalid legacy runtime");
       await cp(source, join(stage, name), { recursive: true, verbatimSymlinks: true });
     }
-    // 同一台机器多个窗口可能同时迁移，只接受已完整发布的选择。
+    // 同一机器多个窗口同时迁移时，Windows 可将目录竞争报告为 EPERM；只接受已完整发布的选择。
     await rename(stage, root).catch(async (error: NodeJS.ErrnoException) => {
-      if (!["EEXIST", "ENOTEMPTY"].includes(error.code ?? "") ||
-          !(await loadSelection(root, engine)).generation) throw error;
+      const competingPublish =
+        ["EEXIST", "ENOTEMPTY"].includes(error.code ?? "") ||
+        (platform === "win32" && error.code === "EPERM");
+      if (!competingPublish || !(await loadSelection(root, engine)).generation) throw error;
     });
   } finally {
     await rm(stage, { recursive: true, force: true });
@@ -68,10 +94,9 @@ async function migrateStore(root: string, engine: Engine, tools: string) {
 }
 
 export async function readSelection(root: string, engine: Engine = "codex") {
-  const tools = process.env.ZCODE_FENJUE_TOOLS_ROOT;
-  if (tools && process.platform === "darwin" && process.env.ZCODE_CODEX_LICENSE_PATH?.trim() &&
-      root === runtimeStore(process.env, process.platform, process.arch, engine)) {
-    const existing = await migrateStore(root, engine, tools);
+  const tools = fenJueToolsRoot(process.env, process.platform);
+  if (tools && root === runtimeStore(process.env, process.platform, process.arch, engine)) {
+    const existing = await migrateStore(root, engine, tools, process.platform);
     if (existing) return existing;
   }
   return loadSelection(root, engine);

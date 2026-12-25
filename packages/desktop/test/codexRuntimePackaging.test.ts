@@ -49,3 +49,24 @@ it("has no unbound identifiers in platform-specific packaging hooks", async () =
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it("feeds the installer a fenjue-only flavor define for managed engine tools access", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { resolve } = await import("node:path");
+  const { installerProductFlavorDefineLine } = await import("../electron-builder.config.js");
+  expect(installerProductFlavorDefineLine("fenjue")).toBe(
+    "!define ZCODE_INSTALLER_PRODUCT_FENJUE\n",
+  );
+  expect(installerProductFlavorDefineLine("production")).toBe("");
+  const { installerProcessHelperDefineLine } = await import("../electron-builder.config.js");
+  expect(installerProcessHelperDefineLine("C:\\build\\Fen Jue")).toContain(
+    '"C:\\build\\Fen Jue\\resources\\tools\\runtime-host\\zcode-installer-process-helper.exe"',
+  );
+  const nsh = await readFile(resolve(import.meta.dirname, "../build/installer.nsh"), "utf8");
+  expect(nsh).toContain("zcode-product-flavor-x64.nsh");
+  expect(nsh).toContain("zcode-product-flavor-arm64.nsh");
+  expect(nsh).toContain("!insertmacro ZCodeGrantManagedEngineToolsAccess");
+  expect(nsh).toContain(
+    `'"$SYSDIR\\icacls.exe" "$INSTDIR\\resources\\tools" /grant "$%USERDOMAIN%\\$%USERNAME%:(OI)(CI)M"'`,
+  );
+});

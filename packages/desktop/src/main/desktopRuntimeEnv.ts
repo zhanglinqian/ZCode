@@ -635,10 +635,14 @@ export function buildHostProcessEnv(hostProcessLocalEnv: Record<string, string>)
     // inheritedEnv 从 .env 通用变量补齐 ZCode/ZAI 链接，未覆盖时统一使用线上默认值。
     ZCODE_ENV,
     // 内置目录由目标端 Main 所有；不能根据 workspace 或手机请求选择可执行文件。
+    // 修复原因：Windows 焚诀的受管引擎要与内置 Codex 同放安装目录 resources\tools（用户 2026-12-25 要求）；
+    // 安装器已给该目录授予当前用户修改权限，非提权运行进程才能一键安装。
     ZCODE_FENJUE_TOOLS_ROOT:
       isFenJuePackagedRuntime && process.platform === "darwin"
         ? resolve(process.resourcesPath, "../../..", "Fen Jue Tools")
-        : "",
+        : isFenJuePackagedRuntime && process.platform === "win32"
+          ? join(process.resourcesPath, "tools")
+          : "",
     ZCODE_CODEX_BUNDLE_ROOT:
       isFenJuePackagedRuntime && (!bundledCodexRoot || !existsSync(bundledCodexRoot))
         ? ""

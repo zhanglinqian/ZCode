@@ -120,3 +120,66 @@ it.runIf(process.platform === "darwin")("应用同级工具目录迁移旧选择
     }
   } finally { vi.unstubAllEnvs(); }
 });
+
+it("Windows 与 macOS 工具根按引擎和平台分目录，缺许可时回落数据根", async () => {
+  const { runtimeStore } = await import("../src/codex-engine/runtime-selection.js");
+  const tools = join(tmpdir(), "Fen Jue Tools", "tools");
+  const env = {
+    ZCODE_DATA_BASE_DIR: join(tmpdir(), "zcode-data-root"),
+    ZCODE_FENJUE_TOOLS_ROOT: tools,
+    ZCODE_CODEX_LICENSE_PATH: "license",
+  };
+  expect(runtimeStore(env, "win32", "x64", "codex")).toBe(join(tools, "codex", "win32-x64"));
+  expect(runtimeStore(env, "win32", "x64", "dsh")).toBe(
+    join(tools, "deepseek-harness", "win32-x64"),
+  );
+  expect(runtimeStore(env, "darwin", "arm64", "dsh")).toBe(
+    join(tools, "deepseek-harness", "darwin-arm64"),
+  );
+  // 非焚诀托管环境（无独立许可或非 darwin/win32）仍落产品数据根。
+  expect(runtimeStore({ ...env, ZCODE_CODEX_LICENSE_PATH: "" }, "win32", "x64", "dsh")).toBe(
+    join(tmpdir(), "zcode-data-root", ".zcode", "dsh-runtimes", "win32-x64"),
+  );
+  expect(runtimeStore(env, "linux", "x64", "codex")).toBe(
+    join(tmpdir(), "zcode-data-root", ".zcode", "codex-runtimes", "linux-x64"),
+  );
+});
+
+it.runIf(process.platform === "win32")(
+  "Windows 安装目录工具根迁移旧受管选择，保留回滚和原件",
+  async () => {
+    const { runtimeStore } = await import("../src/codex-engine/runtime-selection.js");
+    const { vi } = await import("vitest");
+    const base = await mkdtemp(join(tmpdir(), "tools-win-"));
+    try {
+      vi.stubEnv("ZCODE_DATA_BASE_DIR", base);
+      vi.stubEnv("ZCODE_CODEX_LICENSE_PATH", join(base, "license"));
+      const tools = join(base, "resources", "tools");
+      await mkdir(tools, { recursive: true });
+      for (const engine of ["codex", "dsh"] as const) {
+        vi.stubEnv("ZCODE_FENJUE_TOOLS_ROOT", "");
+        const old = runtimeStore(process.env, "win32", process.arch, engine);
+        for (const suffix of ["ABC123", "XYZ789"]) {
+          const id = engine + "-" + suffix;
+          await mkdir(join(old, id), { recursive: true });
+          await publishSelection(old, await readSelection(old, engine), id, undefined, engine);
+        }
+        vi.stubEnv("ZCODE_FENJUE_TOOLS_ROOT", tools);
+        const root = runtimeStore(process.env, "win32", process.arch, engine);
+        expect(root).toBe(
+          join(tools, engine === "codex" ? "codex" : "deepseek-harness", "win32-" + process.arch),
+        );
+        const before = await readSelection(old, engine);
+        expect(await Promise.all([readSelection(root, engine), readSelection(root, engine)])).toEqual(
+          [before, before],
+        );
+        await publishSelection(root, before, before.previous, undefined, engine);
+        expect((await readSelection(root, engine)).generation).toBe(3);
+        expect(await readSelection(old, engine)).toEqual(before);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(base, { recursive: true, force: true });
+    }
+  },
+);
