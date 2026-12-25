@@ -1,6 +1,6 @@
 # 焚诀执行引擎登录与 API Key 管理方案
 
-> 2026-12-25 · 首期代码已实施，待真实 CLI / 设置页验收 · 基线 `feat/20261224-unified-engine-management` `753071f0`。是[焚诀第三方执行引擎管理扩展方案](./焚诀第三方执行引擎管理扩展方案.md)的账号/凭据深度扩展，不改变现有四引擎统一管理合同、各 CLI 安装机制或运行时选择边界。相关：[焚诀 Codex CLI 管理方案](./焚诀Codex管理方案.md)、[WorkBuddy 与 MiniMax Code 执行引擎接入方案](./焚诀WorkBuddy与MiniMaxCode执行引擎接入方案.md)。
+> 2026-12-25 · 首期已随 macOS 预览 `4.2.7-a.25` 发布，待真实 CLI / 设置页验收 · 基线 `feat/20261224-unified-engine-management` `753071f0`。是[焚诀第三方执行引擎管理扩展方案](./焚诀第三方执行引擎管理扩展方案.md)的账号/凭据深度扩展，不改变现有四引擎统一管理合同、各 CLI 安装机制或运行时选择边界。相关：[焚诀 Codex CLI 管理方案](./焚诀Codex管理方案.md)、[WorkBuddy 与 MiniMax Code 执行引擎接入方案](./焚诀WorkBuddy与MiniMaxCode执行引擎接入方案.md)。
 
 ## 1. 结论
 
@@ -178,3 +178,4 @@ UI 输入一次 key
 - 2026-12-25：首期本机管理动作已完成代码实现，复用 `manageCodex`，为 Codex / DSH / MiniMax / WorkBuddy 增加 API Key 或 BYOK 写入、清除/删除与只读状态；凭据只进入本机 Host 的单次请求和官方 CLI / 凭据配置入口，管理结果不返回明文。DSH 与 WorkBuddy 状态另带 `credentialClearable`，区分可清除的焚诀写入值与环境变量、`apiKeyHelper` 等外部凭据来源。配对设备白名单保持原样。改动尚未提交或发布。
 - 验证：bootstrap 凭据回归 7/7；bootstrap `tsc --noEmit` 与根 `pnpm typecheck` 通过；根 `pnpm lint` 0 errors（1451 warnings）；`architecture:check --changed` 0；协议和 UI 定向 lint 0 warnings/errors；桌面 E2E 类型检查通过。pending 的 Codex 设置页用例补了 API Key 输入框断言（password / autocomplete off / 空值禁用），真实 Electron 运行未执行。bootstrap 全量 `pnpm lint` 仍被两处未改文件的 max-lines 错误阻断；本次 CLI 定向 lint 只有既有 `v4-bridge.ts` 超长 warning。
 - 待真实验收：当前 shell 的 PATH 找不到 `mcode`，无法确认实际安装版本是否支持 `provider add/remove`；真实 CLI 写入与设置页交互未验。MiniMax 官方当前源码的 provider add/remove ID 语义已核实；remove 使用配置 map 裸 ID。
+- 2026-12-25：随 macOS arm64 预览版 `4.2.7-a.25` 发布（实现 `15cd8d38`，版号 `26362c26`）；promote 前清单 SHA `6a1d4765…b061`，切换后 `067ed8f4…9d5`，远端 `[gate] ok`、ZIP / `.sig` Range 206；stable 仍 `4.2.4`，未 git push。
