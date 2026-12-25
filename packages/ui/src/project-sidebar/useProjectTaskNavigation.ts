@@ -54,6 +54,8 @@ export function useProjectTaskNavigation(
       const originFocus = readFocus();
       let selecting = false;
       let supersededByNavigation = false;
+      let projectHostRecoveryAttempted = false;
+      let expectedMembershipId: string | undefined;
       const navigationObserver = onTaskNavigationCommitted(() => {
         if (!selecting) supersededByNavigation = true;
       });
@@ -117,9 +119,12 @@ export function useProjectTaskNavigation(
           if (!isCurrent()) return cancelled;
           const member = directory.hosts.find((host) => host.id === task.hostId);
           if (member) {
+            if (expectedMembershipId && expectedMembershipId !== member.membershipId)
+              throw new Error("remote-project.host-removed");
+            expectedMembershipId ??= member.membershipId;
             remoteSessionId = await attachRemoteProjectWorkspace({
               hostId: task.hostId,
-              expectedMembershipId: member.membershipId,
+              expectedMembershipId,
               workspacePath: path,
               workspaceIdentity: identity,
               remoteService,
@@ -162,8 +167,29 @@ export function useProjectTaskNavigation(
         }
       };
       return open()
-        .catch((error): ProjectTaskNavigationResult => {
-          // Bug 原因：首连等待期间连点任务，被替代的旧点击会抛 navigation-cancelled，或与新点击共享
+        .catch(async (caughtError): Promise<ProjectTaskNavigationResult> => {
+          // Bug 原因：远端目录的 online 投影可能先于 Window Host 的 live ProjectService 恢复，
+          // 旧逻辑把这段窗口直接显示成 host-offline。沿用同一项目的既有重连流程后只重试一次。
+          let error = caughtError;
+          if (
+            !projectHostRecoveryAttempted &&
+            identity &&
+            error instanceof Error &&
+            error.message === "project.host-offline" &&
+            !options?.signal?.aborted &&
+            !supersededByNavigation &&
+            sequence.current === request
+          ) {
+            projectHostRecoveryAttempted = true;
+            try {
+              await latest.current.props.onReconnectRemoteWorkspace(identity);
+              if (!isCurrent()) return cancelled;
+              return await open();
+            } catch (recoveryError) {
+              error = recoveryError;
+            }
+          }
+          // 首连等待期间连点任务，被替代的旧点击会抛 navigation-cancelled，或与新点击共享
           // 同一连接失败，每次都弹错误。被替代是用户的新意图，结果只由最新导航提示。
           if (
             options?.signal?.aborted ||

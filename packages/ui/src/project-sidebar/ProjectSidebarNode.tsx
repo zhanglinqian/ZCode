@@ -88,6 +88,8 @@ export const ProjectSidebarNode = memo(
           projectId: project.id,
           taskGroupId: null,
           ...(isWebRemoteControl || remoteHost ? { hostId: project.hostId } : {}),
+          // Bug 原因：新草稿只传 hostId，连接期间 Host 被移除并重加时会把旧项目行意图交给新成员代际。
+          ...(remoteHost ? { remoteProjectMembershipId: remoteHost.membershipId } : {}),
           ...(onComplete ? { onComplete } : {}),
         });
       });
