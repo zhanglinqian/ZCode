@@ -27,6 +27,15 @@
   !endif
 !endif
 
+!ifndef ZCODE_INSTALLER_PRODUCT_FENJUE
+  ; 焚诀构建由 afterPack 落盘 `zcode-product-flavor-<arch>.nsh`；官方构建为空文件。
+  !ifdef APP_ARM64
+    !include /NONFATAL "${__FILEDIR__}\generated\zcode-product-flavor-arm64.nsh"
+  !else
+    !include /NONFATAL "${__FILEDIR__}\generated\zcode-product-flavor-x64.nsh"
+  !endif
+!endif
+
 !ifndef ZCODE_INSTALL_MANIFEST_NAME
   !define ZCODE_INSTALL_MANIFEST_NAME ".zcode-install-manifest"
 !endif
@@ -1098,6 +1107,24 @@
   ${endIf}
 !macroend
 
+!ifndef BUILD_UNINSTALLER
+  ; 修复原因：焚诀受管执行引擎（DSH / WorkBuddy / MiniMax / Codex 独立安装）在应用内写入
+  ; <安装目录>\resources\tools；装在 Program Files 等管理员目录时默认只有管理员可写，
+  ; 非提权运行进程无法一键安装引擎。安装段（已按需提权）给当前用户授予该目录修改权限，
+  ; 失败只记录阶段不阻断安装；自动更新重跑安装段时同样补齐。
+  !macro ZCodeGrantManagedEngineToolsAccess
+    !insertmacro ZCodeReportInstallerStage "tools-acl-grant-started"
+    nsExec::ExecToStack /TIMEOUT=30000 '"$SYSDIR\icacls.exe" "$INSTDIR\resources\tools" /grant "$%USERDOMAIN%\$%USERNAME%:(OI)(CI)M"'
+    Pop $0
+    Pop $1
+    ${If} $0 != "0"
+      !insertmacro ZCodeReportInstallerStage "tools-acl-grant-failed exit-code=$0"
+    ${Else}
+      !insertmacro ZCodeReportInstallerStage "tools-acl-grant-completed"
+    ${EndIf}
+  !macroend
+!endif
+
 !macro customInstall
   !ifndef BUILD_UNINSTALLER
     !insertmacro ZCodeReportInstallerStage "install-finalization-started"
@@ -1123,6 +1150,9 @@
     WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY_2}" InstallLocation "$INSTDIR"
   !endif
   StrCpy $launchLink "$appExe"
+  !ifdef ZCODE_INSTALLER_PRODUCT_FENJUE
+    !insertmacro ZCodeGrantManagedEngineToolsAccess
+  !endif
   !ifndef BUILD_UNINSTALLER
     !insertmacro ZCodeReportInstallerStage "install-completed"
   !endif

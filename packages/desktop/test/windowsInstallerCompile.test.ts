@@ -49,6 +49,7 @@ it("compiles real UAC calls when the plugin directory follows the custom include
         "-INPUTCHARSET",
         "UTF8",
         ...(uninstaller ? ["-WX", "-DBUILD_UNINSTALLER"] : []),
+        "-DZCODE_INSTALLER_PRODUCT_FENJUE",
         `-DNSIS_INCLUDE_DIR=${join(nsisDir, "Include")}`,
         `-DELECTRON_BUILDER_NSIS_INCLUDE_DIR=${join(builderDir, "templates/nsis/include")}`,
         `-DNSIS_PLUGIN_DIR=${join(pluginsDir, "x86-unicode")}`,

@@ -111,10 +111,10 @@
 
 | 引擎 | 决策 | 默认（推荐） | 备选 |
 | --- | --- | --- | --- |
-| WorkBuddy | 运行时来源 | **2026-12-24 用户决策（替代原默认）**：检测不到 WorkBuddy.app / 显式 CLI 时设置页提供一键受管安装；npm 包 `@tencent-ai/codebuddy-code`（registry candidate，当前 latest 2.191.6）安装到焚诀专属前缀 `Fen Jue Tools/workbuddy-cli` 或数据根 `workbuddy-runtimes/workbuddy-cli`，不碰用户全局 npm；安装后验证 `codebuddy --version`。官方 npm 包当前 tarball 约 300 MB，按钮旁提示下载量级 | 手动安装 WorkBuddy.app（仍优先使用 App 内置 CLI） |
+| WorkBuddy | 运行时来源 | **2026-12-24 用户决策（替代原默认）**：检测不到 WorkBuddy.app / 显式 CLI 时设置页提供一键受管安装；npm 包 `@tencent-ai/codebuddy-code`（registry candidate，当前 latest 2.191.6）安装到焚诀专属前缀（macOS `Fen Jue Tools/workbuddy-cli`，Windows `resources\tools\workbuddy-cli`）或数据根 `workbuddy-runtimes/workbuddy-cli`，不碰用户全局 npm；安装后验证 `codebuddy --version`。官方 npm 包当前 tarball 约 300 MB，按钮旁提示下载量级 | 手动安装 WorkBuddy.app（仍优先使用 App 内置 CLI） |
 | WorkBuddy | 模型范围 | 仅 `~/.workbuddy/models.json` 的 `custom-local:*` | 另接 WorkBuddy 账号官方模型（依赖 App 注入的网关凭据，外部拿不到） |
 | WorkBuddy | 路径探测 | 自动探测 + `FENJUE_WORKBUDDY_CLI` 覆盖 | 设置页手动指定 .app（新增 UI） |
-| MiniMax | 运行时来源 | 检测不到 `mcode` 时设置页提供一键受管安装：用运行时 Node 自带 npm 把 `@minimax-ai/code` 装进焚诀自有前缀（打包版 `Fen Jue Tools/minimax-code`，否则数据根 `minimax-runtimes/minimax-code`），不碰用户全局 npm；registry 跟随下载源设置；发现层优先命中受管 bin。仍不读 `auth/`、不改 `config.yaml`；安装后登录仍需用户执行 `mcode login` | 手动执行官方安装命令（安装按钮不可用时的兜底文案） |
+| MiniMax | 运行时来源 | 检测不到 `mcode` 时设置页提供一键受管安装：用运行时 Node 自带 npm 把 `@minimax-ai/code` 装进焚诀自有前缀（macOS `Fen Jue Tools/minimax-code`，Windows `resources\tools\minimax-code`，否则数据根 `minimax-runtimes/minimax-code`），不碰用户全局 npm；registry 跟随下载源设置；发现层优先命中受管 bin。仍不读 `auth/`、不改 `config.yaml`；安装后登录仍需用户执行 `mcode login` | 手动执行官方安装命令（安装按钮不可用时的兜底文案） |
 | MiniMax | 配置与登录 | 复用 `~/.minimax`（或 `MINIMAX_DATA_DIR`）：登录、Provider、`config.yaml` 全由用户预先完成；焚诀不触发 `mcode login`、不读 `auth/`、不改 `config.yaml` | 专用 profile（`mcode acp --profile fenjue`） |
 | MiniMax | 模型目录 | 读 `<data-dir>/config.yaml` 的 `provider.*.models`（只取 id/名/limit/能力，不取凭据）作为下拉；解析失败回退 `defaultModel` 单模型 | 只支持 `defaultModel` 单模型；或解析 `mcode provider list --json` |
 | MiniMax | 协议入口 | `mcode acp`（标准 ACP，走统一骨架） | `mcode exec --output-format stream-json`（无头事件流，但无工具审批能力，需受限执行） |

@@ -674,6 +674,21 @@ async function writeInstallerProcessHelperDefine(context, archName) {
   );
 }
 
+// installer.nsh 只在焚诀构建执行额外动作（给 resources\tools 授予当前用户写权限）。
+// afterPack 把当前产品身份写成按架构命名的生成 define，避免官方与焚诀共用安装脚本时串味。
+export function installerProductFlavorDefineLine(flavor) {
+  return flavor === "fenjue" ? "!define ZCODE_INSTALLER_PRODUCT_FENJUE\n" : "";
+}
+
+async function writeInstallerProductFlavorDefine(archName) {
+  mkdirSync(join(desktopPackageRoot, "build", "generated"), { recursive: true });
+  await writeFile(
+    join(desktopPackageRoot, "build", "generated", `zcode-product-flavor-${archName}.nsh`),
+    installerProductFlavorDefineLine(desktopProductIdentity.flavor),
+    "utf8",
+  );
+}
+
 /** @type {import("electron-builder").Configuration} */
 export default {
   appId: desktopProductIdentity.appId,
@@ -854,6 +869,9 @@ export default {
       // 普通打包没有 APP_DIR_* 宏；makensis 前落盘按架构的 helper define（见函数注释）。
       await writeInstallerProcessHelperDefine(
         context,
+        actualWindowsTarget.arch,
+      );
+      await writeInstallerProductFlavorDefine(
         actualWindowsTarget.arch,
       );
       if (bundleCodex) {

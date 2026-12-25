@@ -44,7 +44,7 @@ CLI 管理模块按引擎 ID 注册适配器，枚举和查询委托适配器。
 
 ## P3 焚诀独立运行时
 
-Main 通过 ZCODE_CODEX_LICENSE_PATH 标识焚诀托管环境，构建独立保留 scripts/licenses/codex-LICENSE。过渡期仍可注入旧 bundle。无两项注入的独立 CLI 保持 PATH，显式 BIN 只读。CLI 区分无选择和已选版本损坏，只有前者可以首装。沿用 selection，不新增写入点。
+Main 通过 ZCODE_CODEX_LICENSE_PATH 标识焚诀托管环境，构建独立保留 scripts/licenses/codex-LICENSE。macOS 打包版把受管 store 放在应用同级 `Fen Jue Tools`，Windows 打包版放在安装目录 `resources\tools`（均经 `ZCODE_FENJUE_TOOLS_ROOT` 注入；Codex 独立安装用 `codex\<平台>-<架构>`，DSH 用 `deepseek-harness\<平台>-<架构>`），首次读取时把数据根旧受管选择原子迁移过去；开发态与其他平台仍用数据根 `codex-runtimes` / `dsh-runtimes`。过渡期仍可注入旧 bundle。无两项注入的独立 CLI 保持 PATH，显式 BIN 只读。CLI 区分无选择和已选版本损坏，只有前者可以首装。沿用 selection，不新增写入点。
 
 管理入口 → 检查代次和正式版候选（旧 bundle 允许同版）→ 对照已核实版本及许可摘要 → P2 下载 → 版本与协议探测 → P1 发布。无旧托管版本且无 bundle 禁止回滚。验收覆盖系统 CLI 隔离、首次安装、重复操作、旧选择恢复、升级回滚、许可不符。P4 接入未安装状态展示，P5 移除打包资源。
 
