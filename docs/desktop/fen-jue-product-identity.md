@@ -6,19 +6,19 @@ Fen Jue 是当前源码构建出的完整 Electron 应用，不是启动器，�
 
 用户确认（2026-11-27）：生产后端、内置独立业务数据根、独立 appId、暂沿用图标；接受外部 CUA Helper 因签名信任限制暂不可用。
 
-| 事实                     | Fen Jue                                            | 官方构建回归要求                |
-| ------------------------ | -------------------------------------------------- | ------------------------------- |
-| 构建开关                 | `ZCODE_FENJUE_IDENTITY=1`，只接受空/0/1            | 原 production/preview 判定保留  |
-| 身份                     | `fenjue` / `dev.fenjue.app` / `Fen Jue`            | `dev.zcode.app` 与 Preview 不变 |
-| 后端                     | `ZCODE_ENV=production`                             | 测试后端仍强制 Preview          |
-| Linux executable/package | `fenjue`                                           | 原名称不变                      |
-| Electron userData        | appData/Fen Jue                                    | 各身份独立                      |
-| 默认业务 base            | HOME/.fen-jue-home                                 | production/preview 仍为 HOME    |
-| 业务目录                 | HOME/.fen-jue-home/.zcode                          | 官方仍为 HOME/.zcode            |
-| 更新                     | 独立增量更新（win32 打包态，构建期 `ZCODE_FENJUE_UPDATE_MANIFEST_URL` 开关；详见「Fen Jue 自动更新」节）| production 策略不变             |
-| 预装工具                 | 使用 production release，目录位于自身业务根下      | 不新增远端 release 值           |
-| CUA Helper 变体          | fenjue                                             | 不放宽签名或 Team 校验          |
-| 图标                     | 暂沿用现有素材                                     | 本轮不生成新品牌图形            |
+| 事实                     | Fen Jue                                                                                                  | 官方构建回归要求                |
+| ------------------------ | -------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| 构建开关                 | `ZCODE_FENJUE_IDENTITY=1`，只接受空/0/1                                                                  | 原 production/preview 判定保留  |
+| 身份                     | `fenjue` / `dev.fenjue.app` / `Fen Jue`                                                                  | `dev.zcode.app` 与 Preview 不变 |
+| 后端                     | `ZCODE_ENV=production`                                                                                   | 测试后端仍强制 Preview          |
+| Linux executable/package | `fenjue`                                                                                                 | 原名称不变                      |
+| Electron userData        | appData/Fen Jue                                                                                          | 各身份独立                      |
+| 默认业务 base            | HOME/.fen-jue-home                                                                                       | production/preview 仍为 HOME    |
+| 业务目录                 | HOME/.fen-jue-home/.zcode                                                                                | 官方仍为 HOME/.zcode            |
+| 更新                     | 独立增量更新（win32 打包态，构建期 `ZCODE_FENJUE_UPDATE_MANIFEST_URL` 开关；详见「Fen Jue 自动更新」节） | production 策略不变             |
+| 预装工具                 | 使用 production release，目录位于自身业务根下                                                            | 不新增远端 release 值           |
+| CUA Helper 变体          | fenjue                                                                                                   | 不放宽签名或 Team 校验          |
+| 图标                     | 暂沿用现有素材                                                                                           | 本轮不生成新品牌图形            |
 
 两个身份开关都须先校验；生产后端同时启用两个开关时 Fen Jue 优先。测试或未知后端始终 Preview，不能被开关改成正式产品。
 
@@ -40,7 +40,6 @@ Fen Jue 是当前源码构建出的完整 Electron 应用，不是启动器，�
 
 用户级 AGENTS.md、`.agents`、`.claude` 等真实 HOME 语义文件，以及用户选中的项目目录，不随产品改名迁移。继续沿用当前 HOME/.fen-jue-home 的业务数据，不再次搬库。
 
-
 ### 选择并校验桌面数据目录
 
 Main 在读取目录选择前固定当前产品的启动设置路径。外部指定的隔离目录优先于该产品的默认目录；Host 与任务库启动工作线程沿用 Main 固定的路径。桌面设置文件与选择指针共用启动路径，任务库使用选定的数据目录。迁移事务锁住启动设置，复制并核验候选数据后才原子更新选择，冷启动按同一文件确认迁移凭据。切回默认目录时使用该启动设置文件所属的数据基目录。
@@ -60,7 +59,7 @@ Main 在读取目录选择前固定当前产品的启动设置路径。外部指
 ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 ZCODE_DESKTOP_DIST_DIR=dist-fenjue pnpm bundle:desktop
 ```
 
-`dist-fenjue` 独立保存 Fen Jue 产物，不覆盖原 `dist` 中的 ZCode 构建。
+`dist-fenjue` 独立保存 Fen Jue 产物，不覆盖原 `dist` 中的 ZCode 构建。焚诀 mac 只构建 zip（发布只上传并签名 zip，未发布的 dmg 已省略以省去压缩耗时）；official/preview 仍保持 dmg + zip。
 
 ## Fen Jue 自动更新（增量，win32 + darwin 自研安装）
 
@@ -108,8 +107,8 @@ manifest 走 HTTP 无 TLS，sha512 只保证传输完整；mac 自更新会执�
 2. 托管为静态内容：公网入口是中枢殿 nginx（`47.93.185.158:80`），源站自 2026-12-16 起是
    NAS RustFS 桶 `fenjue-dist`（nginx `proxy_pass`，桶匿名只读；中枢殿 `/var/www/fenjue-releases`
    保留只读作回退）。桶内结构 `<version>/<platform-arch>/{安装包,*.blockmap,latest.yml}`
-   + `current/<platform-arch>/latest.yml`（客户端固定轮询的稳定路径，永指向最新发布）。
-   运维与网络路径见 [object-store.md](../../services/release-publisher/production/deploy/object-store.md)。
+   - `current/<platform-arch>/latest.yml`（客户端固定轮询的稳定路径，永指向最新发布）。
+     运维与网络路径见 [object-store.md](../../services/release-publisher/production/deploy/object-store.md)。
 3. **清单请求必须是纯静态 GET**：provider 对焚诀固定清单 URL **不追加** `platform`/`channel`/`device_mid`
    查询串，**不带** `Authorization`（登录 JWT）与 `X-Platform`/`X-Release-Channel`/`X-Device-Mid` 头——
    这些只属于官方 `/api/v1/releases/electron/manifest` 接口。静态源忽略查询串无灰度语义；更要紧的是
@@ -142,7 +141,7 @@ manifest 走 HTTP 无 TLS，sha512 只保证传输完整；mac 自更新会执�
 
 ### 发布流程
 
-**默认执行保存工作流 `fenjue-release`**（`.zcode/workflows/fenjue-release.dwf.ts`），阶段和构建机以 [fenjue-release 工作流手册](./fenjue-release-workflow.md) 为准：Mac 本机打 macOS，ROG-9 Windows 主检出打 Windows，ROG-9 WSL 主检出打 Linux 与 Android。开包前工作流先把本地改动提交、合并 `main` 并推送，再把 Mac、ROG-9 Windows、ROG-9 WSL 三个源码 checkout 对齐到同一个已推送 commit SHA；随后四端同时构建（Android 与 Linux 复用同一 WSL checkout，写入面不相交），哪端先打完哪端先进入单通道上传队列，上传同一时刻只传一个。只有 workflow 不可用/失败或用户明确要求时才按本文下面的手工命令执行，并说明原因。
+**默认执行保存工作流 `fenjue-release`**（`.zcode/workflows/fenjue-release.dwf.ts`），阶段和构建机以 [fenjue-release 工作流手册](./fenjue-release-workflow.md) 为准：Mac 本机打 macOS（焚诀只构建 zip，不生成不发布的 dmg），ROG-9 Windows 主检出打 Windows，ROG-9 WSL 主检出打 Linux 与 Android。开包前工作流先把本地改动提交、合并 `main` 并推送，再按顺序检查并对齐 Mac、ROG-9 Windows、ROG-9 WSL 三个源码 checkout 到同一个已推送 commit SHA；独立预检并行，之后四端同时构建（Linux 只打 AppImage；Android 与 Linux 复用同一 WSL checkout，写入面不相交），哪端先打完哪端先进入单通道上传队列，上传同一时刻只传一个。全部封存后各平台并行 CAS promote 与远端复核。只有 workflow 不可用/失败或用户明确要求时才按本文下面的手工命令执行，并说明原因。
 
 ROG-9 WSL 的工具链与 Mac、ROG-9 Windows 一致，均由 mise 管理（Node/pnpm/Flutter/Android SDK/JDK），无需额外预配置；workflow 预检确认版本与 `apps/fenjue-mobile/android/local.properties` 的 WSL SDK 路径即可，并能只读读取 ROG-9 Windows 用户目录下现有发行 keystore；不把 keystore 从 Mac 复制过去。Android 只将已验 APK 回传 Mac，candidate 清单由 Mac 用现有更新私钥生成。预检发现版本/路径异常或签名材料缺失时停止，先处理再发包。
 
@@ -197,18 +196,15 @@ fenjue-release -endpoint https://10.9.0.1:8443 ... -state <state 目录> \
 `-expected` 必须在 promote 前现取公网清单摘要（`curl -s <清单 URL> | openssl dgst -sha256`），
 不得沿用上一次的值；Windows/Linux 的 state 清单（`<platform>-<ver>.json/.sig`）在
 seal 后从构建机取回 Mac。
-**Linux 清单只含 deb（2026-12-20 起）**；在那之前用 `--prefer deb`（2026-12-09 起）把 deb 排到最前：≤4.0.37 的 Linux 客户端固定取「清单里第一个
-后缀匹配条目」的 `.sig` 去验任何实际下载的包；已安装用户用的是 deb，所以发布脚本把 deb 条目
-排到 `files` 最前并把顶层 `path` 指向它，旧客户端才能升级。新客户端按扩展名选包，不受顺序影响。
-本地门禁打印的 `[legacy]` 报告必须逐条看：出现「验签会失败（需手动安装一次）」就说明还有旧客户端
-升不上来，要么调整顺序，要么明确接受并通知手动安装。
+**Linux 清单从 2026-12-26 起只含 AppImage**。AppImage 用户可继续通过 AppImageUpdater 自动更新，更新不需要系统安装提权。既有 deb 用户无法从 deb 自动切换到 AppImage：DebUpdater 只接受 `.deb`，AppImage-only 清单没有它可用的更新项；用户必须手动下载并运行一次 AppImage，之后由 AppImageUpdater 继续自动更新。
+
+发布门禁的 legacy 报告用于检查签名是否匹配，不代表不同安装格式可以自动互转。Linux 清单只有 AppImage 时，报告必须明确指出 deb 安装没有匹配更新项、需要手动迁移；不得把 AppImage 签名通过解释成 deb 用户可升级。历史版本目录和既有 deb 文件、签名、blockmap 一律保留。
 
 **不要用 `--skip-build` 出发布包**（2026-12-09 实测）：它跳过 `build:no-runtime-assets`
 （`prepare:build-meta` + tsup/vite 编译），打包会沿用上一次落盘的
 `packages/desktop/out/metadata/build-meta.json` 与 `out/` 编译产物——装包文件名、版本号是旧的，
 主进程代码也是旧的（当天在 ROG-9 / rog9-wsl 各打出一个「名为 4.0.37、不含本次修复」的包，
-被发布脚本的版本号校验拦下）。只跳过资产准备用 `--skip-prepare`；发布脚本会核对清单首行版本与
-发布目录里的包名，不一致即终止。
+被发布脚本的版本号校验拦下）。发布构建始终保留 `prepare:runtime-assets` 阶段；其中 agent bundle 仅在准备输入、构建目标和 staged 产物逐文件 hash 都能证明复用安全时跳过重建。不要手工加 `--skip-prepare`；发布脚本会核对清单首行版本与发布目录里的包名，不一致即终止。
 
 promote 之后对切换后的入口清单做远端复核，不通过即视为上线失败、按「历史版本目录
 不得删除」保留现场并排查：
@@ -229,19 +225,12 @@ ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 ZCODE_DESKTOP_DIST_DIR=dist-fenjue 
 注意：**历史版本目录与 blockmap 永不删除**——差分下载要把新文件 URL 里的版本号
 替换成旧版本号去拉旧 blockmap（`Provider.getBlockMapFiles`），删了就静默回退整包。
 
-Linux 侧构建（**只发 deb**；2026-12-20 起 AppImage 不再打包、不进更新清单。rpm/pacman 打包存在但通常不发布）：
+Linux 侧构建（**只发布 AppImage，自 2026-12-26 起**；不构建 deb/rpm/pacman）：
 
-> **只发 deb（2026-12-20 决定）**。Linux 安装包的大头是固定内容：内置 Codex 运行时约 424 MB、
-> 第三方依赖约 295 MB；解包 1.2 GB，deb 约 300 MB、AppImage 约 400 MB，每次发版要上传 736 MB。
-> 用户决定移除 AppImage，上传量降到约 300 MB。
-> - **已装 AppImage 的用户收不到更新**：客户端按安装类型硬选扩展名（`manifestUpdateProvider.ts`
->   的 `getLinuxUpdateExtensions`，AppImage 只认 `.appimage`），清单里没有该条目就永远检查不到新版本，
->   也不会自动换成 deb。要回到可更新状态，只能手动安装一次 deb。
-> - **历史版本目录里的 AppImage 保留**：按「历史版本目录不得删除」，已发布的 `.AppImage` 与其
->   `.sig` 不删； ≤4.0.37 的旧客户端固定取「清单第一个后缀匹配条目」的签名，已安装用户用的是 deb，
->   清单只含 deb 后这条路径不再有歧义。
-> - **构建命令**：`bundle.mjs` 的打包阶段在 WSL 上必在 rpm 退出（无 `rpmbuild`），出包要单独调
->   electron-builder 且目标只给 `deb`（目标必须在 `--x64` 之前）。把这段写进脚本、不要每次手敲。
+- AppImage 可作为用户级文件运行，不需要安装到系统目录，也不需要每次更新走管理员提权。
+- 已安装 deb 的用户不能自动迁移到 AppImage。当前 DebUpdater 只选择 `.deb`，AppImage-only 清单不会提供可安装项；用户须手动下载并运行一次 AppImage。已安装 AppImage 的用户继续通过 AppImageUpdater 自动更新。
+- 切换格式不删除历史 deb 版本目录、包、签名或 blockmap。
+- 发布清单只包含 AppImage；AppImage 的差分 blockmap 内嵌于 AppImage，不需要独立 `.blockmap` 对象。
 
 ```powershell
 # 从 Windows 进入指定主仓库
@@ -253,20 +242,16 @@ Windows 对应路径为 `\\wsl.localhost\Ubuntu\home\zhang\project\github\ZCode`
 ```bash
 git rev-parse --show-toplevel HEAD
 git status -sb
-ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 pnpm bundle:desktop -- --dry-run linux x64
-# 沿用发布环境的 CDN_DOMAIN。WSL 无 rpmbuild：bundle.mjs 一定在 rpm 退出，
-# 编译产物已在 out/，随后单独调 electron-builder，目标只给 deb（只发 deb，2026-12-20 起）
+ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 pnpm bundle:desktop -- --dry-run linux x64 --linux-target AppImage
 version=$(node -p 'require("./package.json").version')
 export ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 \
   ZCODE_DESKTOP_DIST_DIR="$PWD/build/fenjue-releases/$version/linux-build" \
   ZCODE_FENJUE_UPDATE_MANIFEST_URL=http://47.93.185.158/current/linux-x64/latest-linux.yml \
   CDN_DOMAIN=http://47.93.185.158
-pnpm bundle:desktop -- linux x64            # 预期在 rpm 退出，退出码非 0
-cd packages/desktop && pnpm exec electron-builder --config electron-builder.config.js --linux deb --x64
+pnpm bundle:desktop -- linux x64 --linux-target AppImage
 ```
 
-打包后核对：输出目录只有 `.deb`、`latest-linux.yml` 只含一个 deb 条目。`build/release/fenjue-release-nix.sh`
-按清单条目工作，清单只有 deb 时只拷、只签、只传 deb，脚本本身不需要改。
+打包后核对 `Fen Jue-<version>-linux-x86_64.AppImage` 存在，`latest-linux.yml` 只含一个 AppImage 条目。`build/release/fenjue-release-nix.sh` 按清单条目签名、验包和上传；Linux 发布不再使用 `--prefer deb`。
 
 Linux 的信任边界与 mac/win 相同：Ed25519 公钥编进客户端，`.sig` 是发布来源唯一锚；
 deb 的安装提权由客户端安装前授权弹窗（`confirmLinuxPackageAuthorization`）把关，
@@ -391,7 +376,6 @@ Ed25519 验签要拿「实际下载的更新包」去比对对应 `.sig`。此�
 - 升级链路的运行时验收看三行日志：`[fenjue-update] downloaded update file sha512=…` →
   `verify inputs url=…`（必须是实际下载文件自己的 `.sig`）→
   `update file signature verified (Ed25519)`。只有第一行、后两行缺失 = 运行的是旧代码。
-
 
 ### 更新验收
 

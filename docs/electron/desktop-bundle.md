@@ -160,6 +160,14 @@ pnpm bundle:desktop -- win arm64
 
 - `os`: `mac` / `win` / `linux`
 - `arch`: `x64` / `arm64`
+- Linux 可选 `--linux-target <AppImage|deb|rpm|pacman>`，只构建指定的 electron-builder target；未传时使用配置中的全部 Linux targets。
+
+例如焚诀发布只构建 AppImage：
+
+```bash
+ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 \
+  pnpm bundle:desktop -- linux x64 --linux-target AppImage
+```
 
 同时兼容常见别名：`macos`、`darwin`、`windows`、`amd64`、`aarch64`。
 

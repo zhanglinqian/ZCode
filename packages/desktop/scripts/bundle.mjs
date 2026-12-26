@@ -75,6 +75,24 @@ const archBuilderFlagMap = {
   x64: "--x64",
   arm64: "--arm64",
 };
+const linuxTargetMap = new Map([
+  ["appimage", "AppImage"],
+  ["deb", "deb"],
+  ["rpm", "rpm"],
+  ["pacman", "pacman"],
+]);
+
+export function resolveLinuxTarget(rawTarget, os) {
+  if (rawTarget == null) return null;
+  if (os !== "linux") {
+    throw new Error("--linux-target 只能用于 Linux 打包");
+  }
+  const target = linuxTargetMap.get(rawTarget.toLowerCase());
+  if (!target) {
+    throw new Error(`不支持的 Linux target: ${rawTarget}（可用：AppImage、deb、rpm、pacman）`);
+  }
+  return target;
+}
 
 const artifactExtensionsByOs = {
   mac: [".dmg", ".zip"],
@@ -294,7 +312,8 @@ function printHelp() {
 参数:
   --os, -o <mac|win|linux>     目标操作系统，默认 mac
   --arch, -a <x64|arm64>       目标 CPU 架构，默认 arm64
-  --skip-prepare               跳过 prepare:runtime-assets（资产准备只执行一次，不重复）
+  --linux-target <target>      Linux 仅构建 AppImage、deb、rpm 或 pacman 中的一个目标
+  --skip-prepare               跳过 prepare:runtime-assets（仅用于已单独完成准备的 CI 阶段）
   --skip-build                 跳过产物编译（build:no-runtime-assets）
   --dry-run                    只打印最终命令，不执行打包
   -h, --help                   查看帮助
@@ -327,6 +346,7 @@ function parseArgs(argv) {
     arch: process.env.ZCODE_TARGET_ARCH ?? null,
     skipPrepare: process.env.ZCODE_SKIP_PREPARE === "1",
     skipBuild: process.env.ZCODE_SKIP_BUILD === "1",
+    linuxTarget: process.env.ZCODE_LINUX_TARGET ?? null,
     dryRun: false,
     positionals: [],
   };
@@ -355,6 +375,24 @@ function parseArgs(argv) {
 
     if (arg === "--skip-build") {
       options.skipBuild = true;
+      continue;
+    }
+
+    if (arg === "--linux-target") {
+      const value = argv[index + 1];
+      if (!value || value.startsWith("-")) {
+        throw new Error("--linux-target 缺少参数（可用：AppImage、deb、rpm、pacman）");
+      }
+      options.linuxTarget = value;
+      index += 1;
+      continue;
+    }
+
+    if (arg.startsWith("--linux-target=")) {
+      options.linuxTarget = arg.slice("--linux-target=".length);
+      if (!options.linuxTarget) {
+        throw new Error("--linux-target 缺少参数（可用：AppImage、deb、rpm、pacman）");
+      }
       continue;
     }
 
@@ -400,6 +438,7 @@ function parseArgs(argv) {
   return {
     os: resolvedOs,
     arch: resolvedArch,
+    linuxTarget: resolveLinuxTarget(options.linuxTarget, resolvedOs),
     skipPrepare: options.skipPrepare,
     skipBuild: options.skipBuild,
     dryRun: options.dryRun,
@@ -754,7 +793,9 @@ export function assertFenJueLinuxRoot(flavor, os, root) {
 }
 
 async function main() {
-  const { os, arch, skipPrepare, skipBuild, dryRun } = parseArgs(process.argv.slice(2));
+  const { os, arch, linuxTarget, skipPrepare, skipBuild, dryRun } = parseArgs(
+    process.argv.slice(2),
+  );
   assertFenJueLinuxRoot(desktopProductIdentity.flavor, os, workspaceRoot);
   const buildArgs = [
     "exec",
@@ -765,7 +806,7 @@ async function main() {
     archBuilderFlagMap[arch],
   ];
 
-  console.log(`[bundle] target=${os}/${arch}`);
+  console.log(`[bundle] target=${os}/${arch}${linuxTarget ? ` linuxTarget=${linuxTarget}` : ""}`);
   console.log(`[bundle] skipPrepare=${skipPrepare} skipBuild=${skipBuild}`);
 
   const { buildEnv, electronBuilderEnv } = createBundleProcessEnvs({
@@ -793,8 +834,11 @@ async function main() {
     run(pnpmCommand, ["build:no-runtime-assets"], buildEnv);
   }
 
+  const selectedBuilderEnv = linuxTarget
+    ? { ...electronBuilderEnv, ZCODE_LINUX_TARGET: linuxTarget }
+    : electronBuilderEnv;
   await runTimedAsync("bundle:electron-builder", () =>
-    runElectronBuilderWithRetry(buildArgs, electronBuilderEnv),
+    runElectronBuilderWithRetry(buildArgs, selectedBuilderEnv),
   );
 
   await stampMacosUpdateManifests({ outputDir: desktopDistRoot, platform: os });

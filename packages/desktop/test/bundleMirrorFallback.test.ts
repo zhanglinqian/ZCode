@@ -10,6 +10,7 @@ vi.mock("../../../scripts/intranetDefaults.mjs", async (importOriginal) => ({
 
 const {
   assertFenJueLinuxRoot,
+  resolveLinuxTarget,
   OFFICIAL_ELECTRON_BUILDER_BINARIES_MIRROR,
   resolveElectronBuilderBinariesMirror,
 } = await import("../scripts/bundle.mjs");
@@ -27,6 +28,23 @@ describe("未配置内网依赖源时的 electron-builder binaries 镜像", () =
         ELECTRON_BUILDER_BINARIES_MIRROR: "https://example.test/electron-builder-binaries/",
       }),
     ).toBe("https://example.test/electron-builder-binaries/");
+  });
+});
+
+describe("Linux 单目标打包", () => {
+  it("规范化受支持的 electron-builder target", () => {
+    expect(resolveLinuxTarget("appimage", "linux")).toBe("AppImage");
+    expect(resolveLinuxTarget("deb", "linux")).toBe("deb");
+    expect(resolveLinuxTarget(null, "linux")).toBeNull();
+  });
+
+  it("拒绝未知 target 和非 Linux 目标", () => {
+    expect(() => resolveLinuxTarget("rpm-deb", "linux")).toThrow("不支持的 Linux target");
+    expect(() => resolveLinuxTarget("AppImage", "mac")).toThrow("只能用于 Linux");
+  });
+
+  it("缺少 --linux-target 参数时显式报错而不是静默使用默认目标", () => {
+    expect(() => resolveLinuxTarget("", "linux")).toThrow("不支持的 Linux target");
   });
 });
 

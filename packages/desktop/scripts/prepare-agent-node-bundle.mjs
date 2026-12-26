@@ -13,26 +13,35 @@
 
 // 修复原因：bootstrap 清理旧插件 dist 时使用 rmSync，漏导入会在构建前抛出 ReferenceError。
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { basename, dirname, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { runCommand } from "../../../scripts/spawn-command.mjs";
-import { stageAgentBundle } from "./stage-agent-bundle.mjs";
+import { readComputerUseProducer } from "./computer-use-producer.mjs";
+import { keyringPlatformPackage } from "../../../scripts/stage-credential-keyring.mjs";
 import {
   isSharpRequiredByComputerUse,
-  stageSharpIntoBundledAgents,
+  resolveSharpRuntimePackageNames,
 } from "./sharp-package-assets.mjs";
+import { stageAgentBundle } from "./stage-agent-bundle.mjs";
+import { stageSharpIntoBundledAgents } from "./sharp-package-assets.mjs";
 import { stageKoffiIntoBundledAgents } from "./koffi-package-assets.mjs";
 import { BUNDLED_NPM_VERSION, stageBundledNpm } from "./bundled-npm-assets.mjs";
+import { canReuseAgentBundle, hashDirectoryTree } from "./agent-bundle-prepare-cache.mjs";
+import { resolveDesktopProductIdentity } from "./desktop-product-identity.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const desktopRoot = resolve(scriptDir, "..");
@@ -400,12 +409,7 @@ function buildOfficialPluginRuntimes() {
     // 历史 stale dist 事故（源码变了还打包旧 runtime）由「任一源输入变化即全量重建」防住，
     // 而不是回到无条件全量 tsc（8 个插件 × 串行 tsc 是 agent bundle 准备阶段的大头）。
     const sourceHash = computePluginSourceHash(resolve(repoRoot, plugin.relativePath));
-    const buildHashPath = resolve(
-      repoRoot,
-      plugin.relativePath,
-      "dist",
-      PLUGIN_BUILD_HASH_FILE,
-    );
+    const buildHashPath = resolve(repoRoot, plugin.relativePath, "dist", PLUGIN_BUILD_HASH_FILE);
     if (canReusePluginRuntime(plugin, buildHashPath, sourceHash)) {
       console.log(
         `[prepare:agent-bundle] ${plugin.packageName} runtime unchanged, reusing dist (hash match)`,
@@ -457,6 +461,16 @@ function computePluginSourceHash(pluginRoot) {
     }
   };
   collect(pluginRoot, "");
+  // 四个文档插件的 runtime 源码在 office-runtime，不在插件目录内；
+  // 只哈希插件目录会让 office-runtime 改动后错误复用旧 dist。
+  if (
+    ["documents-plugin", "pdf-plugin", "presentations-plugin", "spreadsheets-plugin"].includes(
+      basename(pluginRoot),
+    )
+  ) {
+    const officeRuntimeRoot = resolve(pluginRoot, "..", "office-runtime");
+    if (existsSync(officeRuntimeRoot)) collect(officeRuntimeRoot, "office-runtime");
+  }
   return hash.digest("hex");
 }
 
@@ -628,17 +642,183 @@ function stageKoffiForCuaPlugin() {
   );
 }
 
+function gitOutput(args) {
+  return execFileSync("git", args, { cwd: repoRoot, encoding: "utf8" }).trim();
+}
+
+function installedComputerUseProducerHash() {
+  const producer = readComputerUseProducer({ desktopPackageRoot: desktopRoot });
+  return producer.installed ? hashDirectoryTree(realpathSync(producer.packageRoot)) : null;
+}
+
+function resolveInstalledPackageRoot(requireFrom, packageName) {
+  for (const specifier of [`${packageName}/package`, packageName]) {
+    try {
+      let dir = dirname(requireFrom.resolve(specifier));
+      while (dir !== dirname(dir)) {
+        if (existsSync(resolve(dir, "package.json"))) return realpathSync(dir);
+        dir = dirname(dir);
+      }
+    } catch {
+      // 依赖缺失或未导出时记录 missing，由完整 prepare 决定是否失败。
+    }
+  }
+  return null;
+}
+
+function agentBundleNativeDependencyHash() {
+  const hash = createHash("sha256");
+  const add = (label, requireFrom, name) => {
+    const root = resolveInstalledPackageRoot(requireFrom, name);
+    hash.update(JSON.stringify([label, name, root, root ? hashDirectoryTree(root) : "missing"]));
+  };
+  const sharedRequire = createRequire(resolve(repoRoot, "packages/shared/package.json"));
+  add("keyring", sharedRequire, "@napi-rs/keyring");
+  add("keyring-native", sharedRequire, keyringPlatformPackage(platformKey));
+  if (isSharpRequiredByComputerUse({ desktopPackageRoot: desktopRoot })) {
+    const desktopRequire = createRequire(resolve(desktopRoot, "package.json"));
+    for (const name of resolveSharpRuntimePackageNames({ os: platform, arch })) {
+      add("sharp", desktopRequire, name);
+    }
+  }
+  const adaptersRequire = createRequire(resolve(adaptersRoot, "package.json"));
+  add("koffi", adaptersRequire, "koffi");
+  return hash.digest("hex");
+}
+
+function agentBundleBuildEnvironmentHash() {
+  const hash = createHash("sha256");
+  hash.update(process.version);
+  for (const key of [
+    "ZCODE_ENV",
+    "NODE_ENV",
+    "ZCODE_DESKTOP_AGENT_BUILD_MODE",
+    "ZCODE_DESKTOP_AGENT_PREBUILT",
+    "ZCODE_CUA_DEV_MODE",
+    "ZCODE_FENJUE_EXTERNAL_ENGINES",
+  ]) {
+    hash.update(`${key}=${process.env[key] ?? ""}\n`);
+  }
+  // 未设置 ZCODE_ENV 时 builtin provider 会读 .env / .env.production /
+  // .env.development / .env.development.local；这些忽略文件不进 git diff，必须单独指纹。
+  if (!process.env.ZCODE_ENV?.trim()) {
+    for (const name of [".env", ".env.production", ".env.development", ".env.development.local"]) {
+      const envPath = resolve(repoRoot, name);
+      hash.update(name);
+      hash.update(existsSync(envPath) ? readFileSync(envPath) : "");
+    }
+  }
+  return hash.digest("hex");
+}
+
+function currentAgentBundleCacheContext() {
+  const commit = gitOutput(["rev-parse", "HEAD"]);
+  const clean = gitOutput(["status", "--porcelain", "--untracked-files=normal"]) === "";
+  const lockfilePath = resolve(repoRoot, "node_modules", ".pnpm", "lock.yaml");
+  const lockfileHash = existsSync(lockfilePath)
+    ? createHash("sha256").update(readFileSync(lockfilePath)).digest("hex")
+    : "";
+  return {
+    commit,
+    clean,
+    platformKey,
+    flavor: resolveDesktopProductIdentity(process.env).flavor,
+    externalEngines: process.env.ZCODE_FENJUE_EXTERNAL_ENGINES ?? "",
+    producerPackageHash: installedComputerUseProducerHash(),
+    buildEnvironmentHash: agentBundleBuildEnvironmentHash(),
+    dependencyInputHash: agentBundleNativeDependencyHash(),
+    lockfileHash,
+    outputHash: hashDirectoryTree(glmDir),
+  };
+}
+
+function canReusePreparedAgentBundle() {
+  if (isBootstrapWithRemote || process.env.ZCODE_DESKTOP_AGENT_PREBUILT === "1") return false;
+  try {
+    const markerPath = resolve(
+      repoRoot,
+      "build",
+      "fenjue-prepare-cache",
+      `agent-bundle-${platformKey}.json`,
+    );
+    if (!existsSync(markerPath)) return false;
+    const marker = JSON.parse(readFileSync(markerPath, "utf8"));
+    const context = currentAgentBundleCacheContext();
+    if (!context.clean || !marker.commit) return false;
+    if (gitOutput(["merge-base", "--is-ancestor", marker.commit, context.commit]) !== "") {
+      return false;
+    }
+    const changedPaths = gitOutput([
+      "diff",
+      "--no-renames",
+      "--name-only",
+      "-z",
+      marker.commit,
+      context.commit,
+    ])
+      .split("\0")
+      .filter(Boolean);
+    const previousPubspec = changedPaths.includes("apps/fenjue-mobile/pubspec.yaml")
+      ? gitOutput(["show", `${marker.commit}:apps/fenjue-mobile/pubspec.yaml`])
+      : undefined;
+    return canReuseAgentBundle({
+      ...context,
+      marker,
+      changedPaths,
+      previousPubspec,
+      currentPubspec: changedPaths.includes("apps/fenjue-mobile/pubspec.yaml")
+        ? gitOutput(["show", `${context.commit}:apps/fenjue-mobile/pubspec.yaml`])
+        : undefined,
+    });
+  } catch {
+    // 缓存证据读取失败时完整执行 prepare，不能把不确定当作可复用。
+    return false;
+  }
+}
+
+function recordPreparedAgentBundle() {
+  if (isBootstrapWithRemote || process.env.ZCODE_DESKTOP_AGENT_PREBUILT === "1") return;
+  try {
+    const context = currentAgentBundleCacheContext();
+    if (
+      !context.clean ||
+      !context.outputHash ||
+      !context.lockfileHash ||
+      !context.producerPackageHash
+    ) {
+      return;
+    }
+    const markerDir = resolve(repoRoot, "build", "fenjue-prepare-cache");
+    const markerPath = resolve(markerDir, `agent-bundle-${platformKey}.json`);
+    const temporaryPath = `${markerPath}.tmp`;
+    mkdirSync(markerDir, { recursive: true });
+    writeFileSync(temporaryPath, `${JSON.stringify({ schema: 3, ...context }, null, 2)}\n`, "utf8");
+    renameSync(temporaryPath, markerPath);
+  } catch (error) {
+    console.warn(
+      `[prepare:agent-bundle] could not record reuse marker; next run will prepare again: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
 // 修复原因：Electron 生产包只带 resources/glm/zcode.cjs 时，app-server 进程的
 // __dirname 附近没有官方插件目录，启动时 seed 找不到 source，用户侧不会自动得到内置插件。
 // 这里把官方插件按 bootstrap 的 rootCandidates 期望放到 glm/packages/*-plugin，
 // 让 Electron Node 运行 zcode.cjs 时复用同一套 filesystem seed 逻辑。
 // browser-use runtime 的声明生成依赖 @zcode/core/dist。CI 干净检出没有该产物，
 // 必须先构建 CLI 依赖，再构建官方插件；开发机残留的 dist 曾掩盖这个顺序问题。
-buildCliBundle();
-buildOfficialPluginRuntimes();
-await stageBundle();
-stageOfficialPlugins();
-stageBundledSkillPack();
-await stageBundledNpmRuntime();
-stageKoffiForCuaPlugin();
-stageSharpForNodeReplPlugin();
+if (canReusePreparedAgentBundle()) {
+  console.log(
+    `[prepare:agent-bundle] reusing verified staged assets (${platformKey}, verified inputs)`,
+  );
+} else {
+  buildCliBundle();
+  buildOfficialPluginRuntimes();
+  await stageBundle();
+  stageOfficialPlugins();
+  stageBundledSkillPack();
+  await stageBundledNpmRuntime();
+  stageKoffiForCuaPlugin();
+  stageSharpForNodeReplPlugin();
+  recordPreparedAgentBundle();
+}
