@@ -4,6 +4,7 @@ import {
   deviceSessionHelloSchema,
   isPairedDeviceProductCompatible,
   pairedDeviceRecordSchema,
+  resolvePairedDeviceRecordProductId,
   pairingRequestSigningPayload,
   pairingRequestSchema,
   type PairedDeviceId,
@@ -61,6 +62,22 @@ describe("配对设备产品兼容判定", () => {
 
   it("缺 productId 的旧端：官方接受，焚诀 fail-closed", () => {
     expect(isPairedDeviceProductCompatible("zcode", undefined)).toBe(true);
+    expect(isPairedDeviceProductCompatible("fenjue", undefined)).toBe(false);
+  });
+
+  it("本地记录缺 productId 按本机产品解析，旧配对升级后仍兼容（2026-12-27）", () => {
+    // 记录层：2026-12-20 前落库的焚诀记录没有 productId，不能再被解析成官方 zcode。
+    expect(resolvePairedDeviceRecordProductId(undefined, "fenjue")).toBe("fenjue");
+    expect(resolvePairedDeviceRecordProductId(undefined, "zcode")).toBe("zcode");
+    // 记录已带 productId 时原样返回，显式异产品记录仍由调用方判不兼容。
+    expect(resolvePairedDeviceRecordProductId("zcode", "fenjue")).toBe("zcode");
+    expect(
+      isPairedDeviceProductCompatible(
+        "fenjue",
+        resolvePairedDeviceRecordProductId(undefined, "fenjue"),
+      ),
+    ).toBe(true);
+    // 实时自述的 fail-closed 不变：旧端 hello 仍被焚诀拒绝。
     expect(isPairedDeviceProductCompatible("fenjue", undefined)).toBe(false);
   });
 });

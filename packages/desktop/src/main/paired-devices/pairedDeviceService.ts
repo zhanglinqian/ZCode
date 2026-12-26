@@ -38,7 +38,10 @@ import {
 import { createLanDiscovery, type LanDiscovery } from "./lanDiscovery.js";
 import { startInboundPairedDeviceAcceptor } from "./inboundAcceptor.js";
 import type { InboundAcceptorDependencies } from "./inboundAcceptor.js";
-import { PAIRED_DEVICE_RELAY_PRODUCT_ID } from "@zcode/shared/paired-devices";
+import {
+  PAIRED_DEVICE_RELAY_PRODUCT_ID,
+  resolvePairedDeviceRecordProductId,
+} from "@zcode/shared/paired-devices";
 import type { PairedDeviceInboundAcceptor } from "./contract.js";
 import {
   createSelfHostedStunUrl,
@@ -227,8 +230,12 @@ export function createPairedDeviceService(
     },
     async resolvePeer(deviceId) {
       const record = await pairedDeviceStore.resolveRecord(deviceId);
+      // 本地记录缺 productId（2026-12-20 前落库）按本机产品解析，旧配对升级后不必重配（见 contract 注释）。
       return record
-        ? { publicKey: record.publicKey, ...(record.productId ? { productId: record.productId } : {}) }
+        ? {
+            publicKey: record.publicKey,
+            productId: resolvePairedDeviceRecordProductId(record.productId, ZCODE_PRODUCT_ID),
+          }
         : undefined;
     },
     verifyPeerSignature: verifyDeviceMessage,

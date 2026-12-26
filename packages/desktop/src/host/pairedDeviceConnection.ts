@@ -24,7 +24,10 @@ import {
   type PairedDeviceId,
   type PairedDeviceTransport,
 } from "@zcode/shared/paired-devices";
-import { PAIRED_DEVICE_RELAY_PRODUCT_ID } from "@zcode/shared/paired-devices";
+import {
+  PAIRED_DEVICE_RELAY_PRODUCT_ID,
+  resolvePairedDeviceRecordProductId,
+} from "@zcode/shared/paired-devices";
 import type { ServerRemoteConnection } from "./serverRemoteConnection.js";
 import { registerPairedTransport } from "./paired-wsl/index.js";
 import {
@@ -145,8 +148,12 @@ async function getHostP2PService(identity: Awaited<ReturnType<typeof getOrCreate
       },
       async resolvePeer(deviceId) {
         const record = await createPairedDeviceStore().resolveRecord(deviceId);
+        // 本地记录缺 productId（2026-12-20 前落库）按本机产品解析，旧配对升级后不必重配（见 contract 注释）。
         return record
-          ? { publicKey: record.publicKey, ...(record.productId ? { productId: record.productId } : {}) }
+          ? {
+              publicKey: record.publicKey,
+              productId: resolvePairedDeviceRecordProductId(record.productId, ZCODE_PRODUCT_ID),
+            }
           : undefined;
       },
       verifyPeerSignature: verifyDeviceMessage,
