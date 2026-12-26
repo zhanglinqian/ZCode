@@ -353,14 +353,11 @@ export const zcodeTimelinePartSchema = partBaseSchema
     targetId: z.string().optional(),
     verificationId: z.string().optional(),
     goalIteration: z.number().int().nonnegative().optional(),
-    verification: z
-      .object({
-        passed: z.boolean(),
-        reason: z.string(),
-        nextAction: z.string().nullable().optional(),
-      })
-      .strict()
-      .optional(),
+    // 复用写入侧唯一权威 schema（zcodeSessionGoalVerificationSchema，含 blockedBy）。
+    // 修复依据：这里曾内联 {passed, reason, nextAction} 的 .strict() 对象，缺少
+    // blockedBy，导致目标校验被阻塞（blockedBy:"user"）的会话在 automation 派发
+    // 重放历史时报 unrecognized_keys，任务 failed_to_dispatch（automation-e82973d9 实测）。
+    verification: zcodeSessionGoalVerificationSchema.optional(),
     parentSessionId: nonEmptyString.optional(),
     targetMessageId: nonEmptyString.optional(),
     targetCheckpointId: z.string().optional(),

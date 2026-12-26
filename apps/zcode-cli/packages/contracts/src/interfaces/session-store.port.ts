@@ -661,6 +661,8 @@ export interface GoalVerificationTimelinePart extends TimelinePartBase {
     passed: boolean;
     reason: string;
     nextAction?: string | null;
+    /** 校验被阻塞时的来源（校验输出 blockedBy，与运行时写入的 goal_verification 部件一致）。 */
+    blockedBy?: "user" | "external";
   };
 }
 

@@ -104,6 +104,8 @@ export interface ZCodeTaskGoalStats {
 }
 export interface ZCodeGoalVerification {
   nextAction?: string | null;
+  /** 校验判定目标被阻塞时的阻塞来源（校验输出 blockedBy，落库进 goal_verification 时间线部件）。 */
+  blockedBy?: "user" | "external";
   passed: boolean;
   reason: string;
 }
