@@ -2952,6 +2952,15 @@ exceptions:
     paths:
       - packages/desktop/src/main/paired-devices/mobileSessionEndpoints.ts
     reason: 手机会话握手后的地址通告（docs/paired-devices/README.md §4「局域网地址是候选，不是事实」）——手机的局域网地址只在配对时记一次，地址一变就永远走中继；本文件只读取本机网卡地址并把通告帧用已建立的会话密钥加密，无状态、不新增写入路径，握手、接入、转发与撤销仍由受管的 inboundAcceptor 持有；单独成文是为了让 inboundAcceptor 回到文件行数上限内。
+  - id: paired-device-transport-policy-new-file
+    rule: unmanaged-new-file
+    paths:
+      - packages/desktop/src/shared/paired-devices/transportPolicy.ts
+    reason: 配对连接承载的周期探测与切换纯决策（docs/paired-devices/README.md §4「周期探测与切换」）——只根据三种承载的探测结果算出期望承载与僵死标记，不持有连接、定时器或任何状态；探测、计时与执行切换仍由 Host 配对分支持有。放在 desktop shared 是因为它同时描述 Host 与 Main 两端的承载选择语义，与同目录的 transport/contract 类型同层；单独成文是为了让纯决策可被工程测试直接覆盖。
+  - id: paired-device-inbound-acceptor-probe-size
+    rule: max-file-lines
+    paths: [ packages/desktop/src/main/paired-devices/inboundAcceptor.ts ]
+    reason: 保留现有唯一的握手 owner 与闭包——探测分支必须在首帧分发里、attach/认证之前执行，拆出去就要把握手计时器与 socket 状态导出；为满足行数上限而机械拆分状态不在本次范围内（2026-12-27）。
   - id: fenjue-linux-deb-install-relay-new-file
     rule: unmanaged-new-file
     paths:

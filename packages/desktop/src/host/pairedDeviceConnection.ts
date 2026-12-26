@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { connect, type Socket } from "node:net";
 import { hostname, userInfo } from "node:os";
 import {
@@ -60,6 +61,8 @@ const LAN_CONNECT_TIMEOUT_MS = 1_500;
  * 与否只能以握手结果为准。真局域网内握手毫秒级完成；假连接要数秒后才被代理关闭。
  */
 const LAN_HANDSHAKE_TIMEOUT_MS = LAN_CONNECT_TIMEOUT_MS;
+/** 探测帧往返时限：探测只是握手前一帧的回显，超过它就按该承载不可用处理（docs/paired-devices §4）。 */
+const PROBE_TIMEOUT_MS = 3_000;
 
 /**
  * 重试结果恒定的连接失败（docs/paired-devices §7.3「永久错误不重试」）：
@@ -221,7 +224,9 @@ async function settleWithin<T>(
 type TransportFrame =
   | { type: "hello"; hello: unknown }
   | { type: "data"; payload: string }
-  | { type: "control"; state: "saturated" | "drained" };
+  | { type: "control"; state: "saturated" | "drained" }
+  | { type: "probe"; nonce: string }
+  | { type: "probe-ack"; nonce: string };
 
 const isFlowControl = (
   value: unknown,
@@ -251,7 +256,12 @@ function withTransport(
 
 export async function connectPairedDevice(
   target: ServerConnectOptions,
-  options: { signal?: AbortSignal; onClose?: () => void } = {},
+  options: {
+    signal?: AbortSignal;
+    onClose?: () => void;
+    /** 只用指定承载建连，失败不降级（传输切换用）；缺省仍按 LAN → P2P → 中继逐级降级。 */
+    transport?: PairedDeviceTransport;
+  } = {},
 ): Promise<ServerRemoteConnection> {
   const paired = parsePairedDeviceServerTarget(target);
   if (!paired) throw new Error("paired-device.target.invalid");
@@ -469,9 +479,10 @@ export async function connectPairedDevice(
   // 约 5 秒后才关，1.5 秒的握手里限足以区分。握手里限内没有完成（未收到 hello、提前关闭、
   // 出错、超时）的局域网连接一律销毁并回落中继，不向上报错；握手完成后的断开不在此列，
   // 仍由调用方的退避重连处理。docs/paired-devices §4「承载选择」。
+  const only = options.transport;
   let lanError: unknown;
   options.signal?.throwIfAborted();
-  if (paired.host !== "relay") {
+  if (paired.host !== "relay" && (!only || only === "lan")) {
     let lan: Socket | undefined;
     try {
       lan = await connectLan(paired.host, paired.port);
@@ -490,15 +501,21 @@ export async function connectPairedDevice(
         if (isDeviceSessionRejectedError(error) || isPermanentPairedDeviceConnectError(error))
           throw error;
         // 尚未发布，onClose 不会被触发；丢掉这条承载，改走中继。
+        lanError ??= error;
         options.signal?.throwIfAborted();
       }
     }
+    // 指定承载：失败不降级，把该承载的原因交给调用方（切换失败时保留旧连接）。
+    if (only === "lan") throw lanError ?? new Error("paired-device.lan.unavailable");
   }
   let p2pError: unknown;
-  const p2p = await getHostP2PService(identity).catch((error: unknown) => {
-    p2pError = error;
-    return undefined;
-  });
+  const p2p =
+    only && only !== "p2p"
+      ? undefined
+      : await getHostP2PService(identity).catch((error: unknown) => {
+          p2pError = error;
+          return undefined;
+        });
   if (p2p) {
     try {
       const connection = await p2p.connect(
@@ -515,9 +532,120 @@ export async function connectPairedDevice(
       p2pError = error;
       options.signal?.throwIfAborted();
     }
+    if (only === "p2p") throw p2pError ?? new Error("paired-device.p2p.unavailable");
   }
   const relay = await getHostRelayClient().catch(() => undefined);
   // 中继未配置：沿用已有失败优先级，把 LAN 原因留给调用方；没有 LAN 错误时返回 P2P 原因。
   if (!relay) throw lanError ?? p2pError ?? new Error("paired-device.relay.notConfigured");
   return withTransport(await openSession(await relay.openStream(paired.deviceId)), "relay");
+}
+
+export interface PairedDeviceTransportProbeResult {
+  transport: PairedDeviceTransport;
+  ok: boolean;
+  /** probe → probe-ack 的往返毫秒数；不含建连与 P2P 协商耗时。 */
+  rttMs?: number;
+  error?: string;
+}
+
+/**
+ * 对指定承载做一次只探测不 attach 的往返测量（docs/paired-devices §4「周期探测与切换」）。
+ * 每种承载各建一条临时连接（LAN TCP / P2P DataChannel / 中继流），发一帧 probe、等 probe-ack
+ * 后销毁；不调用 openSession，目标端不会为探测建 attachment。
+ */
+export async function probePairedDeviceTransport(
+  target: ServerConnectOptions,
+  transport: PairedDeviceTransport,
+  options: { signal?: AbortSignal } = {},
+): Promise<PairedDeviceTransportProbeResult> {
+  const fail = (error: unknown): PairedDeviceTransportProbeResult => ({
+    transport,
+    ok: false,
+    error: error instanceof Error ? error.message : String(error),
+  });
+  const paired = parsePairedDeviceServerTarget(target);
+  if (!paired) return fail(new Error("paired-device.target.invalid"));
+  const peer = (await createPairedDeviceStore().reload()).find(
+    (record) => record.deviceId === paired.deviceId,
+  );
+  if (!peer) return fail(new Error("paired-device.notPaired"));
+  let stream: ByteStream;
+  try {
+    if (transport === "lan") {
+      if (paired.host === "relay") return fail(new Error("paired-device.lan.noEndpoint"));
+      stream = await connectLan(paired.host, paired.port);
+    } else if (transport === "p2p") {
+      const p2p = await getHostP2PService(await getOrCreateDeviceIdentity());
+      const connection = await p2p.connect(
+        paired.deviceId as PairedDeviceId,
+        peer.publicKey,
+        options.signal,
+      );
+      // 协商阶段有 5 s 总时限；通道建好后先标记已认证，否则时限会把刚建好的探测通道当作未使用关掉。
+      connection.markAuthenticated();
+      stream = connection.stream;
+    } else {
+      stream = await (await getHostRelayClient()).openStream(paired.deviceId);
+    }
+  } catch (error) {
+    return fail(error);
+  }
+  try {
+    const measured = await measureProbeRtt(stream);
+    return measured.ok
+      ? { transport, ok: true, rttMs: measured.rttMs }
+      : fail(new Error(measured.error));
+  } finally {
+    stream.destroy();
+  }
+}
+
+type ProbeMeasurement = { ok: true; rttMs: number } | { ok: false; error: string };
+
+async function measureProbeRtt(stream: ByteStream): Promise<ProbeMeasurement> {
+  return new Promise((resolve) => {
+    const nonce = randomUUID();
+    let settled = false;
+    const finish = (result: ProbeMeasurement): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      // ByteStream.off 的形参按 data 事件声明，error/close 监听器只能绕过签名移除。
+      const off = stream.off as unknown as (
+        event: string,
+        listener: (...args: never[]) => void,
+      ) => void;
+      off("data", onData);
+      off("error", onError);
+      off("close", onClose);
+      resolve(result);
+    };
+    const decoder = createFrameDecoder((raw) => {
+      const frame = raw as TransportFrame;
+      if (frame.type === "probe-ack" && frame.nonce === nonce)
+        finish({ ok: true, rttMs: Math.round(performance.now() - started) });
+      // 旧目标端不认识探测帧，会回拒绝帧或直接关流；都按该承载不可用处理。
+      else finish({ ok: false, error: "paired-device.probe.unexpectedFrame" });
+    });
+    const onData = (chunk: Buffer): void => {
+      try {
+        decoder.push(chunk);
+      } catch (error) {
+        finish({ ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
+    };
+    const onError = (error: Error): void => finish({ ok: false, error: error.message });
+    const onClose = (): void => finish({ ok: false, error: "paired-device.probe.closed" });
+    const timer = setTimeout(
+      () => finish({ ok: false, error: "paired-device.probe.timeout" }),
+      PROBE_TIMEOUT_MS,
+    );
+    timer.unref?.();
+    stream.on("data", onData);
+    stream.on("error", onError);
+    stream.on("close", onClose);
+    stream.setNoDelay();
+    const started = performance.now();
+    stream.write(encodeFrame({ type: "probe", nonce }));
+  });
 }

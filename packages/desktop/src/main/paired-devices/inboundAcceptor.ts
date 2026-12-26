@@ -50,6 +50,7 @@ type TransportFrame =
   | { type: "data"; payload: string }
   | { type: "control"; state: "saturated" | "drained" }
   | { type: "pair-request"; request: unknown; code: unknown }
+  | { type: "probe"; nonce: unknown }
   | {
       type: "revoke";
       deviceId: unknown;
@@ -258,6 +259,18 @@ export function startInboundPairedDeviceAcceptor(
       if (peer?.closed) return;
       const frame = raw as TransportFrame;
       try {
+        if (!peer && frame.type === "probe") {
+          // 周期探测（docs/paired-devices §4「周期探测与切换」）：发起端每 5 分钟对三种承载各发一帧，
+          // 用来证明该承载可达并测往返。只回显 nonce，不 attach、不认证、不改任何状态，回完即半关闭；
+          // 否则每次探测都会在目标端建一个 attachment，入端列表随探测抖动。未认证回显是已知边界：
+          // 只回显调用方自己给的值、不泄露状态。旧发起端不会发该帧，不受影响。
+          clearTimeout(handshakeTimer);
+          if (typeof frame.nonce !== "string" || frame.nonce.length < 8 || frame.nonce.length > 80)
+            throw new Error("paired-device.handshake.malformed");
+          socket.write(encodeFrame({ type: "probe-ack", nonce: frame.nonce }));
+          socket.end();
+          return;
+        }
         if (!peer && frame.type === "revoke") {
           // 撤销不需要会话：对端用配对时记录的设备私钥签名，验签通过即删除其记录。
           const removed = await handleIncomingRevoke(frame);
