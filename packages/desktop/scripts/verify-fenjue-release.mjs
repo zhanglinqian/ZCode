@@ -70,15 +70,26 @@ export async function loadFenJueUpdatePublicKey(publicKeyPath) {
   return match[0];
 }
 
-function formatLegacyReport({ legacySignatureFile, results }) {
-  if (!legacySignatureFile) return ["[legacy] 清单里没有旧客户端会识别的包条目"];
-  return [
-    `[legacy] ≤4.0.36 客户端固定取 ${legacySignatureFile} 的签名`,
-    ...results.map(
-      ({ fileName, passed }) =>
-        `[legacy]   以 ${fileName} 安装：${passed ? "可升级" : "验签会失败（需手动安装一次）"}`,
-    ),
-  ];
+function formatLegacyReport({ legacySignatureFile, results }, { platform, files }) {
+  const lines = legacySignatureFile
+    ? [
+        `[legacy] ≤4.0.36 客户端固定取 ${legacySignatureFile} 的签名`,
+        ...results.map(
+          ({ fileName, passed }) =>
+            `[legacy]   以 ${fileName} 安装：${passed ? "可升级" : "验签会失败（需手动安装一次）"}`,
+        ),
+      ]
+    : ["[legacy] 清单里没有旧客户端会识别的包条目"];
+  const hasAppImage = files.some((file) =>
+    fileNameOfUrl(file.url).toLowerCase().endsWith(".appimage"),
+  );
+  const hasDeb = files.some((file) => fileNameOfUrl(file.url).toLowerCase().endsWith(".deb"));
+  if (platform === "linux" && hasAppImage && !hasDeb) {
+    lines.push(
+      "[migration] Linux 清单只含 AppImage，DebUpdater 不会为既有 deb 安装提供更新；需手动安装一次 AppImage",
+    );
+  }
+  return lines;
 }
 
 export async function verifyLocalFenJueRelease({
@@ -125,7 +136,7 @@ export async function verifyLocalFenJueRelease({
   }
 
   const legacy = reportLegacyClientCompatibility({ files, platform, signatures });
-  return { failures, skipped, legacyLines: formatLegacyReport(legacy) };
+  return { failures, skipped, legacyLines: formatLegacyReport(legacy, { files, platform }) };
 }
 
 export async function verifyRemoteFenJueRelease({ manifestUrl, platform }) {
@@ -178,7 +189,7 @@ export async function verifyRemoteFenJueRelease({ manifestUrl, platform }) {
     }
   }
   const legacy = reportLegacyClientCompatibility({ files, platform, signatures });
-  return { failures, skipped: [], legacyLines: formatLegacyReport(legacy) };
+  return { failures, skipped: [], legacyLines: formatLegacyReport(legacy, { files, platform }) };
 }
 
 async function main(argv) {

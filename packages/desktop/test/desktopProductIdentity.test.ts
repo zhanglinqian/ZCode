@@ -12,6 +12,7 @@ import {
   resolveWindowsAppUserModelId,
   resolveWindowsAppUserModelIdForFlavor,
   resolveDesktopProductIdentity,
+  resolveMacTargets,
 } from "../scripts/desktop-product-identity.mjs";
 describe("desktop product identity", () => {
   it("根锁文件的发布版本与构建版本一致", () => {
@@ -136,6 +137,12 @@ describe("desktop product identity", () => {
       linuxPackageName: "fenjue",
       cuaHelperInstallVariant: "fenjue",
     });
+  });
+
+  it("仅焚诀 mac 只构建 zip，官方与 Preview 保持 dmg + zip", () => {
+    expect(resolveMacTargets("fenjue")).toEqual(["zip"]);
+    expect(resolveMacTargets("production")).toEqual(["dmg", "zip"]);
+    expect(resolveMacTargets("preview")).toEqual(["dmg", "zip"]);
   });
 
   it("Fen Jue 开关只认 1/0：其它拼写在构建期直接失败", () => {

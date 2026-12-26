@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { parse } from "yaml";
+import { parse, stringify } from "yaml";
 import { afterEach, expect, it } from "vitest";
 import { rewriteFenJueUpdateManifest } from "../scripts/fenjue-update-manifest.mjs";
 import {
@@ -189,6 +189,32 @@ it("发布门禁（本地）：每个包用它自己的 .sig 验签通过，并�
       signatures: { [`${DEB}.sig`]: "sig" },
     }),
   ).toMatchObject({ results: [{ fileName: DEB, passed: true }] });
+});
+
+it("AppImage-only Linux 清单明确提示 deb 用户需要手动迁移", async () => {
+  const { releaseDir, manifestPath, publicKeyPem } = await releaseFixture();
+  const manifest = parse(await readFile(manifestPath, "utf8"));
+  manifest.files = manifest.files.filter((file: { url: string }) => file.url === APPIMAGE);
+  manifest.path = APPIMAGE;
+  const outputPath = join(releaseDir, "latest-linux.yml");
+  await writeFile(outputPath, stringify(manifest));
+  await rewriteFenJueUpdateManifest({
+    manifestPath: outputPath,
+    outputPath,
+    urlPrefix: "http://h/4.0.37/linux-x64",
+    packageDir: releaseDir,
+  });
+
+  const result = await verifyLocalFenJueRelease({
+    manifestPath: outputPath,
+    packageDir: releaseDir,
+    platform: "linux",
+    publicKeyPem,
+  });
+  expect(result.failures).toEqual([]);
+  expect(result.legacyLines).toContain(
+    "[migration] Linux 清单只含 AppImage，DebUpdater 不会为既有 deb 安装提供更新；需手动安装一次 AppImage",
+  );
 });
 
 it("发布门禁（本地）：签名错位、包被改动、缺签名三种情况都必须判失败", async () => {

@@ -29,6 +29,7 @@ import { buildAttachmentFileAssociations } from "./scripts/attachment-file-assoc
 import {
   resolveDesktopArtifactSuffix,
   resolveDesktopProductIdentity,
+  resolveMacTargets,
   shouldBundleCodex,
 } from "./scripts/desktop-product-identity.mjs";
 import { createWindowsPowerShellSecurityArgs } from "./scripts/powershell-command.mjs";
@@ -62,6 +63,14 @@ import {
 
 const buildMetadata = getBuildMetadata();
 const targetPlatform = getTargetPlatform();
+const defaultLinuxTargets = ["AppImage", "deb", "rpm", "pacman"];
+const requestedLinuxTarget = process.env.ZCODE_LINUX_TARGET?.trim();
+if (requestedLinuxTarget && !defaultLinuxTargets.includes(requestedLinuxTarget)) {
+  throw new Error(
+    `非法 ZCODE_LINUX_TARGET="${requestedLinuxTarget}"，允许值：${defaultLinuxTargets.join("/")}`,
+  );
+}
+const linuxTargets = requestedLinuxTarget ? [requestedLinuxTarget] : defaultLinuxTargets;
 // 修复原因：Windows Chrome 导入入口已暂时隐藏，默认安装包不应继续携带、签名或校验原生 helper。
 // 代码和完整供应链保留在显式 opt-in 后，便于未来恢复而不影响当前发布流程。
 const shouldPackageWindowsBrowserImportHelper =
@@ -867,13 +876,8 @@ export default {
         verifyRuntimeHostPe(await readFile(helperPath), actualWindowsTarget.arch);
       });
       // 普通打包没有 APP_DIR_* 宏；makensis 前落盘按架构的 helper define（见函数注释）。
-      await writeInstallerProcessHelperDefine(
-        context,
-        actualWindowsTarget.arch,
-      );
-      await writeInstallerProductFlavorDefine(
-        actualWindowsTarget.arch,
-      );
+      await writeInstallerProcessHelperDefine(context, actualWindowsTarget.arch);
+      await writeInstallerProductFlavorDefine(actualWindowsTarget.arch);
       if (bundleCodex) {
         // Codex 的沙箱、代码执行等辅助程序同样随包签名，不能只签主入口。
         const codexManifest = JSON.parse(
@@ -948,7 +952,12 @@ export default {
   },
   extraResources: [
     ...(desktopProductIdentity.flavor === "fenjue"
-      ? [{ from: resolve(import.meta.dirname, "../../scripts/licenses/codex-LICENSE"), to: "licenses/codex-LICENSE" }]
+      ? [
+          {
+            from: resolve(import.meta.dirname, "../../scripts/licenses/codex-LICENSE"),
+            to: "licenses/codex-LICENSE",
+          },
+        ]
       : []),
     ...(bundleCodex
       ? [{ from: `bundled-tools/${targetPlatform.key}/codex`, to: "tools/codex", filter: ["**/*"] }]
@@ -1105,7 +1114,7 @@ export default {
   fileAssociations: buildAttachmentFileAssociations(desktopProductIdentity.productName),
   mac: {
     minimumSystemVersion: "13.0.0",
-    target: ["dmg", "zip"],
+    target: resolveMacTargets(desktopProductIdentity.flavor),
     category: "public.app-category.developer-tools",
     artifactName: buildDesktopArtifactName("mac"),
     // macOS 语言包是 en.lproj / zh_CN.lproj，沿用顶层 "en-US" 会一个都匹配不上被全部删掉，
@@ -1164,7 +1173,7 @@ export default {
       : {}),
   },
   linux: {
-    target: ["AppImage", "deb", "rpm", "pacman"],
+    target: linuxTargets,
     artifactName: buildDesktopArtifactName("linux"),
     // desktop 包名是 scoped package（@zcode/desktop），electron-builder 默认会把
     // Linux executable/Icon 推成 @zcodedesktop。部分桌面环境无法按这个 icon name 命中

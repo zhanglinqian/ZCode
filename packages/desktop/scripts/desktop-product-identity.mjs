@@ -159,3 +159,8 @@ export function resolveWindowsAppUserModelId(env = process.env, runtime = { isPa
 export function shouldBundleCodex(flavor, env = process.env) {
   return flavor !== "fenjue" || env.ZCODE_FENJUE_EXTERNAL_ENGINES !== "1";
 }
+
+// 焚诀发布只签名、上传 mac zip；同步生成未发布的 dmg 会在 build 阶段多耗数分钟压缩。
+export function resolveMacTargets(flavor) {
+  return flavor === "fenjue" ? ["zip"] : ["dmg", "zip"];
+}
