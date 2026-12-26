@@ -4,24 +4,24 @@
 
 ## 默认执行方式
 
-- **打包/发布默认通过 ZCode 保存工作流 `fenjue-release` 执行**：`.zcode/workflows/fenjue-release.dwf.ts`（参数 `platforms=all` 或逗号分隔 `macos,windows,linux,android`；`channel=preview|stable`；`publish=true|false`）。工作流按本文五阶段编排，子代理照本文各阶段执行。
+- **打包/发布默认通过 ZCode 保存工作流 `fenjue-release` 执行**：`.zcode/workflows/fenjue-release.dwf.ts`（参数 `platforms=all` 或逗号分隔 `macos,windows,linux,android`；`channel=preview|stable`；`publish=true|false`）。工作流按本文六阶段编排，子代理照本文各阶段执行。
 - 只有工作流不可用、运行失败，或用户明确要求手工时，才按本文手工分阶段执行，并在汇报里说明原因。
-- 工作流不做的前置仍由执行者先完成：升版本号（根 `package.json` 与 `apps/fenjue-mobile/pubspec.yaml`）、提交并推送 `origin/main`、构建机同步；工作流本身不改版本号、不 commit/push。
+- 工作流唯一不做的前置是升版本号（根 `package.json` 与 `apps/fenjue-mobile/pubspec.yaml`）。**提交、合并 `main`、推送 `origin/main` 由工作流阶段 0 完成**：有未提交改动就按 Conventional Commits 提交，不在 `main` 就切过去合并，再推送；合并冲突、推送被拒、改动里出现凭据类文件时停下交还用户，不自动解决、不强推。
 - 若版本变更了 npm 依赖（`package.json` / `pnpm-lock.yaml`），远程构建机（ROG-9 / WSL）构建前必须先 `pnpm install --frozen-lockfile`（见阶段 2 各平台步骤）；`pnpm bundle:desktop` 不会自动安装依赖。
 
 ## 做什么
 
-把一次焚诀打包/发布拆成五个阶段；**四端代码先对齐，再构建；构建按源码 checkout 分组，上传必须严格串行**：
+把一次焚诀打包/发布拆成六个阶段；**先把代码落到已推送的 `main`，四端对齐，再同时构建；哪端先打完哪端先进入上传队列，上传严格串行**：
 
 ```text
-对齐 Mac/ROG-9 Windows/ROG-9 WSL → 并行构建 Mac+Windows+Linux → WSL 串行构建 Android 并回传 APK → 顺序上传封存 → 顺序 promote → 远端复核
+提交并合并 main 推送 → 对齐 Mac/ROG-9 Windows/ROG-9 WSL → 四端同时构建 → 单通道上传队列（先到先传）→ promote → 远端复核
 ```
 
 - 四个平台共用三份源码 checkout：Mac 本机（macOS）、ROG-9 原生 Windows checkout（Windows）、ROG-9 WSL checkout（Linux 与 Android）。即使只选部分平台，预检仍先把这三个 checkout 对齐到同一个完整 commit SHA。
 - 平台由用户每次指定（`platforms` 参数），只对所选平台构建、上传、切换、复核。
-- **上传固定顺序**：`macos → windows → linux → android`（只取所选子集）。同一时刻只允许一个平台在 stage/upload/seal；前一个完全结束（Windows/Linux 还要把 sealed state 拉回 Mac）后才启动下一个——禁止并发上传挤占带宽。
-- 任一阶段失败即停：构建失败不上传；某端上传失败不再上传后续平台、不 promote；promote 失败即停。
-- **不自动改版本号、不 git commit/push、不安装或替换应用、不删除历史版本目录/blockmap、不绕过 360 等安全软件、不把密钥口令写进日志或文档**。运行前须已升好版本并推送（工作区干净、HEAD == origin/main）。
+- **上传是单通道队列**：某端构建并验包成功即入队，按入队先后上传，同时入队时按 `macos → windows → linux → android` 定序。同一时刻只允许一个平台在 stage/upload/seal；前一个完全结束（Windows/Linux 还要把 sealed state 拉回 Mac）后才启动下一个——中枢殿带宽有限，禁止并发上传互相挤占。先打完的端不必等其余端构建结束。
+- 构建失败只影响该端：失败的平台不上传、不 promote，其余平台照常上传并上线，结果里标为 `partial`。某端上传失败则停止队列、不 promote 任何平台（已封存的保留，重跑时复用）；promote 失败即停。
+- **不自动改版本号、不安装或替换应用、不删除历史版本目录/blockmap、不绕过 360 等安全软件、不把密钥口令写进日志或文档**。
 
 ## 参数
 
@@ -38,7 +38,7 @@
 | `macos` | 本机（macOS arm64） | 根 `package.json` `version` | `build/fenjue-releases/<ver>/macos-arm64/` |
 | `windows` | ROG-9 `E:\GitHub\ZCode` | 同上 | ROG-9 `build/fenjue-releases/<ver>/windows-x64/`；Mac 留 state 与元数据 |
 | `linux` | WSL `/home/zhang/project/github/ZCode` | 同上 | WSL `build/fenjue-releases/<ver>/linux-x64/`；Mac 留 state 与元数据 |
-| `android` | ROG-9 Ubuntu WSL `/home/zhang/project/github/ZCode`（与 Linux 共用 checkout，Android 在 Linux 构建任务结束后串行构建） | `apps/fenjue-mobile/pubspec.yaml` 的 `version: <name>+<code>` → 目录 `<name>-<code>` | APK 在 WSL build 生成后只回传 APK 到 Mac；Mac 生成 candidate 与 release state，归档 `build/fenjue-releases/<name>-<code>/android-arm64/` |
+| `android` | ROG-9 Ubuntu WSL `/home/zhang/project/github/ZCode`（与 Linux 共用 checkout，两者同时构建，写入面不相交） | `apps/fenjue-mobile/pubspec.yaml` 的 `version: <name>+<code>` → 目录 `<name>-<code>` | APK 在 WSL build 生成后只回传 APK 到 Mac；Mac 生成 candidate 与 release state，归档 `build/fenjue-releases/<name>-<code>/android-arm64/` |
 
 入口清单（目标通道 `preview` 用 `current-preview/`，`stable` 用 `current/`）：
 
@@ -57,12 +57,23 @@
 - 不修改源码/版本号、不提交推送、不安装应用；临时脚本放 `/tmp` 或 `build/`，用完删掉自己创建的临时文件。
 - ROG-9 / rog9-wsl 的 SSH 单命令可能 2–4 分钟；`sftp`（scp 多文件/单文件偶发）会挂住——挂起 2–3 分钟就到时停掉该进程换直接 scp 重试，不要并发开多条连接。
 
+## 阶段 0：提交本地改动、合并 main、推送
+
+四端统一从已推送的 `main` 构建。本阶段由工作流以 `git` 确定性执行（按 exit code 判定），不交给子代理，避免子代理自行决定提交内容。
+
+1. 读取 Mac 工作区状态。改动里若有凭据类文件（`.env*`、`*.p12/pfx/jks/keystore`、`*.pem`、`*.key`、`secrets/`、`credentials/`、`local.properties`、`.fenjue-release`、文件名含 password/secret）→ 立即停下列出清单，**不提交**。
+2. 有其余改动则提交：`git add -A` → `git commit -F build/fenjue-releases/commit-message.txt`。提交说明按改动内容生成 Conventional Commits 前缀与中文描述（首行 ≤ 50 字符），正文列出改动文件；不跳过 git 钩子，不加 co-author footer。
+3. 当前不在 `main`：`git switch main` → `git merge --no-ff --no-edit <原分支>`。合并冲突 → 停在冲突现场交还用户，不 abort、不自动解决。
+4. `git push origin main`。被拒（远端有新提交）→ 停下报告，**不强推、不自动 rebase**。
+5. 复核：工作区干净、分支为 `main`；此时 `HEAD` 即四端 pinned SHA。
+6. 工作流不改版本号。升版本号仍在开跑前由用户完成。
+
 ## 阶段 1：对齐四端源码并预检
 
 四个平台对应三个源码检出：Mac 主仓构建 macOS；ROG-9 原生 Windows 主仓构建 Windows；ROG-9 WSL 主仓同时构建 Linux 与 Android。**无论本次 `platforms` 选什么子集，都先确认三个 checkout 对齐；任一不满足就不启动任何构建。**
 
 1. 读取目标版本：Mac 根 `package.json` 的 `version`；Android 的 `apps/fenjue-mobile/pubspec.yaml` 的 `version: <name>+<code>`。
-2. 以 Mac `/Volumes/data/GitHub/ZCode` 的当前 `HEAD` 为 pinned SHA；要求本机 branch 为 `main`、工作区干净、`HEAD == origin/main`。工作区或版本不符只报告 blocker，不自动改版本、提交或推送。
+2. 以阶段 0 推送后 Mac `/Volumes/data/GitHub/ZCode` 的 `HEAD` 为 pinned SHA；要求本机 branch 为 `main`、工作区干净、`HEAD == origin/main`（阶段 0 已保证）。工作区或版本不符只报告 blocker，预检子代理不自动改版本、提交或推送。
 3. **先检查全部远端，再决定是否同步**，避免同步完一台才发现另一台存在本地改动：
    - ROG-9：`ssh rog9`，Git 根必须是 `E:\GitHub\ZCode`；检查 `HEAD`、`origin/main` 与 `git status --short`。
    - WSL：`ssh rog9-wsl`，Git 根必须是 `/home/zhang/project/github/ZCode`；同样检查。该 checkout 同时作为 Linux 与 Android 源码。
@@ -74,7 +85,7 @@
 
 ## 阶段 2：构建与本地验包（严禁上传）
 
-Mac、ROG-9 Windows、ROG-9 WSL 的 Linux 构建可并行；Android 也在 ROG-9 WSL，但和 Linux **必须串行**（共享同一个 checkout、pnpm/Gradle/Web build 输出）。因此工作流先并行 macOS / Windows / Linux，三者都结束且成功后才在 WSL 构建 Android。构建子代理**禁止**执行任何上传动作：不运行 `fenjue-release` 的 `stage/upload/seal`、不运行 `fenjue-release-nix.sh`、不运行 `release-win.ps1`、不 promote、不动线上清单。所有构建子代理开始和结束都必须复核其 checkout 仍是 pinned SHA 且 clean。
+Mac、ROG-9 Windows、ROG-9 WSL 的 Linux 构建，以及 WSL 的 Android 构建，**四端同时进行**。Linux 与 Android 虽共用 WSL 同一个 checkout，但写入面不相交：桌面打包脚本 `packages/desktop/scripts/bundle.mjs` 不涉及 `apps/fenjue-mobile`，`packages/desktop` 也不依赖 `packages/web`；两边唯一的共同点是 `packages/web/node_modules/.vite`，而 vite 8 的 `cacheDir` 读写只发生在 dev server 与依赖预打包路径上，一次性 `vite build` 不写它（依据：vite 8.0.8 `dist/node/chunks/node.js` 中全部 16 处 `cacheDir` 用法）。两个构建子代理**不得清理、改名或删除对方的构建目录与日志**，不得 kill 不是自己启动的进程；构建后仍须复核 checkout 干净。构建子代理**禁止**执行任何上传动作：不运行 `fenjue-release` 的 `stage/upload/seal`、不运行 `fenjue-release-nix.sh`、不运行 `release-win.ps1`、不 promote、不动线上清单。所有构建子代理开始和结束都必须复核其 checkout 仍是 pinned SHA 且 clean。
 
 ### macos
 
@@ -198,7 +209,7 @@ scp "rog9-wsl:/home/zhang/project/github/ZCode/apps/fenjue-mobile/build/app/outp
   "$base/fenjue-mobile-$dir.apk"
 ```
 
-Mac 复核本地 APK 的 sha256/size 与 WSL 报告一致后，用 Mac 侧更新私钥生成 candidate（私钥内容不读、不复制、不打印）：
+工作流里这一步由主脚本在 Android 构建子代理回传 APK 后确定性执行（子代理只做到回传 APK 为止，不碰更新签名私钥）。手工流程：Mac 复核本地 APK 的 sha256/size 与 WSL 报告一致后，用 Mac 侧更新私钥生成 candidate（私钥内容不读、不复制、不打印）：
 
 ```bash
 FENJUE_UPDATE_SIGNING_KEY="$HOME/.fenjue-release/secrets/fenjue-update-ed25519.md" \
@@ -209,9 +220,14 @@ node apps/fenjue-mobile/tool/mobile_update_release.mjs \
 
 candidate 应含 `fenjue-mobile-<name>-<code>.apk`、`.apk.sha256`、`latest.json`、`latest.json.sig`、`signatures/<latest.json sha256>.sig`；清单 `version/versionCode/size/sha256/url` 均须与 WSL 验过的 APK 一致。publisher 的 Android stage/upload/seal 与 promote 继续在 Mac 执行。
 
-## 阶段 3：顺序上传并封存（严格串行）
+## 阶段 3：上传队列并封存（单通道，先到先传）
 
-固定顺序 `macos → windows → linux → android`（只取所选平台子序列）。上一端 `seal` 返回 0（且 state 已在 Mac 就位）后才能开始下一端。上传前 `expected` 现取对应通道当前入口清单的 sha256：`curl -s <入口 URL> | openssl dgst -sha256`（仅记入 state/EXPECTED 与日志）。
+**同一时刻只有一个平台在 stage/upload/seal**——中枢殿带宽有限，并行上传会互相挤占、全部变慢。但不必等四端全部构建完：某端构建并验包成功即入队，第一端入队就开始上传，仍在构建的端完成后排在后面。
+
+- 入队顺序 = 构建完成先后；同时入队时按 `macos → windows → linux → android` 定序。
+- 上一端 `seal` 返回 0（且 state 已在 Mac 就位）后才能开始下一端。上传前 `expected` 现取对应通道当前入口清单的 sha256：`curl -s <入口 URL> | openssl dgst -sha256`（仅记入 state/EXPECTED 与日志）。
+- 构建失败的平台不入队，不影响其余平台上传。
+- 某端上传失败：停止队列，不 promote 任何平台；已封存的端保留，重跑时经 sealed-state 探针直接复用、不重传。
 
 ### macos
 
@@ -277,7 +293,7 @@ p=(-endpoint https://10.9.0.1:8443 -ca "$ca/ca.pem" -cert "$ca/mac-upload.pem" -
 
 ## 阶段 4：切换线上入口（operator promote，Mac）
 
-逐端按顺序（同上传顺序）执行；每端 promo 前**现取**当前入口清单 sha256（桌面入口 `latest*.yml` 文件字节；Android `latest.json` 字节）作为 `-expected` 做 CAS，不得沿用旧值。使用 operator 证书：
+只对**已封存成功**的平台逐端执行（同上传顺序）；本轮构建失败、未上传的平台不 promote。每端 promo 前**现取**当前入口清单 sha256（桌面入口 `latest*.yml` 文件字节；Android `latest.json` 字节）作为 `-expected` 做 CAS，不得沿用旧值。使用 operator 证书：
 
 ```bash
 BIN="$PWD/build/fenjue-publisher-bin.NLxO2a/darwin-arm64/fenjue-release"

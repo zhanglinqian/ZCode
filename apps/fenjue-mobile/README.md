@@ -6,7 +6,7 @@ Flutter Android客户端，与桌面源码同仓库维护。设计见根目录do
 
 开发/调试包可在本机仓库根运行 `node apps/fenjue-mobile/tool/bundle_web.mjs` 构建并登记本地 Web 资产；随后在本目录运行 `flutter pub get`、`flutter analyze`、`flutter build apk --debug`。脚本每次构建前会清空 vite 输出目录（默认 `/Volumes/data/.fenjue-mobile-build/web`）：它在工程根之外，vite 默认不清空，旧哈希包会累积并被整目录打进 APK。
 
-**正式 release APK 默认通过 `fenjue-release` 工作流在 ROG-9 Ubuntu WSL 主仓库构建**（与 Linux 共用 checkout；构建前先对齐 Mac、ROG-9 Windows、ROG-9 WSL 三个源码根的完整 commit SHA）。WSL 工具链与 Mac / ROG-9 Windows 一致、均由 mise 管理（Node/pnpm/Flutter/Android SDK/JDK），`android/local.properties` 指向 WSL 的 SDK 路径；签名材料只读使用 ROG-9 Windows 用户已有 keystore，workflow 不从 Mac 复制签名材料。APK 验包后回传 Mac，由 Mac 生成更新 candidate 并走现有发布器流程。正式版本不要改在 Mac 手工 release build；例外时按发布手册记录原因。
+**正式 release APK 默认通过 `fenjue-release` 工作流在 ROG-9 Ubuntu WSL 主仓库构建**（与 Linux 共用 checkout，两者同时构建、写入面不相交；工作流先提交合并推送，再对齐 Mac、ROG-9 Windows、ROG-9 WSL 三个源码根的完整 commit SHA）。WSL 工具链与 Mac / ROG-9 Windows 一致、均由 mise 管理（Node/pnpm/Flutter/Android SDK/JDK），`android/local.properties` 指向 WSL 的 SDK 路径；签名材料只读使用 ROG-9 Windows 用户已有 keystore，workflow 不从 Mac 复制签名材料。APK 验包后回传 Mac，由 Mac 生成更新 candidate 并走现有发布器流程。正式版本不要改在 Mac 手工 release build；例外时按发布手册记录原因。
 
 手机中继地址内置于 `lib/main.dart` 的 `mobileRelayUrl`，无需构建参数或用户配置；旧偏好的 `relayUrl` 不再覆盖内置值。局域网优先，不可达时自动使用内置 WSS。
 

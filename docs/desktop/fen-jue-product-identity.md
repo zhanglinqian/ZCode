@@ -142,7 +142,7 @@ manifest 走 HTTP 无 TLS，sha512 只保证传输完整；mac 自更新会执�
 
 ### 发布流程
 
-**默认执行保存工作流 `fenjue-release`**（`.zcode/workflows/fenjue-release.dwf.ts`），阶段和构建机以 [fenjue-release 工作流手册](./fenjue-release-workflow.md) 为准：Mac 本机打 macOS，ROG-9 Windows 主检出打 Windows，ROG-9 WSL 主检出打 Linux 与 Android。开包前先把 Mac、ROG-9 Windows、ROG-9 WSL 三个源码 checkout 对齐到同一个已推送 commit SHA；Android 与 Linux 复用同一 WSL checkout，避免并发构建。只有 workflow 不可用/失败或用户明确要求时才按本文下面的手工命令执行，并说明原因。
+**默认执行保存工作流 `fenjue-release`**（`.zcode/workflows/fenjue-release.dwf.ts`），阶段和构建机以 [fenjue-release 工作流手册](./fenjue-release-workflow.md) 为准：Mac 本机打 macOS，ROG-9 Windows 主检出打 Windows，ROG-9 WSL 主检出打 Linux 与 Android。开包前工作流先把本地改动提交、合并 `main` 并推送，再把 Mac、ROG-9 Windows、ROG-9 WSL 三个源码 checkout 对齐到同一个已推送 commit SHA；随后四端同时构建（Android 与 Linux 复用同一 WSL checkout，写入面不相交），哪端先打完哪端先进入单通道上传队列，上传同一时刻只传一个。只有 workflow 不可用/失败或用户明确要求时才按本文下面的手工命令执行，并说明原因。
 
 ROG-9 WSL 的工具链与 Mac、ROG-9 Windows 一致，均由 mise 管理（Node/pnpm/Flutter/Android SDK/JDK），无需额外预配置；workflow 预检确认版本与 `apps/fenjue-mobile/android/local.properties` 的 WSL SDK 路径即可，并能只读读取 ROG-9 Windows 用户目录下现有发行 keystore；不把 keystore 从 Mac 复制过去。Android 只将已验 APK 回传 Mac，candidate 清单由 Mac 用现有更新私钥生成。预检发现版本/路径异常或签名材料缺失时停止，先处理再发包。
 
