@@ -33,6 +33,7 @@
 - release配置不得回退到debug签名。缺少任一值时，Gradle在release构建开始时明确失败；debug构建不依赖release凭据。
 - Android明文网络安全配置仅允许`127.0.0.1`精确匹配和设备本地`*.localhost`；基线拒绝其他明文流量，release lint须通过。
 - keystore放仓库外，环境变量不写入Gradle日志；不在仓库保存签名文件或口令。签名材料由发布环境负责人保管和轮换。
+- **正式四端预览/稳定包默认通过 `fenjue-release` 工作流在 ROG-9 Ubuntu WSL 主仓库构建**（Mac、ROG-9 Windows、ROG-9 WSL 先统一到同一 pinned commit；Android 与 Linux 共用 WSL checkout，按序构建）。三台构建机工具链一致、均由 mise 管理；WSL 的 `android/local.properties` 指向其 Android SDK，签名材料只读使用 ROG-9 用户已有 keystore。APK 验包后回传 Mac，candidate manifest 仍由 Mac 的更新签名私钥生成；不得复制或打印任何私钥、keystore 口令。构建机映射与回传细节见 [焚诀打包工作流](../desktop/fenjue-release-workflow.md)。
 
 下文保留设计与按施工顺序记录的阶段证据；旧阶段的“未完成”不代表上表当前结果。
 

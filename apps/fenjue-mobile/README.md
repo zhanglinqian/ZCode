@@ -4,10 +4,13 @@ Flutter Android客户端，与桌面源码同仓库维护。设计见根目录do
 
 ## 构建
 
-从仓库根目录运行 `node apps/fenjue-mobile/tool/bundle_web.mjs` 构建并登记本地Web资产；随后在本目录运行 `flutter pub get`、`flutter analyze`、`flutter build apk --debug`。脚本每次构建前会清空 vite 输出目录（默认 `/Volumes/data/.fenjue-mobile-build/web`）：它在工程根之外，vite 默认不清空，旧哈希包会累积并被整目录打进 APK。
-手机中继地址内置于 `lib/main.dart` 的 `mobileRelayUrl`，无需构建参数或用户配置；旧偏好的 `relayUrl` 不再覆盖内置值。局域网优先，不可达时自动使用内置WSS。
+开发/调试包可在本机仓库根运行 `node apps/fenjue-mobile/tool/bundle_web.mjs` 构建并登记本地 Web 资产；随后在本目录运行 `flutter pub get`、`flutter analyze`、`flutter build apk --debug`。脚本每次构建前会清空 vite 输出目录（默认 `/Volumes/data/.fenjue-mobile-build/web`）：它在工程根之外，vite 默认不清空，旧哈希包会累积并被整目录打进 APK。
 
-正式 APK 必须提供仓库外 keystore，通过 `FENJUE_ANDROID_KEYSTORE`、`FENJUE_ANDROID_STORE_PASSWORD`、`FENJUE_ANDROID_KEY_ALIAS`、`FENJUE_ANDROID_KEY_PASSWORD` 注入签名信息后运行 `flutter build apk --release --target-platform android-arm64`。线上包只编 arm64（不带该参数会为 `armeabi-v7a`、`x86_64` 各多打一份 `libapp.so` 与 `libflutter.so`，安装包多约 38 MB，而这两个 ABI 并不可运行）。缺少签名材料时 release 构建会失败，绝不使用 debug 签名兜底；keystore 和口令不得提交到仓库。
+**正式 release APK 默认通过 `fenjue-release` 工作流在 ROG-9 Ubuntu WSL 主仓库构建**（与 Linux 共用 checkout；构建前先对齐 Mac、ROG-9 Windows、ROG-9 WSL 三个源码根的完整 commit SHA）。WSL 工具链与 Mac / ROG-9 Windows 一致、均由 mise 管理（Node/pnpm/Flutter/Android SDK/JDK），`android/local.properties` 指向 WSL 的 SDK 路径；签名材料只读使用 ROG-9 Windows 用户已有 keystore，workflow 不从 Mac 复制签名材料。APK 验包后回传 Mac，由 Mac 生成更新 candidate 并走现有发布器流程。正式版本不要改在 Mac 手工 release build；例外时按发布手册记录原因。
+
+手机中继地址内置于 `lib/main.dart` 的 `mobileRelayUrl`，无需构建参数或用户配置；旧偏好的 `relayUrl` 不再覆盖内置值。局域网优先，不可达时自动使用内置 WSS。
+
+正式 APK 由默认发布工作流在 ROG-9 WSL 主仓构建，签名配置沿用仓库外 keystore：通过 `FENJUE_ANDROID_KEYSTORE`、`FENJUE_ANDROID_STORE_PASSWORD`、`FENJUE_ANDROID_KEY_ALIAS`、`FENJUE_ANDROID_KEY_PASSWORD` 注入。WSL 工具链由 mise 管理（与 Mac / ROG-9 Windows 一致），`android/local.properties` 指向 WSL 的 Android SDK；keystore 只读使用 ROG-9 Windows 用户目录下已有文件，预检发现版本/路径异常或材料缺失时停止，不自动升级工具或从 Mac 复制 keystore。candidate 生成仍在 Mac 使用本机更新签名私钥。线上包只编 arm64（不带该参数会为 `armeabi-v7a`、`x86_64` 各多打一份 `libapp.so` 与 `libflutter.so`，安装包多约 38 MB，而这两个 ABI 并不可运行）。缺少签名材料时 release 构建会失败，绝不使用 debug 签名兜底；keystore 和口令不得提交到仓库。
 
 协议探针：本目录 `dart run tool/verify_crypto.dart`；仓库根目录 `pnpm exec tsx apps/fenjue-mobile/tool/verify_node_interop.mts --mobile`，省略--mobile验证桌面v1兼容。
 

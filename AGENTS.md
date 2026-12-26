@@ -94,9 +94,11 @@ App 业务单测已退役，不新增或恢复 App 业务单测 test/spec 或 `c
 
 - **打包发布默认用保存工作流执行**：用户要求打包/发布焚诀（1 端或多端）时，默认运行项目保存工作流 `fenjue-release`（`.zcode/workflows/fenjue-release.dwf.ts`；参数 `platforms`、`channel`、`publish`；执行依据见 `docs/desktop/fenjue-release-workflow.md`）。只有工作流不可用、运行失败，或用户明确要求手工时，才按手册手工分阶段执行，并在汇报里说明原因。工作流要求前置已就绪：版本已升好、改动已提交推送 `origin/main`、构建机已同步；它不自动改版本号、不 commit/push。
 - **新增依赖要先在构建机安装**：`pnpm bundle:desktop` 不会自动安装依赖。当版本变更了 `package.json` / `pnpm-lock.yaml`（新增或升级 npm 依赖）时，远程构建机（ROG-9 / WSL）构建前必须先 `pnpm install --frozen-lockfile`。
-- **三端统一在现有主源码目录构建**：macOS 使用 `/Volumes/data/GitHub/ZCode`，Windows 使用 ROG-9 的 `E:\GitHub\ZCode`；Android 使用主目录内的 `apps/fenjue-mobile`，不得复制到其他目录构建。
+- **四端默认构建机固定**：macOS 在本机 `/Volumes/data/GitHub/ZCode`；Windows 在 ROG-9 `E:\GitHub\ZCode`；Linux 与 Android 都在 ROG-9 Ubuntu WSL 主仓库 `/home/zhang/project/github/ZCode`（Android 工程为该仓库内 `apps/fenjue-mobile`）。不得复制源码到其他目录构建。
+- **开包前先对齐源码**：以 Mac 主仓已推送的 `origin/main` 完整 commit SHA 为唯一目标。检查 Mac、ROG-9 Windows、ROG-9 WSL 三个 checkout 的 Git 根路径、HEAD 与工作区；全部干净且确认不 ahead/diverged 后，才允许对落后的远端执行 `pull --ff-only origin main`。必须再次确认三个 checkout 完整 SHA 相同，Android 复用 WSL 这份 SHA；所有对齐完成前不得启动任何一端构建。任一 checkout dirty、ahead、分叉、路径错误或无法快进就停止并报告，禁止 reset/stash/clean。
+- 若发布改动 `package.json` / `pnpm-lock.yaml`，对齐后先在 Mac、ROG-9 Windows、ROG-9 WSL 主检出分别运行 `pnpm install --frozen-lockfile`；Android 在 WSL 另运行 `flutter pub get --enforce-lockfile`。所有构建均记录并复核 pinned commit，构建中不得改变源码。
 - 构建必须保留现有已提交、未提交及未跟踪的改动；不得为构建执行清理、重置或覆盖现有改动。遇到影响构建的冲突先报告，不自行丢弃改动。
-- 不得为构建复制整份源码、另行 clone、创建 worktree 或使用独立源码副本。构建缓存与临时文件允许输出到独立目录（Mac 优先使用外置盘），但构建输入始终来自主源码目录。
+- 不得为构建复制整份源码、另行 clone、创建 worktree 或使用独立源码副本。构建缓存与临时文件允许输出到独立目录，但构建输入始终来自上述主源码目录。
 - **打包文件统一放在项目根目录的 `build/` 下**（不入库）：本机留档按服务器同样的结构归拢到 `build/fenjue-releases/<ver>/<platform-arch>/`（Android 为 `build/fenjue-releases/<ver>/android-arm64/`，含 APK、`latest.json` 与 `signatures/`），安装包、blockmap、`.sig`、清单与校验和一并放入。不放到桌面或其它目录；Mac 构建机上的产物在发布完成后同步一份到该目录。
 - 发布流程以 `docs/desktop/fen-jue-product-identity.md` 的「发布流程」为准：先传版本目录 `fenjue-releases/<ver>/<platform-arch>/`，**最后**才切 `current/<platform-arch>/` 的清单；历史版本目录与 blockmap 不得删除。
 - **源站是 NAS RustFS 对象存储（2026-12-16 切换）**：四端产物经发布器写桶 `fenjue-dist`（`services/release-publisher/production/`，配置见 `deploy/object-store.md`）；公网下载由中枢殿 nginx `proxy_pass` 到桶（客户端清单 URL 不变）。中枢殿 `/var/www/fenjue-releases` 保留只读作为回退，不再作为源站更新。运维/网络路径（WG + 行渊 SNAT）与切换记录见并存方案 §9.7。
@@ -105,7 +107,7 @@ App 业务单测已退役，不新增或恢复 App 业务单测 test/spec 或 `c
 - 上传前核对两端产物的 sha512 与清单一致；清单内的相对 url 必须改写为绝对 URL。
 - **预览通道（验证版 OTA，2026-12-08）**：发布器支持 `stable`（落 `current/<platform>/`，兼容旧客户端）与 `preview`（落 `current-preview/<platform>/`）两个通道；通道写在**已签名的发布清单**里（`stage -channel preview`），`promote -expected <旧摘要> <platform> <version>` 自动按清单通道落目录，stable 流程不变。客户端设置「接受提前收到预览版更新」（`receivePreviewUpdates`）打开后更新检查指向 `current-preview/`，关闭指向 `current/`。
 - **验证版版本号策略**：preview 包版本号 = **stable 基线 + 1 的 `-a` 预发布号**（stable 在 4.0.32 时验证版用 `4.0.33-a`）——electron-updater 的 semver 比较要求预发布基线高于正式版才会被识别为更新；验证版转正 = 同一改动升正式号（`4.0.33`）重发 stable 通道，stable 用户不会收到预发布包。
-- **Linux 只在 ROG-9 的 Ubuntu WSL 主仓库 `/home/zhang/project/github/ZCode` 构建**（Windows 访问路径 `\\wsl.localhost\Ubuntu\home\zhang\project\github\ZCode`）。从 Windows 用 `wsl.exe -d Ubuntu -u zhang --cd /home/zhang/project/github/ZCode` 进入，先核对 Git 根目录、提交和工作区，再按发布文档执行 `pnpm bundle:desktop -- linux x64`。禁止回退到 `/mnt/e/GitHub/ZCode` 或在 Windows 仓库安装 Linux 依赖。装到 550w/行渊验证，行渊 SSH 长连接不稳，远端命令用 setsid/systemd-run + 轮询。
+- **Linux 与 Android 都在 ROG-9 的 Ubuntu WSL 主仓库 `/home/zhang/project/github/ZCode` 构建**（Windows 访问路径 `\\wsl.localhost\Ubuntu\home\zhang\project\github\ZCode`）；Linux deb 构建与 Android arm64 release APK 共用这一个 checkout，工作流中不得并发写入。Windows 包仍在 ROG-9 原生主检出构建。**三台构建机的工具链一致，均由 mise 管理**：WSL 的 Node/pnpm/Flutter/Android SDK/JDK 与 Mac、ROG-9 Windows 同源，预检只需确认 `flutter`、Java 17、`aapt`、`apksigner` 在 mise 环境下可用、版本符合，并核对仓库忽略的 `apps/fenjue-mobile/android/local.properties` 指向 WSL 的 SDK 路径；发现版本/路径异常才 blocker，不自行安装或升级工具。发行 keystore 与密码文件只读使用 ROG-9 用户已有的 `/mnt/c/Users/zhang/.fenjue-release/secrets/`，不复制密钥。Web bundle 输出缓存指向 WSL `build/` 下，构建后 pinned source checkout 必须仍干净；APK 验包后只把产物回传 Mac，candidate 清单与更新签名继续在 Mac 生成。禁止回退到 `/mnt/e/GitHub/ZCode` 或在 Windows 原生仓库构建 Linux/Android。
 
 ## 日志
 

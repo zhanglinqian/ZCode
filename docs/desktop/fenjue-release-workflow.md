@@ -11,12 +11,13 @@
 
 ## 做什么
 
-把一次焚诀打包/发布拆成五个阶段；**构建可多端并行，上传必须严格串行**：
+把一次焚诀打包/发布拆成五个阶段；**四端代码先对齐，再构建；构建按源码 checkout 分组，上传必须严格串行**：
 
 ```text
-预检 → 并行构建（只构建，不上传） → 顺序上传并封存 → 顺序切换线上入口 → 远端复核
+对齐 Mac/ROG-9 Windows/ROG-9 WSL → 并行构建 Mac+Windows+Linux → WSL 串行构建 Android 并回传 APK → 顺序上传封存 → 顺序 promote → 远端复核
 ```
 
+- 四个平台共用三份源码 checkout：Mac 本机（macOS）、ROG-9 原生 Windows checkout（Windows）、ROG-9 WSL checkout（Linux 与 Android）。即使只选部分平台，预检仍先把这三个 checkout 对齐到同一个完整 commit SHA。
 - 平台由用户每次指定（`platforms` 参数），只对所选平台构建、上传、切换、复核。
 - **上传固定顺序**：`macos → windows → linux → android`（只取所选子集）。同一时刻只允许一个平台在 stage/upload/seal；前一个完全结束（Windows/Linux 还要把 sealed state 拉回 Mac）后才启动下一个——禁止并发上传挤占带宽。
 - 任一阶段失败即停：构建失败不上传；某端上传失败不再上传后续平台、不 promote；promote 失败即停。
@@ -37,7 +38,7 @@
 | `macos` | 本机（macOS arm64） | 根 `package.json` `version` | `build/fenjue-releases/<ver>/macos-arm64/` |
 | `windows` | ROG-9 `E:\GitHub\ZCode` | 同上 | ROG-9 `build/fenjue-releases/<ver>/windows-x64/`；Mac 留 state 与元数据 |
 | `linux` | WSL `/home/zhang/project/github/ZCode` | 同上 | WSL `build/fenjue-releases/<ver>/linux-x64/`；Mac 留 state 与元数据 |
-| `android` | 本机 | `apps/fenjue-mobile/pubspec.yaml` 的 `version: <name>+<code>` → 目录 `<name>-<code>`（如 `0.1.23-28`） | `build/fenjue-releases/<name>-<code>/android-arm64/` |
+| `android` | ROG-9 Ubuntu WSL `/home/zhang/project/github/ZCode`（与 Linux 共用 checkout，Android 在 Linux 构建任务结束后串行构建） | `apps/fenjue-mobile/pubspec.yaml` 的 `version: <name>+<code>` → 目录 `<name>-<code>` | APK 在 WSL build 生成后只回传 APK 到 Mac；Mac 生成 candidate 与 release state，归档 `build/fenjue-releases/<name>-<code>/android-arm64/` |
 
 入口清单（目标通道 `preview` 用 `current-preview/`，`stable` 用 `current/`）：
 
@@ -56,19 +57,24 @@
 - 不修改源码/版本号、不提交推送、不安装应用；临时脚本放 `/tmp` 或 `build/`，用完删掉自己创建的临时文件。
 - ROG-9 / rog9-wsl 的 SSH 单命令可能 2–4 分钟；`sftp`（scp 多文件/单文件偶发）会挂住——挂起 2–3 分钟就到时停掉该进程换直接 scp 重试，不要并发开多条连接。
 
-## 阶段 1：预检
+## 阶段 1：对齐四端源码并预检
 
-1. 读取版本：根 `package.json` 的 `version`（如 `4.2.7-a.28`）；`apps/fenjue-mobile/pubspec.yaml` 的 `version: 0.1.23+28`（Android 目录名 `0.1.23-28`）。
-2. 本地：工作区干净；HEAD 与 `origin/main` 一致（不一致时只报告，不自行提交/推送）。
-3. 所选远程平台构建机（只读检查，唯一允许的写操作是下述 fast-forward 拉取）：
-   - `windows`：`ssh rog9`，主检出 `E:\GitHub\ZCode`。`git -C 'E:\GitHub\ZCode' rev-parse HEAD` 与 `git status --short --branch` 要与本地 HEAD 相同且干净。落后且干净可 `git -C 'E:\GitHub\ZCode' pull --ff-only origin main`；ahead、dirty、或无法 fast-forward 则 `ok=false` 报告。只读看 360 进程（有进程不代表会拦；真实拦截表现为构建阶段 EPERM/文件过滤错误，出现即停不绕过）。
-   - `linux`：`ssh rog9-wsl`，主检出 `/home/zhang/project/github/ZCode`。同样核对 HEAD 与干净；落后且干净可 `git pull --ff-only origin main`。
-4. 线上目标通道当前版本：目标版本须 **高于** 当前版本（桌面按 semver，Android 按 `versionCode`），且目标版本目录尚未封存（同版本目录冻结，不能再发）。读当前入口清单即可判断版本；`<=` 或相等记为 blocker。
-5. 有任何 blocker → 返回 `ok=false`，不进入后续阶段。
+四个平台对应三个源码检出：Mac 主仓构建 macOS；ROG-9 原生 Windows 主仓构建 Windows；ROG-9 WSL 主仓同时构建 Linux 与 Android。**无论本次 `platforms` 选什么子集，都先确认三个 checkout 对齐；任一不满足就不启动任何构建。**
 
-## 阶段 2：并行构建（只构建 + 本地验包，严禁上传）
+1. 读取目标版本：Mac 根 `package.json` 的 `version`；Android 的 `apps/fenjue-mobile/pubspec.yaml` 的 `version: <name>+<code>`。
+2. 以 Mac `/Volumes/data/GitHub/ZCode` 的当前 `HEAD` 为 pinned SHA；要求本机 branch 为 `main`、工作区干净、`HEAD == origin/main`。工作区或版本不符只报告 blocker，不自动改版本、提交或推送。
+3. **先检查全部远端，再决定是否同步**，避免同步完一台才发现另一台存在本地改动：
+   - ROG-9：`ssh rog9`，Git 根必须是 `E:\GitHub\ZCode`；检查 `HEAD`、`origin/main` 与 `git status --short`。
+   - WSL：`ssh rog9-wsl`，Git 根必须是 `/home/zhang/project/github/ZCode`；同样检查。该 checkout 同时作为 Linux 与 Android 源码。
+   - 如果任一远端 dirty、ahead/diverged、路径不是上述主检出、`origin/main` 与 pinned SHA 不同，停止，**不要对任何远端执行 pull**。仅当两处均 clean，且 HEAD 落后但可快进至 pinned SHA 时，分别 `git pull --ff-only origin main`；之后复核两个完整 SHA 都等于 pinned SHA 且工作区 clean。禁止 reset/stash/clean/建副本。
+4. 三处代码都对齐后，依次运行 `pnpm install --frozen-lockfile`：Mac 本机、ROG-9 Windows checkout、WSL checkout。Windows 使用 `fj-install-aNN.cmd` 同款 PATH/Node/pnpm 环境；任何失败都在构建前停止。
+5. 若选 Android，确认 WSL 工具链可用——**三台构建机的工具链一致，均由 mise 管理**（Node/pnpm/Flutter/Android SDK/JDK 同源），预检只需在 mise 环境下确认 `flutter --version`、Java 17、Android SDK 的 `aapt` / `apksigner` 可用且版本符合，并核对仓库忽略的 `apps/fenjue-mobile/android/local.properties` 指向 WSL 的 SDK 路径；`flutter pub get --enforce-lockfile` 成功。确认 ROG-9 用户已有 `/mnt/c/Users/zhang/.fenjue-release/secrets/fenjue-android-release.p12` 与 `.fenjue-android-release-password` 可读。只检查版本/路径与文件存在，**不读、不输出口令或 keystore 内容，不自行安装或升级工具，也不从 Mac 复制签名材料**；版本或路径异常才 blocker。candidate 更新私钥继续留在 Mac。
+6. 目标通道入口须低于目标版本（桌面按 semver，Android 按 `versionCode`），目标不可变版本目录尚未封存。现取线上入口清单判定；版本相等/更高或目标已封存即 blocker。
+7. 返回目标 pinned SHA、三个 checkout 的完整 HEAD/clean 结果、依赖安装结果、Android WSL readiness（若选择 Android）和实际读到的线上版本。任何 blocker → `ok=false`，不进入构建阶段。
 
-每个所选平台一个子代理，可以并行。构建子代理**禁止**执行任何上传动作：不运行 `fenjue-release` 的 `stage/upload/seal`、不运行 `fenjue-release-nix.sh`、不运行 `release-win.ps1`、不 promote、不动线上清单。
+## 阶段 2：构建与本地验包（严禁上传）
+
+Mac、ROG-9 Windows、ROG-9 WSL 的 Linux 构建可并行；Android 也在 ROG-9 WSL，但和 Linux **必须串行**（共享同一个 checkout、pnpm/Gradle/Web build 输出）。因此工作流先并行 macOS / Windows / Linux，三者都结束且成功后才在 WSL 构建 Android。构建子代理**禁止**执行任何上传动作：不运行 `fenjue-release` 的 `stage/upload/seal`、不运行 `fenjue-release-nix.sh`、不运行 `release-win.ps1`、不 promote、不动线上清单。所有构建子代理开始和结束都必须复核其 checkout 仍是 pinned SHA 且 clean。
 
 ### macos
 
@@ -151,35 +157,57 @@ pnpm exec electron-builder --config electron-builder.config.js --linux deb --x64
 
 ### android
 
-在 Mac `/Volumes/data/GitHub/ZCode`：
+**构建机是 ROG-9 Ubuntu WSL 主仓库** `/home/zhang/project/github/ZCode`，与 Linux 共用 checkout，工具链与 Mac / ROG-9 Windows 一致、均由 mise 管理。阶段 1 已确认 mise 环境下 Flutter/Android SDK/JDK、`android/local.properties` 和发行 keystore 可用，且依赖已锁定安装；不要在 Mac 构建 Android。
 
-1. `node apps/fenjue-mobile/tool/bundle_web.mjs`（内嵌 Web 资产，4 目录）。随后检查 `git diff -- apps/fenjue-mobile/pubspec.yaml`：若只有 GENERATED 段前的多余空行，`git checkout -- apps/fenjue-mobile/pubspec.yaml` 还原（保持工作区干净；`assets/web/` 已被 gitignore）。
-2. 构建正式签名 APK（口令只注入环境变量，不打印）：
+1. WSL 仓库根确认 Git 根、HEAD 仍是 pinned SHA，工作区 clean。Web 缓存输出显式放 WSL `build/`，避免 Mac 路径：
 
 ```bash
-export FENJUE_ANDROID_KEYSTORE="$HOME/.fenjue-release/secrets/fenjue-android-release.p12"
-export FENJUE_ANDROID_KEY_ALIAS=fenjue-release
-export FENJUE_ANDROID_STORE_PASSWORD="$(cat "$HOME/.fenjue-release/secrets/.fenjue-android-release-password")"
-export FENJUE_ANDROID_KEY_PASSWORD="$FENJUE_ANDROID_STORE_PASSWORD"
-cd apps/fenjue-mobile && flutter pub get && flutter build apk --release --target-platform android-arm64
+cd /home/zhang/project/github/ZCode
+name=<name>; code=<code>; dir="$name-$code"
+mkdir -p "build/fenjue-releases/$dir/android-arm64"
+FENJUE_MOBILE_WEB_OUTPUT="$PWD/build/fenjue-releases/$dir/android-web-cache" \
+  node apps/fenjue-mobile/tool/bundle_web.mjs
 ```
 
-3. 验包（`BT=~/Library/Android/sdk/build-tools/36.1.0`）：
-   - `$BT/aapt dump badging <apk> | head -1`：`packageName=dev.fenjue.fenjue_mobile`，`versionName` == `<name>`，`versionCode` == `<code>`。
-   - `$BT/apksigner verify --print-certs <apk>`：证书 SHA-256 应为 `a0d8c3b03ca5d2cab192e07ab35f9efeeada34c4f5e92ce8bde580542e7211dc`。
-4. 归位并生成 candidate（APK 规范文件名 `fenjue-mobile-<name>-<code>.apk`）：
+`scripts` 不应输出生成依赖清单的秘密；`bundle_web.mjs` 在 generated asset block 已相同的情况下不写 `pubspec.yaml`。若目录清单发生变化而导致 tracked 文件 diff，停止构建并报告，需要把生成结果纳入新的源码提交后重新对齐。
+
+2. 在 WSL 用 ROG-9 Windows 用户已存在的发行 keystore 构建正式签名 APK。路径从 `/mnt/c/Users/zhang/.fenjue-release/secrets/` 读取，**不复制密钥，不打印口令，不开 shell trace**：
 
 ```bash
-base=build/fenjue-releases/<name>-<code>/android-arm64
+cd /home/zhang/project/github/ZCode/apps/fenjue-mobile
+export FENJUE_ANDROID_KEYSTORE=/mnt/c/Users/zhang/.fenjue-release/secrets/fenjue-android-release.p12
+export FENJUE_ANDROID_KEY_ALIAS=fenjue-release
+export FENJUE_ANDROID_STORE_PASSWORD="$(< /mnt/c/Users/zhang/.fenjue-release/secrets/.fenjue-android-release-password)"
+export FENJUE_ANDROID_KEY_PASSWORD="$FENJUE_ANDROID_STORE_PASSWORD"
+flutter pub get --enforce-lockfile
+flutter build apk --release --target-platform android-arm64
+```
+
+3. 用 `android/local.properties` 指向的 WSL SDK 里的 `aapt` 与 `apksigner` 验包：
+   - packageName=`dev.fenjue.fenjue_mobile`，versionName=`<name>`，versionCode=`<code>`。
+   - 发行证书 SHA-256=`a0d8c3b03ca5d2cab192e07ab35f9efeeada34c4f5e92ce8bde580542e7211dc`。
+   - 记录 APK SHA-256 和字节数；构建后再确认 WSL `HEAD` 仍为 pinned SHA、工作区 clean。
+
+4. **只回传签名 APK 产物**（不复制源码）；从 Mac 仓库根拉到 Mac 本机留档：
+
+```bash
+name=<name>; code=<code>; dir="$name-$code"
+base="build/fenjue-releases/$dir/android-arm64"
 mkdir -p "$base"
-cp apps/fenjue-mobile/build/app/outputs/flutter-apk/app-release.apk "$base/fenjue-mobile-<name>-<code>.apk"
+scp "rog9-wsl:/home/zhang/project/github/ZCode/apps/fenjue-mobile/build/app/outputs/flutter-apk/app-release.apk" \
+  "$base/fenjue-mobile-$dir.apk"
+```
+
+Mac 复核本地 APK 的 sha256/size 与 WSL 报告一致后，用 Mac 侧更新私钥生成 candidate（私钥内容不读、不复制、不打印）：
+
+```bash
 FENJUE_UPDATE_SIGNING_KEY="$HOME/.fenjue-release/secrets/fenjue-update-ed25519.md" \
 node apps/fenjue-mobile/tool/mobile_update_release.mjs \
-  "$base/fenjue-mobile-<name>-<code>.apk" \
-  http://47.93.185.158/<name>-<code>/android-arm64/ "$base/candidate"
+  "$base/fenjue-mobile-$dir.apk" \
+  "http://47.93.185.158/$dir/android-arm64/" "$base/candidate"
 ```
 
-输出应含 `fenjue-mobile-….apk`、`fenjue-mobile-….apk.sha256`、`latest.json`、`latest.json.sig`、`signatures/<清单sha256>.sig`（gear32-v1 分块，`latest.json` 里 `url` 为 `http://47.93.185.158/<name>-<code>/android-arm64/fenjue-mobile-….apk`）。
+candidate 应含 `fenjue-mobile-<name>-<code>.apk`、`.apk.sha256`、`latest.json`、`latest.json.sig`、`signatures/<latest.json sha256>.sig`；清单 `version/versionCode/size/sha256/url` 均须与 WSL 验过的 APK 一致。publisher 的 Android stage/upload/seal 与 promote 继续在 Mac 执行。
 
 ## 阶段 3：顺序上传并封存（严格串行）
 
