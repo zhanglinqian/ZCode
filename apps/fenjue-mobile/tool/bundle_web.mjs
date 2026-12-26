@@ -37,14 +37,17 @@ async function walk(dir) {
 }
 await walk(destination);
 const manifest = path.join(app, "pubspec.yaml");
-let yaml = await readFile(manifest, "utf8");
-yaml = yaml.replace(
-  /\n  # BEGIN GENERATED WEB ASSETS[\s\S]*?  # END GENERATED WEB ASSETS\n/g,
-  "\n",
-);
-yaml += `\n  # BEGIN GENERATED WEB ASSETS\n  assets:\n${dirs
+const yaml = await readFile(manifest, "utf8");
+const generatedBlock = `  # BEGIN GENERATED WEB ASSETS\n  assets:\n${dirs
   .sort()
   .map((dir) => "    - " + dir)
   .join("\n")}\n  # END GENERATED WEB ASSETS\n`;
-await writeFile(manifest, yaml);
+const currentBlock =
+  /\n(  # BEGIN GENERATED WEB ASSETS\n[\s\S]*?  # END GENERATED WEB ASSETS\n?)/.exec(yaml);
+if (currentBlock?.[1] !== generatedBlock) {
+  const updated = currentBlock
+    ? yaml.replace(currentBlock[0], `\n${generatedBlock}`)
+    : `${yaml.replace(/\n+$/, "\n")}\n${generatedBlock}`;
+  await writeFile(manifest, updated);
+}
 console.log("Bundled embedded Web assets:", dirs.length, "directories");
