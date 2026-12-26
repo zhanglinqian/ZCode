@@ -92,6 +92,8 @@ App 业务单测已退役，不新增或恢复 App 业务单测 test/spec 或 `c
 
 ## Fen Jue 发布（增量更新）
 
+- **打包发布默认用保存工作流执行**：用户要求打包/发布焚诀（1 端或多端）时，默认运行项目保存工作流 `fenjue-release`（`.zcode/workflows/fenjue-release.dwf.ts`；参数 `platforms`、`channel`、`publish`；执行依据见 `docs/desktop/fenjue-release-workflow.md`）。只有工作流不可用、运行失败，或用户明确要求手工时，才按手册手工分阶段执行，并在汇报里说明原因。工作流要求前置已就绪：版本已升好、改动已提交推送 `origin/main`、构建机已同步；它不自动改版本号、不 commit/push。
+- **新增依赖要先在构建机安装**：`pnpm bundle:desktop` 不会自动安装依赖。当版本变更了 `package.json` / `pnpm-lock.yaml`（新增或升级 npm 依赖）时，远程构建机（ROG-9 / WSL）构建前必须先 `pnpm install --frozen-lockfile`。
 - **三端统一在现有主源码目录构建**：macOS 使用 `/Volumes/data/GitHub/ZCode`，Windows 使用 ROG-9 的 `E:\GitHub\ZCode`；Android 使用主目录内的 `apps/fenjue-mobile`，不得复制到其他目录构建。
 - 构建必须保留现有已提交、未提交及未跟踪的改动；不得为构建执行清理、重置或覆盖现有改动。遇到影响构建的冲突先报告，不自行丢弃改动。
 - 不得为构建复制整份源码、另行 clone、创建 worktree 或使用独立源码副本。构建缓存与临时文件允许输出到独立目录（Mac 优先使用外置盘），但构建输入始终来自主源码目录。

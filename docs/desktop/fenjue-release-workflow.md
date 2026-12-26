@@ -2,6 +2,13 @@
 
 > 2026-12-26｜对应保存工作流 `.zcode/workflows/fenjue-release.dwf.ts`（ZCode 项目作用域；本仓库 `.zcode/` 在 `.gitignore` 中，文件仅本机生效，跨机共享需另行同步）。基础发布规则以 [fen-jue-product-identity.md](./fen-jue-product-identity.md) 为准，Android 见 [android-incremental-update.md](../../docs/mobile/android-incremental-update.md) 与 [apps/fenjue-mobile/README.md](../../apps/fenjue-mobile/README.md)。
 
+## 默认执行方式
+
+- **打包/发布默认通过 ZCode 保存工作流 `fenjue-release` 执行**：`.zcode/workflows/fenjue-release.dwf.ts`（参数 `platforms=all` 或逗号分隔 `macos,windows,linux,android`；`channel=preview|stable`；`publish=true|false`）。工作流按本文五阶段编排，子代理照本文各阶段执行。
+- 只有工作流不可用、运行失败，或用户明确要求手工时，才按本文手工分阶段执行，并在汇报里说明原因。
+- 工作流不做的前置仍由执行者先完成：升版本号（根 `package.json` 与 `apps/fenjue-mobile/pubspec.yaml`）、提交并推送 `origin/main`、构建机同步；工作流本身不改版本号、不 commit/push。
+- 若版本变更了 npm 依赖（`package.json` / `pnpm-lock.yaml`），远程构建机（ROG-9 / WSL）构建前必须先 `pnpm install --frozen-lockfile`（见阶段 2 各平台步骤）；`pnpm bundle:desktop` 不会自动安装依赖。
+
 ## 做什么
 
 把一次焚诀打包/发布拆成五个阶段；**构建可多端并行，上传必须严格串行**：
@@ -65,7 +72,7 @@
 
 ### macos
 
-在 `/Volumes/data/GitHub/ZCode` 仓库根：
+在 `/Volumes/data/GitHub/ZCode` 仓库根（若本版变更了 npm 依赖 `package.json` / `pnpm-lock.yaml`，先确认本机已 `pnpm install --frozen-lockfile`；`pnpm bundle:desktop` 不会自动装依赖）：
 
 ```bash
 mkdir -p build/fenjue-releases/<ver>
@@ -85,7 +92,12 @@ echo "build_exit=$code" >> build/fenjue-releases/<ver>/macos-build.log
 
 在 ROG-9 `E:\GitHub\ZCode` 主检出构建：
 
-1. 参考上一版 `E:\GitHub\ZCode\build\fj-build-<上一版本>.cmd`，生成 `E:\GitHub\ZCode\build\fj-build-<ver>.cmd`（**必须 CRLF 换行**，逐行 `set`，纯 ASCII）。模板要点：
+1. **依赖安装（仅当本版变更了 npm 依赖时）**：`pnpm bundle:desktop` 不会自动装依赖。若 `package.json` / `pnpm-lock.yaml` 相对构建机已装依赖有新增或变更，先写并运行 `E:\GitHub\ZCode\build\fj-install-aNN.cmd`（与构建脚本同一 `PATH` 与 `node ...\pnpm.cjs` 写法）：
+   - `set "PATH=E:\GitHub\ZCode\build\release-pnpm-4040;C:\Users\zhang\AppData\Local\mise\installs\node\24.14.0;E:\GitHub\ZCode\packages\desktop\dist-fenjue\release-tools\bin;%PATH%"`
+   - `cd /d E:\GitHub\ZCode`
+   - `node C:\Users\zhang\AppData\Local\node\corepack\v1\pnpm\10.33.2\bin\pnpm.cjs install --frozen-lockfile > build\install-aNN.log 2>&1`
+   - 日志末尾出现 `Done in ... using pnpm` 即成功；失败停在构建前并报告日志尾部。
+2. 参考上一版构建脚本（实际命名 `E:\GitHub\ZCode\build\fj-build-aNN.cmd`，如 `fj-build-a28.cmd`；不是 `fj-build-<ver>.cmd`。找不到时用 `Get-ChildItem E:\GitHub\ZCode\build -Filter *.cmd | Select-String -Pattern "<上一版本>" -List | Select-Object -ExpandProperty Path` 定位），生成本次 `fj-build-aNN.cmd`（**必须 CRLF 换行**，逐行 `set`，纯 ASCII）。模板要点：
 
 ```bat
 @echo off
@@ -107,10 +119,10 @@ if not exist build\fenjue-releases\<ver> mkdir build\fenjue-releases\<ver>
 node C:\Users\zhang\AppData\Local\node\corepack\v1\pnpm\10.33.2\bin\pnpm.cjs bundle:desktop -- win x64 > build\release-<ver>-win.log 2>&1
 ```
 
-2. 上传到 `E:\GitHub\ZCode\build\`（**不是**用户目录）并回读确认字节一致，然后运行：`ssh rog9 'cmd /c E:\GitHub\ZCode\build\fj-build-<ver>.cmd'`（保持会话到结束；长任务放后台，轮询 `build\release-<ver>-win.log`）。
-3. **判完成只看日志与产物**：`build\release-<ver>-win.log` 末尾出现 `bundle:electron-builder end`、`bundle:audit-bundle-size end`、`Artifact ... Size ...`；产物齐全。**不要依赖 `.exit` 文件**：`echo bundle exit: %BUILD_RESULT%> build\...exit` 在 cmd 里会被当句柄重定向，文件为空（a.27/a.28 均如此）。
-4. 产物 `E:\GitHub\ZCode\build\fenjue-releases\<ver>\windows-build\`：`Fen Jue-<ver>-win-x64.exe`、`.blockmap`、`latest.yml`、`win-unpacked/`。
-5. 验包：`win-unpacked\Fen Jue.exe` 的 `FileVersion == <ver>`、ProductName `Fen Jue`；`latest.yml` 首行 `version: <ver>`；`win-unpacked\resources\app.asar` 中 `windows-x64/latest.yml` 出现 1 次。
+3. 上传到 `E:\GitHub\ZCode\build\`（**不是**用户目录）并回读确认字节一致，然后运行：`ssh rog9 'cmd /c E:\GitHub\ZCode\build\fj-build-aNN.cmd'`（保持会话到结束；长任务放后台，轮询 `build\release-<ver>-win.log`）。
+4. **判完成只看日志与产物**：`build\release-<ver>-win.log` 末尾出现 `bundle:electron-builder end`、`bundle:audit-bundle-size end`、`Artifact ... Size ...`；产物齐全。**不要依赖 `.exit` 文件**：`echo bundle exit: %BUILD_RESULT%> build\...exit` 在 cmd 里会被当句柄重定向，文件为空（a.27/a.28 均如此）。构建中出现一次 `win-unpacked` 目录重命名 `EPERM` 重试后成功属正常。
+5. 产物 `E:\GitHub\ZCode\build\fenjue-releases\<ver>\windows-build\`：`Fen Jue-<ver>-win-x64.exe`、`.blockmap`、`latest.yml`、`win-unpacked/`。
+6. 验包：`win-unpacked\Fen Jue.exe` 的 `FileVersion == <ver>`、ProductName `Fen Jue`；`latest.yml` 首行 `version: <ver>`；`win-unpacked\resources\app.asar` 中 `windows-x64/latest.yml` 出现 1 次。
 
 ### linux
 
@@ -121,6 +133,8 @@ export PATH="$HOME/.local/share/mise/installs/node/24.14.0/bin:$HOME/.local/shar
 cd /home/zhang/project/github/ZCode
 # 若 git config core.autocrlf 为 true，先修复 Codex license 行尾：
 #   git checkout -- scripts/licenses/codex-LICENSE
+# 若本版变更了 npm 依赖（package.json / pnpm-lock.yaml），构建前先安装：
+pnpm install --frozen-lockfile
 mkdir -p build/fenjue-releases/<ver>
 export ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 \
   ZCODE_DESKTOP_DIST_DIR="$PWD/build/fenjue-releases/<ver>/linux-build" \
@@ -258,11 +272,13 @@ p=(-endpoint https://10.9.0.1:8443 -ca "$CA/ca.pem" -cert "$CA/operator.pem" -ke
 
 ## 常见坑汇总
 
-- Windows 批处理 `.exit` 文件是空的：只看日志末尾与产物。批处理放在 `E:\GitHub\ZCode\build\` 而不是 `C:\Users\zhang\`。
+- Windows 批处理 `.exit` 文件是空的：只看日志末尾与产物。批处理放在 `E:\GitHub\ZCode\build\` 而不是 `C:\Users\zhang\`；实际命名 `fj-build-aNN.cmd`（如 `fj-build-a28.cmd`），install 脚本 `fj-install-aNN.cmd`。
+- **新增依赖不自动安装**：`pnpm bundle:desktop` 不跑 install；改过 `package.json` / `pnpm-lock.yaml` 时必须先在 ROG-9 / WSL 执行 `pnpm install --frozen-lockfile`。
 - WSL 缺更新签名私钥：Linux 发布显式传 `/mnt/c/Users/zhang/.fenjue-release/secrets/fenjue-update-ed25519.md`。
-- ROG-9 / WSL SSH 慢、sftp 偶发挂起：小文件 scp 2–4 分钟；挂起就停掉换直接 scp；不要并发 `&`（pwsh）。
+- ROG-9 / WSL SSH 慢、sftp 偶发挂起：小文件 scp 2–4 分钟；挂起就停掉换直接 scp；不要并发 `&`（pwsh）。回传 state 的 scp 也可能超过 2–4 分钟，放后台等完成通知，不要立即当失败重试。
 - `promote` 依赖本地 state；CLI 读不到服务器候选。
 - Android 验签取 `signatures/<清单sha256>.sig`，不是 `latest.json.sig`。
+- WSL `linux-build/` 里残留的 AppImage 不进 `latest-linux.yml`（正常）；mac `latest-mac.yml` 含未上传、无 `.sig` 的 dmg 条目，不参与更新，gate 会跳过（正常）。
 - 构建机 `git pull --ff-only` 前先确认远端干净；有本地提交/ahead 不要 reset、stash 或新建副本，直接报 blocker。
 - 子代理 `ask<T>` 的结果必须是 plain interface；不要用 `escalate` 代替结构化返回；工作流脚本不要用 `Date.now()` / `import` / `declare` / Node API；`world.run` 的 cmd 必须是字面量。
 - 上传阶段若前一个平台尚未结束，不要启动下一个；本工作流用顺序 `await` 保证。
