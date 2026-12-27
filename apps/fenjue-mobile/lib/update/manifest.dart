@@ -24,11 +24,14 @@ Uri updateSource(bool preview) {
   return uri;
 }
 
+enum UpdateChannel { stable, preview }
+
 class UpdateManifest {
   final String version, packageName, sha256;
   final int versionCode, size;
   final Uri url;
   final List<ApkChunk> chunks;
+  final UpdateChannel channel;
   const UpdateManifest(
     this.version,
     this.versionCode,
@@ -36,13 +39,15 @@ class UpdateManifest {
     this.size,
     this.sha256,
     this.url,
-    this.chunks,
-  );
+    this.chunks, {
+    this.channel = UpdateChannel.stable,
+  });
   static Future<UpdateManifest> verified(
     List<int> bytes,
     List<int> signature,
     Uri source, {
     List<int>? publicKey,
+    UpdateChannel channel = UpdateChannel.stable,
   }) async {
     if (bytes.length > 8 * 1024 * 1024 ||
         signature.length != 64 ||
@@ -111,6 +116,25 @@ class UpdateManifest {
       m['sha256'],
       url,
       List.unmodifiable(chunks),
+      channel: channel,
     );
   }
+}
+
+UpdateManifest? selectUpdateManifest(
+  Iterable<UpdateManifest> candidates,
+  int installedVersionCode,
+) {
+  UpdateManifest? selected;
+  for (final candidate in candidates) {
+    if (candidate.versionCode <= installedVersionCode) continue;
+    if (selected == null ||
+        candidate.versionCode > selected.versionCode ||
+        (candidate.versionCode == selected.versionCode &&
+            candidate.channel == UpdateChannel.stable &&
+            selected.channel == UpdateChannel.preview)) {
+      selected = candidate;
+    }
+  }
+  return selected;
 }

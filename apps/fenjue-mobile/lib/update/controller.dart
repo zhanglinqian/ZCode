@@ -9,6 +9,12 @@ import 'downloader.dart';
 
 enum UpdatePhase { idle, checking, available, downloading, ready, error }
 
+class _ChannelCheckResult {
+  final UpdateManifest? manifest;
+  final bool failed;
+  const _ChannelCheckResult(this.manifest, {required this.failed});
+}
+
 class UpdateController extends ChangeNotifier {
   static const _channelKey = 'fenjue.mobile.receivePreviewUpdates';
   static const _storage = FlutterSecureStorage();
@@ -68,9 +74,46 @@ class UpdateController extends ChangeNotifier {
       _preview ??= await _storage.read(key: _channelKey) == 'true';
       if (_disposed) return;
       installed = await platform.installed();
-      final source = updateSource(preview);
+      final channels = preview
+          ? [UpdateChannel.stable, UpdateChannel.preview]
+          : [UpdateChannel.stable];
       final downloader = UpdateDownloader(_http);
-      final raw = await downloader.get(source, 8 * 1024 * 1024);
+      final results = await Future.wait(
+        channels.map(
+          (channel) => _checkChannel(channel, downloader, installed!),
+        ),
+      );
+      if (_disposed) return;
+      manifest = selectUpdateManifest(
+        results.map((result) => result.manifest).whereType<UpdateManifest>(),
+        installed!.versionCode,
+      );
+      if (manifest != null) {
+        phase = UpdatePhase.available;
+        message = '发现新版本 ${manifest!.version}';
+      } else if (results.any((result) => result.failed)) {
+        phase = UpdatePhase.error;
+        message = '检查失败，请稍后重试（清单需通过签名校验）';
+      } else {
+        phase = UpdatePhase.idle;
+        message = '已是最新版本';
+      }
+    } catch (_) {
+      phase = UpdatePhase.error;
+      message = _preview == null ? '读取更新通道失败，请重试' : '检查失败，请稍后重试（清单需通过签名校验）';
+    }
+    emit();
+  }
+
+  Future<_ChannelCheckResult> _checkChannel(
+    UpdateChannel channel,
+    UpdateDownloader downloader,
+    InstalledApp current,
+  ) async {
+    try {
+      final source = updateSource(channel == UpdateChannel.preview);
+      final raw = await downloader.getManifest(source, 8 * 1024 * 1024);
+      if (raw == null) return const _ChannelCheckResult(null, failed: false);
       // 签名按清单摘要寻址，发布切换时也不会读到新旧混合的一对文件。
       final sig = await downloader.get(
         source.resolve('signatures/${await digest(raw)}.sig'),
@@ -80,20 +123,15 @@ class UpdateController extends ChangeNotifier {
         raw,
         base64Decode(utf8.decode(sig).trim()),
         source,
+        channel: channel,
       );
-      if (update.packageName != installed!.packageName) {
+      if (update.packageName != current.packageName) {
         throw const FormatException('更新包身份不匹配');
       }
-      manifest = update.versionCode > installed!.versionCode ? update : null;
-      phase = manifest != null ? UpdatePhase.available : UpdatePhase.idle;
-      message = phase == UpdatePhase.available
-          ? '发现新版本 ${update.version}'
-          : '已是最新版本';
+      return _ChannelCheckResult(update, failed: false);
     } catch (_) {
-      phase = UpdatePhase.error;
-      message = _preview == null ? '读取更新通道失败，请重试' : '检查失败，请稍后重试（清单需通过签名校验）';
+      return const _ChannelCheckResult(null, failed: true);
     }
-    emit();
   }
 
   Future<void> download() async {

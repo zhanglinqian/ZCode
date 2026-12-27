@@ -6,9 +6,9 @@ Android原生控制端，配对与远程会话仍由既有Host/runtime负责；�
 - 已配对记录保存局域网**候选**列表 `lanCandidates`（按最近排序，最多 8 条）；会话按序逐个尝试，局域网总预算 3 秒，候选举尽或超预算走内置 WSS。收到目标端的 `paired-device-session-endpoints` 时只更新该记录的地址字段。候选是否可用只由 1.5 秒内完成握手证明，地址本身不被信任。
 - 局域网发现（mDNS）只提供候选：只处理 `product` 为 `fenjue` 且设备 ID 已在配对记录里的服务，不扫描网段、不解析未知服务；发现失败只记日志，不改界面与流程。监听只在设备列表页可见且应用在前台时进行。
 - 设备列表的承载图标只反映最近一次会话实际使用的通道（会话页回调），不根据候选地址推测，不写入设备记录。
-- `update/controller.dart`是本进程检查、下载与安装请求的唯一状态所有者；页面只投影状态，不把缓存文件当成已安装事实。
+- `update/controller.dart`是本进程检查、下载与安装请求的唯一状态所有者；页面只投影状态，不把缓存文件当成已安装事实。打开预览更新时并行检查 stable 和 preview，按高于已安装 `versionCode` 的最高候选选择；同版本 stable 优先。
 - `update/platform.dart`通过专属MethodChannel读取PackageManager事实；Kotlin以后台IO校验私有缓存路径、目标包名、递增版本和当前签名证书，再在主线程调起系统授权或安装器。
-- `update/manifest.dart`对原始清单验Ed25519签名后才解析；签名按原始清单SHA256寻址，发布中途不会混配。下载地址限同源，禁止重定向。
+- `update/manifest.dart`对每路原始清单分别验Ed25519签名后才解析；签名按原始清单SHA256寻址，发布中途不会混配。下载地址限同源，禁止重定向。
 - `update/downloader.dart`仅从已安装APK复用摘要相同的gear32-v1块，所有网络内容受长度、块摘要及最终整包摘要约束；失败最多完整回退一次，完整下载流式落盘，不更改配对目录。
 - 用户确认的系统安装才改变安装版本；Flutter控制器不持有跨重启安装成功状态，不静默安装。
 - 示例：发现新versionCode → 用户下载 → 重建完整签名APK → 用户继续安装 → PackageManager核验 → 系统确认覆盖升级。完整规则及验收见`docs/mobile/android-incremental-update.md`。

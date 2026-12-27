@@ -19,6 +19,7 @@ import {
 } from "electron-updater";
 import type { ProviderRuntimeOptions } from "electron-updater/out/providers/Provider.js";
 import { parse as parseYaml } from "yaml";
+import semver from "semver";
 
 export const ELECTRON_MANIFEST_API_PATH = "/api/v1/releases/electron/manifest";
 
@@ -32,6 +33,12 @@ export interface ManifestUpdateProviderOptions extends CustomPublishOptions {
   releaseChannel?: ElectronReleaseChannel;
   resolveEndpointOrigin?: () => string | Promise<string>;
   resolveReleaseChannel?: () => ElectronReleaseChannel | Promise<ElectronReleaseChannel>;
+  resolveReleaseChannels?: () =>
+    | readonly ElectronReleaseChannel[]
+    | Promise<readonly ElectronReleaseChannel[]>;
+  resolveSkippedVersions?: () =>
+    | Partial<Record<ElectronReleaseChannel, string>>
+    | Promise<Partial<Record<ElectronReleaseChannel, string>>>;
   /**
    * 按解析出的通道返回该通道的 manifest URL（可选）。fenjue 打包态的 manifest URL 是
    * 构建期写死的静态路径（current/<platform>/latest*），静态服务忽略 ?channel= 查询参数，
@@ -148,6 +155,15 @@ function getLinuxUpdateExtensions(updater: AppUpdater): readonly string[] | null
   return null;
 }
 
+type ManifestCandidate = {
+  channel: ElectronReleaseChannel;
+  updateInfo: UpdateInfo;
+};
+
+type UpdateInfoWithManifestSource = UpdateInfo & {
+  zcodeManifestUrl?: string;
+};
+
 function resolveManifestFiles(
   updateInfo: UpdateInfo,
   baseUrl: URL,
@@ -221,9 +237,52 @@ export class ManifestUpdateProvider extends Provider<UpdateInfo> {
 
   override async getLatestVersion(): Promise<UpdateInfo> {
     const endpointOrigin = await this.resolveEndpointOrigin();
-    const releaseChannel = await this.resolveReleaseChannel();
+    const releaseChannels = await this.resolveReleaseChannels();
+    const authorization = await this.resolveManifestAuthorization();
+    const results = await Promise.allSettled(
+      releaseChannels.map((channel) =>
+        this.fetchManifestCandidate(channel, endpointOrigin, authorization),
+      ),
+    );
+    const candidates: ManifestCandidate[] = [];
+    results.forEach((result, index) => {
+      const channel = releaseChannels[index];
+      if (!channel) return;
+      if (result.status === "fulfilled") {
+        candidates.push(result.value);
+      } else {
+        // 请求地址和底层异常可能含部署信息；只记录通道，另一通道仍可独立生效。
+        this.logger?.warn(`[auto-update] ${channel} manifest request failed; checking other channels`);
+      }
+    });
+    if (candidates.length === 0) {
+      throw new Error("No electron update manifest could be loaded from the configured channels");
+    }
+
+    const skippedVersions = (await this.options.resolveSkippedVersions?.()) ?? {};
+    const ordered = candidates.sort((left, right) => {
+      const versionOrder = semver.rcompare(left.updateInfo.version, right.updateInfo.version);
+      if (versionOrder !== 0) return versionOrder;
+      return left.channel === "stable" ? -1 : 1;
+    });
+    const selected =
+      ordered.find(
+        ({ channel, updateInfo }) =>
+          skippedVersions[channel]?.trim() !== updateInfo.version.trim(),
+      ) ?? ordered[0];
+    if (!selected) {
+      throw new Error("No electron update manifest could be selected");
+    }
+    return selected.updateInfo;
+  }
+
+  private async fetchManifestCandidate(
+    channel: ElectronReleaseChannel,
+    endpointOrigin: string,
+    authorization: string | null,
+  ): Promise<ManifestCandidate> {
     const channelManifestUrl = this.options.resolveManifestUrlForChannel?.(
-      releaseChannel,
+      channel,
       this.options.manifestUrl ?? "",
     );
     const manifestUrl = buildElectronManifestUrl({
@@ -231,37 +290,37 @@ export class ManifestUpdateProvider extends Provider<UpdateInfo> {
       manifestUrl: channelManifestUrl || this.options.manifestUrl,
       platform: this.releasePlatform,
       deviceMid: this.options.deviceMid,
-      channel: releaseChannel,
+      channel,
     });
-    this.resolveBaseUrl = new URL("/", manifestUrl);
-    const releaseChannelApiValue = mapReleaseChannelToApiValue(releaseChannel);
-    // Bug 原因：焚诀固定清单 URL 由静态内容提供（2026-12-16 起源站是 S3 网关），此前仍带
-    // 登录 Bearer 与 X-* 业务头。nginx 走本地 root 时这些头被忽略；切到对象存储后 S3 把非
-    // SigV4 的 Authorization 当作非法请求返回 400，更新检查整体失败。静态清单只发纯 GET。
-    if (this.isStaticManifest) {
-      const raw = await this.httpRequest(manifestUrl, { accept: MANIFEST_ACCEPT_HEADER });
-      return this.parseManifestResponse(raw, manifestUrl, releaseChannel);
-    }
-    // 更新器独立于业务 API 客户端，原先漏传登录凭据；每次读取当前 Token，避免换号或退出后复用旧值。
-    // 只加到本次 manifest 请求，不设 updater 全局请求头，以免把登录凭据带到 CDN 下载。
-    let authorization: string | null = null;
+    const headers = this.isStaticManifest
+      ? { accept: MANIFEST_ACCEPT_HEADER }
+      : {
+          accept: MANIFEST_ACCEPT_HEADER,
+          "X-Platform": this.releasePlatform,
+          "X-Release-Channel": mapReleaseChannelToApiValue(channel),
+          ...(authorization ? { Authorization: authorization } : {}),
+          ...(this.options.deviceMid?.trim()
+            ? { "X-Device-Mid": this.options.deviceMid.trim() }
+            : {}),
+        };
+    const raw = await this.httpRequest(manifestUrl, headers);
+    return {
+      channel,
+      updateInfo: this.parseManifestResponse(raw, manifestUrl, channel),
+    };
+  }
+
+  private async resolveManifestAuthorization(): Promise<string | null> {
+    if (this.isStaticManifest) return null;
     try {
-      authorization = toBearerAuthorization(await this.options.resolveZcodeJwtToken?.());
+      return toBearerAuthorization(await this.options.resolveZcodeJwtToken?.());
     } catch {
       // 登录凭据是可选信息；读取失败不能阻断更新恢复通道，也不能把异常中的凭据写入日志。
       this.logger?.warn(
         "[auto-update] credential read failed; checking manifest without authorization",
       );
+      return null;
     }
-
-    const raw = await this.httpRequest(manifestUrl, {
-      accept: MANIFEST_ACCEPT_HEADER,
-      "X-Platform": this.releasePlatform,
-      "X-Release-Channel": releaseChannelApiValue,
-      ...(authorization ? { Authorization: authorization } : {}),
-      ...(this.options.deviceMid?.trim() ? { "X-Device-Mid": this.options.deviceMid.trim() } : {}),
-    });
-    return this.parseManifestResponse(raw, manifestUrl, releaseChannel);
   }
 
   /**
@@ -282,21 +341,27 @@ export class ManifestUpdateProvider extends Provider<UpdateInfo> {
     }
 
     const parsed = parseYaml(raw);
-    if (!isRecord(parsed) || typeof parsed.version !== "string") {
+    if (
+      !isRecord(parsed) ||
+      typeof parsed.version !== "string" ||
+      !semver.valid(parsed.version)
+    ) {
       throw new Error(`Invalid electron update manifest: ${manifestUrl.toString()}`);
     }
 
     return {
       ...(parsed as unknown as UpdateInfo),
-      // Bugfix: preview/stable 切换时旧 manifest 请求可能晚于新请求返回。
-      // electron-updater 的 update-available 事件默认不带请求通道，main 进程无法识别过期结果；
-      // 这里把本次请求通道随 UpdateInfo 带回去，避免旧通道覆盖更新弹窗内容。
+      // manifest 来源随结果传回 main，双通道结果才能做 stale 检查。
       zcodeReleaseChannel: releaseChannel,
+      // resolveFiles 必须用胜出清单自己的 URL base 解析相对文件路径。
+      zcodeManifestUrl: manifestUrl.toString(),
     } as UpdateInfo;
   }
 
   override resolveFiles(updateInfo: UpdateInfo): ResolvedUpdateFileInfo[] {
-    return resolveManifestFiles(updateInfo, this.resolveBaseUrl, this.linuxExtensions);
+    const manifestUrl = (updateInfo as UpdateInfoWithManifestSource).zcodeManifestUrl;
+    const baseUrl = manifestUrl ? new URL("/", manifestUrl) : this.resolveBaseUrl;
+    return resolveManifestFiles(updateInfo, baseUrl, this.linuxExtensions);
   }
 
   private async resolveEndpointOrigin(): Promise<string> {
@@ -307,9 +372,15 @@ export class ManifestUpdateProvider extends Provider<UpdateInfo> {
     return normalizeZCodeEndpointOrigin(resolved);
   }
 
-  private async resolveReleaseChannel(): Promise<ElectronReleaseChannel> {
-    const resolved =
-      (await this.options.resolveReleaseChannel?.()) ?? this.options.releaseChannel ?? "stable";
-    return normalizeReleaseChannel(resolved);
+  private async resolveReleaseChannels(): Promise<readonly ElectronReleaseChannel[]> {
+    const resolved = this.options.resolveReleaseChannels
+      ? await this.options.resolveReleaseChannels()
+      : [
+          (await this.options.resolveReleaseChannel?.()) ??
+            this.options.releaseChannel ??
+            "stable",
+        ];
+    const channels = [...new Set(resolved.map((channel) => normalizeReleaseChannel(channel)))];
+    return channels.length > 0 ? channels : ["stable"];
   }
 }
