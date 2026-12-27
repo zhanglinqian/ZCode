@@ -389,9 +389,9 @@ A.main（配对/入站）     A.host ── stream ── B.main
 
 - Main 的 LAN discovery manager 唯一持有广播/浏览实例与候选地址投影；Renderer 只订阅并读取。
 - 监听 `bonjour-service` 实际发布的 `up`、`srv-update`、`txt-update`、`down`。重复广播不重复通知；名称、端口或地址变化才使投影失效。
-- 对所有非内部、非链路本地 IPv4 网卡分别绑定 mDNS 收发，不能依赖系统默认组播路由。实例名与服务 DNS 主机名包含接口标识，使用独立的应用域名，不能借用系统主机名发布地址记录；避免同一设备跨接口广播冲突及干扰系统 Bonjour 名称。每 5 秒核对接口清单，只为增删的接口启停实例。
+- 只对承载组播的非内部、非链路本地 IPv4 网卡分别绑定 mDNS 收发，不能依赖系统默认组播路由。**排除点对点与无链路层地址的接口**（`netmask` 为 `255.255.255.255` 的 `/32` 隧道如 WireGuard、`mac` 为 `00:00:00:00:00:00` 的虚拟网卡）：这类接口不转发组播，绑定后每次轮询都会报 `interface unavailable`（WireGuard 向 `224.0.0.251` 发送返回 `errno 126 ENKEYREJECTED`，2026-12-27 实测），排除后它们不参与发现也不产生告警。实例名与服务 DNS 主机名包含接口标识，使用独立的应用域名，不能借用系统主机名发布地址记录；避免同一设备跨接口广播冲突及干扰系统 Bonjour 名称。每 5 秒核对接口清单，只为增删的接口启停实例。
 - 优先选择报文来源中已被广播声明的同网段 IPv4；其次选择该接收网卡同网段的声明地址。不能用第一个 A 记录把 VMware/VPN 地址当成物理 LAN 地址。
-- 同一设备的不同接口候选按接收接口/服务实例隔离，列表按设备 ID 合并；一个接口退出不能删除其它接口仍存在的候选。优先非点对点接口，候选排序稳定。
+- 同一设备的不同接口候选按接收接口/服务实例隔离，列表按设备 ID 合并；一个接口退出不能删除其它接口仍存在的候选；候选按地址稳定排序。
 - 发现列表只是地址候选，不代表连接已认证或设备在线。由 Bonjour 的 up/down 与接口增删维护生命周期；不把首次 up 时间当作心跳并在五分钟后误删仍存在的服务。停止时清理实例、候选和监听的网络轮询。
 - 不改 owner/lease、配对批准、实际连接 admission，desktop-continuous 与 web-remote-replayable 均继续走原连接注册表。
 
@@ -572,6 +572,14 @@ hello 已接收但连接尚未返回给 owner 的阶段，流仍可能关闭（�
 - **测试**：新增 [pairedDeviceProbeFrame.test.ts](../../packages/desktop/test/pairedDeviceProbeFrame.test.ts)（3 条，真实 `startInboundPairedDeviceAcceptor`：probe → 回显 nonce 并半关闭且不 attach、nonce 不合法回 `malformed`、探测后再发 hello 不被当作会话）与 [pairedDeviceTransportPolicy.test.ts](../../packages/desktop/test/pairedDeviceTransportPolicy.test.ts)（8 条：门槛、优先级、不可用排除、延迟未知不被换掉、向下降级、无可用承载、僵死判定）。配对设备相关 6 个测试文件 45 条全过。
 - **变异验证**：门槛常量改为 0 → 策略测试 3 条红（门槛、中继略快不换、不可用排除）；门槛去掉后其余仍绿，说明门槛被精确覆盖。
 - **未验**：Host 配对分支的定时器与切换流程嵌在 `host/index.ts` 闭包里（方案 §8.4 D8），没有单测；真实两机间的探测延迟口径、切换时会话恢复体验、目标端入端列表在探测期间是否零抖动、P2P 承载上的切换，都需要修复包在两台真机上运行后以日志确认（关注 `paired device transport probe` / `transport switched` / `transport stuck`）。
+
+### 2026-12-27：探测测量挂起与无组播接口 mDNS 告警（修复）
+
+- **现象**：两端装 4.2.8-a.3 运行 40+ 分钟，无任何 `paired device transport probe` 日志，Host 无探测用新建连接（自动切换完全没工作）；同时行渊每轮 5 s 轮询报 `[paired-devices][lan] interface unavailable { code: 'ENKEYREJECTED', errno: -126, syscall: 'send', address: '224.0.0.251', port: 5353 }`。
+- **根因 1（探测）**：`packages/desktop/src/host/pairedDeviceConnection.ts` 的 `measureProbeRtt` 把 `stream.off` 取成独立 const 再调用（`off("data", onData)`），丢失 `this` → 收到 `probe-ack` 后在 `finish()` 里抛 `Cannot read properties of undefined (reading '_readableState')`，`resolve(result)` 永远执行不到；被 `onData` 的 try/catch 吞掉后 `settled` 已为 true 不再重入，Promise 永不 settle，`transportProbeInFlight` 恒为 true，此后每轮直接 return。既有测试只覆盖目标端 acceptor 回显与纯决策，漏了发起端测量。
+- **根因 2（mDNS）**：`packages/desktop/src/main/paired-devices/lanDiscovery.ts` 的 `availableInterfaces()` 把点对点虚拟网卡也交给 Bonjour（原逻辑只降 priority）。逐网卡向 `224.0.0.251:5353` 组播实测：物理/桥接接口正常，仅 WireGuard 接口 `zhongshudian`（`10.9.0.6/32`，AllowedIPs 仅 `10.9.0.0/24`）返回 `errno 126 ENKEYREJECTED`。
+- **修复**：① `measureProbeRtt` 改为在 `stream` 上调用移除方法（保留 `this`），`stream.write` 同步异常也转为失败结果；导出该函数供发起端测试。② `availableInterfaces()` 过滤掉 `/32` 点对点与 `00:00:00:00:00:00` 接口，去掉已无作用的 priority 排序字段。属焚诀筛选问题，不改 WireGuard 配置。
+- **测试**：新增 [pairedDeviceProbeRtt.test.ts](../../packages/desktop/test/pairedDeviceProbeRtt.test.ts)（真实 TCP socket：对接 acceptor 的 probe → probe-ack 成功并测得 rtt；目标端不回包超时；目标端关流按 closed 失败；目标端回拒绝帧按 unexpectedFrame 失败），已登记 `scripts/engineering-test-files.json`。
 
 ### 2026-12-27：本地记录缺 `productId` 的旧配对在 P2P 版本后互相拒绝（修复）
 

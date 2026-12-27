@@ -602,7 +602,11 @@ export async function probePairedDeviceTransport(
 
 type ProbeMeasurement = { ok: true; rttMs: number } | { ok: false; error: string };
 
-async function measureProbeRtt(stream: ByteStream): Promise<ProbeMeasurement> {
+/** 导出给工程测试复现真实 TCP 流的发起端测量（本轮回归：移除监听丢 this 导致 Promise 永不落定）。 */
+export async function measureProbeRtt(
+  stream: ByteStream,
+  timeoutMs: number = PROBE_TIMEOUT_MS,
+): Promise<ProbeMeasurement> {
   return new Promise((resolve) => {
     const nonce = randomUUID();
     let settled = false;
@@ -610,14 +614,17 @@ async function measureProbeRtt(stream: ByteStream): Promise<ProbeMeasurement> {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      // ByteStream.off 的形参按 data 事件声明，error/close 监听器只能绕过签名移除。
+      // 根因：曾把 stream.off 取成独立函数再调用，丢失 this 后在 Readable 内部访问
+      // this._readableState 抛 TypeError；resolve 执行不到且 settled 已置位，Promise 永不落定，
+      // 调用方 transportProbeInFlight 永远为 true。ByteStream.off 的形参只按 data 事件声明，
+      // error/close 监听器只能绕过签名移除，但必须带着 stream 调用。
       const off = stream.off as unknown as (
         event: string,
         listener: (...args: never[]) => void,
       ) => void;
-      off("data", onData);
-      off("error", onError);
-      off("close", onClose);
+      off.call(stream, "data", onData);
+      off.call(stream, "error", onError);
+      off.call(stream, "close", onClose);
       resolve(result);
     };
     const decoder = createFrameDecoder((raw) => {
@@ -638,7 +645,7 @@ async function measureProbeRtt(stream: ByteStream): Promise<ProbeMeasurement> {
     const onClose = (): void => finish({ ok: false, error: "paired-device.probe.closed" });
     const timer = setTimeout(
       () => finish({ ok: false, error: "paired-device.probe.timeout" }),
-      PROBE_TIMEOUT_MS,
+      timeoutMs,
     );
     timer.unref?.();
     stream.on("data", onData);
@@ -646,6 +653,10 @@ async function measureProbeRtt(stream: ByteStream): Promise<ProbeMeasurement> {
     stream.on("close", onClose);
     stream.setNoDelay();
     const started = performance.now();
-    stream.write(encodeFrame({ type: "probe", nonce }));
+    try {
+      stream.write(encodeFrame({ type: "probe", nonce }));
+    } catch (error) {
+      finish({ ok: false, error: error instanceof Error ? error.message : String(error) });
+    }
   });
 }

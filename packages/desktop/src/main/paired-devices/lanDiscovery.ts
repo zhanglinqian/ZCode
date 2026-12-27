@@ -19,8 +19,8 @@ const SERVICE_TYPE = IS_FENJUE ? "fenjue-paired" : "zcode-paired";
 const HOST_PREFIX = IS_FENJUE ? "fenjue" : "zcode";
 const PRODUCT_ID = IS_FENJUE ? "fenjue" : "zcode";
 const INTERFACE_REFRESH_MS = 5_000;
-type LanInterface = { address: string; netmask: string; priority: number };
-type Candidate = { device: DiscoveredPairedDevice; priority: number };
+type LanInterface = { address: string; netmask: string };
+type Candidate = { device: DiscoveredPairedDevice };
 
 function ipv4Number(address: string): number {
   return address.split(".").reduce((value, octet) => (value << 8) | Number(octet), 0);
@@ -36,13 +36,15 @@ function availableInterfaces(): LanInterface[] {
     .flatMap((addresses) => addresses ?? [])
     .filter(
       (entry) =>
-        entry.family === "IPv4" && !entry.internal && !entry.address.startsWith("169.254."),
+        entry.family === "IPv4" &&
+        !entry.internal &&
+        !entry.address.startsWith("169.254.") &&
+        // 根因：/32 点对点接口（如 WireGuard）与无链路层地址的虚拟网卡不承载组播，
+        // 交给 Bonjour 后每次轮询都报 interface unavailable（向 224.0.0.251 发送返回 errno 126）。
+        entry.netmask !== "255.255.255.255" &&
+        entry.mac !== "00:00:00:00:00:00",
     )
-    .map((entry) => ({
-      address: entry.address,
-      netmask: entry.netmask,
-      priority: entry.netmask === "255.255.255.255" || entry.mac === "00:00:00:00:00:00" ? 1 : 0,
-    }));
+    .map((entry) => ({ address: entry.address, netmask: entry.netmask }));
 }
 
 /** Main 唯一持有接口实例与候选投影，不依赖默认组播路由，不承载连接或会话业务状态。 */
@@ -59,8 +61,8 @@ export function createLanDiscovery(deps: {
 
   const list = (): DiscoveredPairedDevice[] => {
     const devices = new Map<string, DiscoveredPairedDevice>();
-    const ordered = [...candidates.values()].sort(
-      (a, b) => a.priority - b.priority || a.device.host.localeCompare(b.device.host),
+    const ordered = [...candidates.values()].sort((a, b) =>
+      a.device.host.localeCompare(b.device.host),
     );
     for (const candidate of ordered) {
       if (!devices.has(candidate.device.deviceId))
@@ -123,7 +125,6 @@ export function createLanDiscovery(deps: {
             host,
             port: service.port,
           },
-          priority: local.priority,
         });
       }
       emitChanged();
