@@ -16,7 +16,7 @@ import {
   type ServerRemoteInfo,
   type ServerConnectOptions,
 } from "@zcode/shared";
-import { isPairedDeviceServerTarget } from "@zcode/shared/paired-devices";
+import { isPairedDeviceServerTarget, PAIRED_WSL_URL_SCHEME } from "@zcode/shared/paired-devices";
 import type { DesktopPairedWslContract, PairedWslConnection } from "./contract.js";
 
 const channels = new Set<string>([
@@ -231,7 +231,12 @@ export function createPairedWslProjection(
         if (host.target?.kind !== "wsl" || result.hosts.some((h) => h.id === host.id)) continue;
         const id = serverId(host);
         if (!id) continue;
-        const url = "paired-wsl://" + encodeURIComponent(parent.id) + "/" + encodeURIComponent(id);
+        const url =
+          PAIRED_WSL_URL_SCHEME +
+          "//" +
+          encodeURIComponent(parent.id) +
+          "/" +
+          encodeURIComponent(id);
         const target = { kind: "server" as const, serverId: id, url, name: host.target.distro };
         let route = routes.get(url);
         if (route && (route.transport !== transport || route.generation !== generation)) {

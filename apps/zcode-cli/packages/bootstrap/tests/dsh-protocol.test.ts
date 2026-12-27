@@ -337,3 +337,16 @@ it("CUA 仅接受明确的连接授权，拒绝未知或永久授权", async () 
   expect(choice("Always allow")).toBeUndefined();
   expect(choice("unknown")).toBeUndefined();
 });
+
+it("DSH ACP CUA relay 在 Windows 受管运行时启用且使用命名管道地址", async () => {
+  const { dshCuaRelayAddress } = await import("../src/codex-engine/dsh-cua.js");
+  const { shouldAttachDshCuaRelay } = await import("../src/codex-engine/dsh-acp.js");
+  expect(shouldAttachDshCuaRelay("win32", "C:\\Fen Jue Tools")).toBe(true);
+  expect(shouldAttachDshCuaRelay("darwin", "/Applications/Fen Jue Tools")).toBe(true);
+  expect(shouldAttachDshCuaRelay("linux", "/opt/tools")).toBe(false);
+  expect(shouldAttachDshCuaRelay("win32", "")).toBe(false);
+  expect(dshCuaRelayAddress("win32", "test-id")).toBe("\\\\.\\pipe\\fenjue-cua-test-id");
+  expect(dshCuaRelayAddress("darwin", "test-id", "/tmp/fenjue-cua-test-id")).toBe(
+    "/tmp/fenjue-cua-test-id/mcp.sock",
+  );
+});

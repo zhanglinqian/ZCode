@@ -11,6 +11,10 @@ import type { Rpc } from "./app-server.js";
 import { projectCodexToolOutput } from "./output.js";
 import { desktopDsh } from "./dsh-manager.js";
 
+export function shouldAttachDshCuaRelay(platform: NodeJS.Platform, toolsRoot?: string) {
+  return (platform === "darwin" || platform === "win32") && Boolean(toolsRoot);
+}
+
 export function dshDataHome(value = process.env.DSH_HOME) {
   const directory = value?.trim() || join(homedir(), ".dsh");
   if (!isAbsolute(directory)) throw Error("DSH_HOME must be absolute");
@@ -167,10 +171,12 @@ export async function* streamDsh(
           method: "session/new",
           params: {
             cwd,
-            mcpServers:
-              process.platform === "darwin" && process.env.ZCODE_FENJUE_TOOLS_ROOT
-                ? [await cuaServer(node, entry, dataHome, signal, approve)]
-                : [],
+            mcpServers: shouldAttachDshCuaRelay(
+              process.platform,
+              process.env.ZCODE_FENJUE_TOOLS_ROOT,
+            )
+              ? [await cuaServer(node, entry, dataHome, signal, approve)]
+              : [],
           },
         });
       } else if (expected === 2) {

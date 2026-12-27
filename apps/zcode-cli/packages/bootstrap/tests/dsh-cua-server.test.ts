@@ -43,6 +43,36 @@ it("非焚诀身份不注入 DSH cua-mcp", async () => {
   expect(await resolveDshCuaMcpServers()).toEqual({});
 });
 
+it("Windows 使用受限系统 PATH 并生成会话隔离的官方 MCP 配置", async () => {
+  const { createDshCuaMcpServerConfig, isDshCuaMcpPlatform } = await importResolver();
+  const home = await mkdtemp(join(tmpdir(), "dsh-cua-env-"));
+  vi.stubEnv("DSH_HOME", join(home, ".dsh"));
+  try {
+    expect(isDshCuaMcpPlatform("win32")).toBe(true);
+    expect(isDshCuaMcpPlatform("linux")).toBe(false);
+    expect(
+      createDshCuaMcpServerConfig("C:\\node.exe", "C:\\dsh\\bin.js", "win32"),
+    ).toMatchObject({
+      type: "stdio",
+      command: "C:\\node.exe",
+      args: ["C:\\dsh\\bin.js", "--profile", "cua-mcp"],
+      isolation: "session",
+      env: {
+        DSH_CUA_CONSENT: "elicit",
+        DSH_HOME: join(home, ".dsh"),
+        PATH: "C:\\Windows\\System32",
+        SystemRoot: "C:\\Windows",
+      },
+    });
+    expect(
+      createDshCuaMcpServerConfig("/node", "/dsh/bin.js", "darwin").env?.PATH,
+    ).toBe("/usr/bin:/bin");
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 darwinOnly("焚诀身份下受管 DSH 就绪才注入 fenjue_dsh_cua，且不被退役过滤丢弃", async () => {
   const base = await mkdtemp(join(tmpdir(), "dsh-cua-server-"));
   vi.stubEnv("ZCODE_FENJUE_IDENTITY", "1");

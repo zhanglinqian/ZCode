@@ -242,6 +242,8 @@ export type DeviceSessionDataFrame = z.infer<typeof deviceSessionDataFrameSchema
  */
 export const PAIRED_DEVICE_SERVER_ID_PREFIX = "paired-device-";
 export const PAIRED_DEVICE_URL_SCHEME = "paired-device:";
+/** 配对设备投影出来的 WSL Source 目标 URL 方案（见 host/paired-wsl）。 */
+export const PAIRED_WSL_URL_SCHEME = "paired-wsl:";
 /** 配对目标 URL 里用这个主机名表示「经中枢殿中继到达」，不对应任何真实地址。 */
 export const PAIRED_DEVICE_RELAY_HOST = "relay";
 
@@ -281,6 +283,20 @@ export function parsePairedDeviceServerTarget(
 /** 该远程目标是否是配对设备。配对设备的模型配置归它自己，控制端不向它下发 Provider Provisioning。 */
 export function isPairedDeviceServerTarget(target: RemoteTarget | undefined): boolean {
   return target?.kind === "server" && parsePairedDeviceServerTarget(target) !== null;
+}
+
+/**
+ * 控制端不得向配对设备及其投影出来的 WSL Source 下发 Provider Provisioning（docs/paired-devices §3.7）。
+ * 配对 WSL 目标保留 Ubuntu Source 的 serverId（UUID）与 `paired-wsl://` URL，不能用
+ * `isPairedDeviceServerTarget` 判定；该函数还承担侧栏 host 分类等语义，这里只在配置下发处单独排除。
+ */
+export function isPairedDeviceProvisioningExcludedTarget(
+  target: RemoteTarget | undefined,
+): boolean {
+  if (isPairedDeviceServerTarget(target)) return true;
+  return (
+    target?.kind === "server" && target.url.trim().toLowerCase().startsWith(PAIRED_WSL_URL_SCHEME)
+  );
 }
 
 /**

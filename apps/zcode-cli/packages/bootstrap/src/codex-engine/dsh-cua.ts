@@ -3,7 +3,8 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:net";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
+import { join, win32 } from "node:path";
 import { createInterface } from "node:readline";
 import type { Rpc } from "./app-server.js";
 
@@ -13,6 +14,12 @@ const socket = require("node:net").connect(process.argv[1]);
 process.stdin.pipe(socket).pipe(process.stdout);
 socket.on("close", () => process.stdin.pause());
 `;
+
+export function dshCuaRelayAddress(platform: NodeJS.Platform, id: string, directory?: string) {
+  if (platform === "win32") return `\\\\.\\pipe\\fenjue-cua-${id}`;
+  if (!directory) throw Error("A temporary directory is required for the CUA relay");
+  return join(directory, "mcp.sock");
+}
 
 export function consentChoice(params: Rpc["params"]) {
   const labels = params?.requestedSchema?.properties?.decision?.enum;
@@ -40,18 +47,24 @@ export async function cuaServer(
   signal: AbortSignal,
   approve: (msg: Rpc, signal: AbortSignal) => Promise<boolean>,
 ) {
-  const directory = await mkdtemp("/private/tmp/fenjue-cua-");
-  const path = directory + "/mcp.sock";
+  const platform = process.platform;
+  const directory = platform === "win32" ? undefined : await mkdtemp(join(tmpdir(), "fenjue-cua-"));
+  const path = dshCuaRelayAddress(platform, randomUUID(), directory);
   // 同一 ACP 回合会再次连接，监听器随回合释放，每条连接单独持有授权。
   const server = createServer((socket) => {
     const stop = new AbortController();
     const child = spawn(node, [entry, "cua-mcp"], {
       cwd: homedir(),
+      windowsHide: platform === "win32",
       env: {
         HOME: homedir(),
+        ...(platform === "win32" ? { USERPROFILE: homedir(), SystemRoot: process.env.SystemRoot } : {}),
         DSH_HOME: dataHome,
         DSH_CUA_CONSENT: "elicit",
-        PATH: "/usr/bin:/bin",
+        PATH:
+          platform === "win32"
+            ? win32.join(process.env.SystemRoot || "C:\\Windows", "System32")
+            : "/usr/bin:/bin",
       },
     });
     const close = () => {
@@ -104,7 +117,7 @@ export async function cuaServer(
             params: {
               itemId: "cua-" + randomUUID(),
               title: "DeepSeek Computer Use",
-              reason: "Mac 电脑控制 · " + choice + "\n" + params?.message,
+              reason: "本机电脑控制 · " + choice + "\n" + params?.message,
             },
           },
           current,
@@ -124,7 +137,7 @@ export async function cuaServer(
     });
   });
   server.once("close", () => {
-    void rmdir(directory).catch(() => {});
+    if (directory) void rmdir(directory).catch(() => {});
   });
   server.listen(path);
   try {

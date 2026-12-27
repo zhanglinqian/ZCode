@@ -194,6 +194,7 @@
   "packages/shared/test/sourceServerProductIsolation.test.ts",
   "packages/shared/test/v4VisibleSlashCommand.test.ts",
   "packages/shared/test/pairedDeviceP2PRelay.test.ts",
+  "packages/shared/test/pairedDeviceProvisioningTarget.test.ts",
   "packages/services/test/zcodeStorageStartupGate.test.ts",
   "packages/desktop/test/pairedDevicesMultiPeer.test.ts",
   "packages/desktop/test/pairedDeviceProductGate.test.ts",
