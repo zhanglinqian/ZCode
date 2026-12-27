@@ -39,7 +39,7 @@
 
 ## 3.6 设备切换器（侧栏顶部下拉）
 
-选中配对 Windows 时，设备视图还应包含它登记的 WSL 项目。目标桌面拥有入口、删除态和连接，Ubuntu Source 拥有项目、任务和运行时。控制端仅在配对连接存活期间投影这些入口，保留 Source 的 serverId、workspaceIdentity 和独立 logical session。只转发一跳，禁止返回其他配对设备、凭据和配置下发通道。旧目标不支持该投影时仍显示其本机项目。离线时使用入口缓存，身份冲突、成员移除或连接失效时禁止回退到 Windows 或 Mac 执行。
+选中配对 Windows 时，设备视图还应包含它登记的 WSL 项目。目标桌面拥有入口、删除态和连接，Ubuntu Source 拥有项目、任务和运行时。控制端仅在配对连接存活期间投影这些入口，保留 Source 的 serverId、workspaceIdentity 和独立 logical session。只转发一跳，禁止返回其他配对设备、凭据和配置下发通道。旧目标不支持该投影时仍显示其本机项目。离线时使用入口缓存，身份冲突、成员移除或连接失效时禁止回退到 Windows 或 Mac 执行。配对 WSL 目标（`paired-wsl://<父设备 hostId>/<Ubuntu sourceId>`）同样不登记控制端 Provider Provisioning：模型配置归所属配对设备，由它自己的 Host 同步给 Ubuntu Source。
 
 ```mermaid
 sequenceDiagram
@@ -566,6 +566,15 @@ hello 已接收但连接尚未返回给 owner 的阶段，流仍可能关闭（�
 
 ## 8. 验证状态
 
+### 2026-12-27：配对 Windows 的 WSL 项目被 Provider Provisioning 拦住（修复）
+
+- **现象**：Mac 选中 ROG-9 后，侧栏能看到投影出的 `desktop`（Ubuntu）项目，但显示「暂无任务」，打开时弹出 `Provider Provisioning 首次同步失败 (failed; target-call-failed)`；日志随后大量 `project.readTree FAIL project.host-offline`（a.3 12:05 与 a.4 12:18 均复现）。
+- **根因**：配对 WSL 投影目标是 `{ kind: "server", url: "paired-wsl://<父设备 hostId>/<Ubuntu sourceId>", serverId: "<Ubuntu sourceId>" }`（保留 Ubuntu Source 的 UUID 身份）。`desktopRemoteSessions.ts` 的 `connect` / `reconnect` 用 `isPairedDeviceServerTarget(target)` 跳过配对目标的 Provider Provisioning 登记，但该函数只识别 `paired-device://`，`paired-wsl://` 返回 false，于是仍登记并等待 `initialSync`；首次同步打到配对 WSL 隧道（`exposePairedWsl` 的 channel 白名单不含 `ProviderProvisioningTarget`）被拒，映射为 `target-call-failed`，触发 `connect-remote` 发布屏障失败并立刻销毁刚 `remote-connected` 的 session（日志显示失败前 `project.readTree OK (150.4ms)`，数据通路本身正常）。`acceptPreparedProjectWorkspace` 另有一处无条件登记，同一路径同样会失败。
+- **修复**：`packages/shared/src/paired-devices/session.ts` 新增 `PAIRED_WSL_URL_SCHEME` 与 `isPairedDeviceProvisioningExcludedTarget`（同时覆盖 `paired-device://` 与 `paired-wsl://`；不改 `isPairedDeviceServerTarget` 的既有语义，侧栏 host 分类与 WSL 父设备筛选不受影响）；`desktopRemoteSessions.ts` 三处 Provider Provisioning 登记点统一用它排除。`paired-wsl/index.ts` 构造 URL 改用共享 scheme 常量。
+- **设计归属**：配对 WSL 项目的模型配置归所属配对设备（§3.7），由该设备自己的 Host 同步给 Ubuntu Source；控制端不向其下发 Provider Provisioning。
+- **测试**：新增 `packages/shared/test/pairedDeviceProvisioningTarget.test.ts`（配对设备与配对 WSL 目标排除，普通 server / wsl / ssh 不排除；并锁定 `isPairedDeviceServerTarget` 对 `paired-wsl://` 仍为 false，防止误改 UI 语义），登记 `scripts/engineering-test-files.json`。
+- **未验**：真机复验需两端安装修复包后选中 ROG-9 → 打开 `desktop`（Ubuntu）项目，确认任务列表恢复、可新建对话、无 `Provider Provisioning 首次同步失败` toast、无 `project.host-offline` 循环；`acceptPreparedProjectWorkspace`（web remote / 手机导航路径）本次日志未走到，仅代码层一致修复。
+
 ### 2026-12-27：周期探测与传输自动切换
 
 - **范围**：§4「周期探测与切换」全部 6 条；新增探测帧（`probe` / `probe-ack`）、`probePairedDeviceTransport`、`connectPairedDevice({ transport })`（指定承载失败不降级）、纯决策 `chooseDesiredTransport`、Host 配对分支的 5 分钟定时器与 `switchPairedTransport`。
@@ -825,7 +834,7 @@ go vet services/device-relay/main.go services/device-relay/stun.go services/devi
 | 两端零消息 | 目标端 Main 的 `MessagePortMain` 没有 `start()`，Host 发来的初始化一直排队 | 创建后立即 `start()` |
 | 目标端收不到 Host 消息 | Host 侧端口包装只接受 `Uint8Array`，转发时发的是 `ArrayBuffer` | 发 `Uint8Array.from(...)` |
 | 控制端解出 6 字节的「消息」 | 对端 Host 在端口上用的是 `MessagePortProtocol`（消息自带边界、无帧头），控制端却用 `SocketProtocol`（13 字节帧头）去读；流控控制对象也被当成字节 | 控制端改为 `MessagePortLike` 适配器 + `MessagePortProtocol`；传输层增加 `control` 帧承载流控对象 |
-| 连接报「Provider Provisioning 首次同步失败」 | 控制端连上后向对端下发模型配置，目标端按设计拒绝 | 配对设备不登记 Provider Provisioning（`isPairedDeviceServerTarget`） |
+| 连接报「Provider Provisioning 首次同步失败」 | 控制端连上后向对端下发模型配置，目标端按设计拒绝；配对 Windows 投影出来的 WSL 项目（`paired-wsl://`）曾因只按 `paired-device://` 判定而漏过跳过逻辑 | 配对设备与配对 WSL 目标均不登记 Provider Provisioning（`isPairedDeviceProvisioningExcludedTarget`，2026-12-27） |
 | 测试实例的设备信息接口永久挂起 | 临时签名的应用访问 macOS 钥匙串被系统弹窗挡住 | 测试实例设 `ZCODE_CREDENTIAL_SECRET_FILE` |
 | 改名/撤销返回成功但列表不变 | 每个调用点各建了一份带缓存的「配对设备目录」，写入与读取落在不同缓存 | 改为进程内单例（`createPairedDeviceStore`） |
 | 中继鉴权总是失败 | 服务端解析 Ed25519 SPKI 公钥的 DER 偏移写错 | 逐字节比对固定的 12 字节前缀 |

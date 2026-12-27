@@ -134,7 +134,7 @@ export function ComputerUseSection({
 
   // 焚诀：电脑控制后端是官方 DSH cua-mcp（documents/方案设计/电脑控制DSH后端替换方案.md），
   // 开关打开但受管 DSH 未装时给出「先安装 DeepSeek Harness」提示，不自动下载。
-  const fenjueDshCuaBackend = ZCODE_PRODUCT_FLAVOR === "fenjue" && supportsLocalMacWorkspace;
+  const fenjueDshCuaBackend = ZCODE_PRODUCT_FLAVOR === "fenjue" && supportsComputerUseSettings;
   const [dshInstalled, setDshInstalled] = useState<boolean | null>(null);
   useEffect(() => {
     if (!fenjueDshCuaBackend || !cuaEnabled) return;
@@ -153,14 +153,14 @@ export function ComputerUseSection({
       cancelled = true;
     };
   }, [fenjueDshCuaBackend, cuaEnabled, services.zcodeTaskService]);
-  // 焚诀：两行权限查 DSH Computer Use.app（CLI 的 dshCuaPermission 实测 helper 的 TCC 位），
-  // 不查旧 ZCode Helper（占位包恒不可用）。挂载与窗口重获焦点各查一次，失败保持「未知」。
+  // 焚诀 macOS：两行权限查 DSH Computer Use.app 的 TCC 状态；Windows provider 没有 TCC 查询，不能走此路径。
   const [dshPermission, setDshPermission] = useState<{
     accessibility: "granted" | "denied";
     screenRecording: "granted" | "denied";
   } | null>(null);
   useEffect(() => {
-    if (!fenjueDshCuaBackend || !cuaEnabled || dshInstalled !== true) return;
+    if (!fenjueDshCuaBackend || !supportsLocalMacWorkspace || !cuaEnabled || dshInstalled !== true)
+      return;
     let cancelled = false;
     const read = () => {
       void services.zcodeTaskService
@@ -186,7 +186,13 @@ export function ComputerUseSection({
       cancelled = true;
       window.removeEventListener("focus", read);
     };
-  }, [fenjueDshCuaBackend, cuaEnabled, dshInstalled, services.zcodeTaskService]);
+  }, [
+    fenjueDshCuaBackend,
+    supportsLocalMacWorkspace,
+    cuaEnabled,
+    dshInstalled,
+    services.zcodeTaskService,
+  ]);
 
   const initRef = useRef(false);
   useEffect(() => {
@@ -428,7 +434,7 @@ export function ComputerUseSection({
       // 焚诀：权限归属于 DSH Computer Use.app，ZCode 的 onboarding 链会安装/校验并拖拽 ZCode Helper，
       // 不适用；直接打开系统设置对应面板，用户在其中给 DSH Computer Use.app 授权（与 desktop main
       // packages/desktop/src/main/cuaAccessibilitySettings.ts:24-27 的设置 URL 同源）。
-      if (fenjueDshCuaBackend) {
+      if (fenjueDshCuaBackend && supportsLocalMacWorkspace) {
         try {
           platform.openExternal(
             initialPermission === "accessibility"
@@ -595,6 +601,7 @@ export function ComputerUseSection({
       applyPendingGrant,
       refresh,
       fenjueDshCuaBackend,
+      supportsLocalMacWorkspace,
     ],
   );
 

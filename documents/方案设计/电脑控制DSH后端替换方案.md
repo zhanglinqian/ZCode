@@ -1,7 +1,7 @@
 # 电脑控制（CUA）后端替换为 DeepSeek Harness cua-mcp 方案
 
 - 日期：2026-12-23
-- 状态：已评审，实施中
+- 状态：已评审，Windows 接入代码已实现；集成与真机验收未完成
 - 关联：`documents/方案设计/电脑控制自研实现方案.md`（自研路线，未实施）、`documents/方案设计/焚诀统一执行引擎管理施工方案.md`（DSH 受管安装 P6）、`docs/desktop/computer-use-producer-detection.md`（占位判定）
 
 ## 1. 背景与目标
@@ -20,8 +20,9 @@
 - 接入缝：`dynamic-mcp-config.ts` 的 prepare 已有 `computerUse` 门（`runtimeFeatures.computerUse`，来源 = CUA 插件启用，`plugin-runtime-features.ts`）。
 - 配置过滤 `isRetiredCuaMcpServer`（`mcp-config.ts`）会丢弃名为 `computer-use` / zcode-cua 形态的 stdio server → 新 server 命名与命令必须避开这些特征。
 - 受管 DSH 安装复用 P6：`desktopDsh()`（`codex-engine/dsh-manager.ts`，含受管 Node sha256 校验）；`DSH_HOME` 沿用 `dshDataHome()`（默认 `~/.dsh`），使官方授权存储 `cua_permissions_*.json` 跨会话持久。
-- cua-mcp 只有 darwin/win32 provider；Linux/WASL 工具返回 `NO_PROVIDER` → 注入条件限 darwin。
-- macOS Helper 需辅助功能 + 屏幕录制权限，按官方流程授予；焚诀不代授、不重签、不自动批准。
+- cua-mcp 有 darwin 与 Windows x64 provider；Linux/WASL 工具返回 `NO_PROVIDER`。Windows 包通过审核快照 `@deepseek-ai/dsh-cua-windows` 提供官方 provider，注入仍限焚诀本机 darwin/win32。
+- macOS Helper 需辅助功能 + 屏幕录制权限，按官方流程授予；焚诀不代授、不重签、不自动批准。Windows 没有 TCC 权限开关：provider 自身报告会话锁定与捕获能力，应用访问仍由 DSH elicitation 授权；焚诀不把这些状态映射成 macOS 权限行。
+- DSH ACP 与 app-server MCP 是两条独立接入链。ACP 的 CUA relay 在 Windows 使用命名管道与 `%SystemRoot%\\System32` 受限 PATH；macOS 继续使用 Unix domain socket 与 `/usr/bin:/bin`。两条链都使用同一受管 DSH selection、逐次 elicitation 和会话隔离。
 
 ## 3. 设计决策（已拍板）
 
@@ -41,11 +42,18 @@
   └→ plugins.enabledPlugins[computer-use@zcode-plugins-official]（不变）
        └→ runtimeFeatures.computerUse（不变，plugin-runtime-features.ts）
 
-app 启动（create-app.ts）
-  computerUse && darwin && 焚诀身份
+app-server MCP 启动（create-app.ts）
+  computerUse && (darwin || win32) && 焚诀身份
     → resolveDshCuaMcpServers()：desktopDsh().runtime() 就绪？
         ├─ 是 → { fenjue_dsh_cua: stdio config } → dynamic-mcp-config prepare 并入 builtInServers
         └─ 否（未装/损坏/Node 不兼容）→ {}，记 warn，不阻断其他 MCP
+
+DSH ACP 回合（dsh-acp.ts）
+  焚诀工具根 && (darwin || win32)
+    → session/new 携带 cuaServer relay
+        ├─ macOS：Unix domain socket
+        └─ Windows：命名管道
+  relay 按连接启动官方 cua-mcp；会话取消/退出时关闭连接、子进程与监听端
 
 模型回合
   mcp__fenjue_dsh_cua__cua_get_api_reference（官方 instructions 引导先调）
@@ -61,29 +69,32 @@ app 启动（create-app.ts）
 
 | 文件 | 改动 |
 | --- | --- |
-| `apps/zcode-cli/packages/bootstrap/src/codex-engine/dsh-cua-server.ts` | 新增：`resolveDshCuaMcpServers()`（darwin+焚诀+受管 DSH 就绪时返回 `fenjue_dsh_cua` stdio 配置；env 仅 `DSH_CUA_CONSENT=elicit`、`DSH_HOME`、收窄 PATH；`isolation:"session"`；不传 DEEPSEEK_API_KEY） |
+| `apps/zcode-cli/packages/bootstrap/src/codex-engine/dsh-cua-server.ts` | `resolveDshCuaMcpServers()` 在 darwin/win32 + 焚诀 + 受管 DSH 就绪时返回 `fenjue_dsh_cua` stdio 配置；env 仅 `DSH_CUA_CONSENT=elicit`、`DSH_HOME`、平台受限 PATH；`isolation:"session"`；不传 DEEPSEEK_API_KEY |
+| `apps/zcode-cli/packages/bootstrap/src/codex-engine/dsh-cua.ts` / `dsh-acp.ts` | ACP relay 在 darwin 使用 Unix domain socket、Windows 使用命名管道；平台受限 PATH；授权文案不再假定 Mac |
 | `apps/zcode-cli/packages/bootstrap/src/codex-engine/index.ts` | 导出新函数 |
 | `apps/zcode-cli/packages/bootstrap/src/app/create-app.ts` | 装配：`computerUse` 时解析一次并传入；`pluginSkillRoots` 过滤 CUA 插件技能根（焚诀身份） |
 | `apps/zcode-cli/packages/bootstrap/src/app/dynamic-mcp-config.ts` | 输入 `dshCuaServers`，prepare 内并入 builtInServers |
 | `apps/zcode-cli/packages/bootstrap/src/app/dynamic-skill-catalog.ts` | `excludedPluginIds` 焚诀身份下追加 `OFFICIAL_CUA_PLUGIN_ID`（沿用 visualize 过滤先例） |
-| `packages/ui/src/settings/ComputerUseSection.tsx` + i18n | darwin+本机+开关打开+DSH 未装时显示「需先安装 DeepSeek Harness」提示与跳转 |
+| `packages/ui/src/settings/ComputerUseSection.tsx` + i18n | 本机 darwin/win32 + 开关打开 + DSH 未装时显示「需先安装 DeepSeek Harness」提示；仅 macOS 查询 TCC 并跳转系统设置 |
 
 上游文件接入原因：`dynamic-mcp-config.ts` / `create-app.ts` / `dynamic-skill-catalog.ts` 无可复用的扩展点，改动均为小条件分支；`ZCODE_PRODUCT_FLAVOR` 门控保证上游环境自动退回原行为。
 
 ## 6. 验收场景
 
 1. 焚诀 mac（打包版）安装受管 DSH → 开「电脑控制」→ 新会话让模型截屏：工具级审批卡出现 → 应用授权 elicitation 卡（官方选项文案）→ 截图以 inline image 返回。
-2. 只读能力（listApps/getWindows/AX/截图）通过；**写操作（点击/键盘）为独立验收项，首轮不验**。
-3. 未装 DSH：开关打开不注入 server，设置页提示可见；其他 MCP 不受影响。
-4. 关闭开关：`fenjue_dsh_cua` 不出现在 MCP 列表。
-5. `isRetiredCuaMcpServer` 不过滤 `fenjue_dsh_cua`；`ZCODE_PRODUCT_FLAVOR !== "fenjue"`（上游 ZCode）行为与之前完全一致。
+2. 焚诀 Windows x64（打包版）安装受管 Node 26.15.1 与 DSH → app-server MCP、DSH ACP 两种引擎均能启动官方 Windows provider；elicitation 授权卡中文展示、原始 decision 值正常回传。
+3. macOS 与 Windows 的只读能力（应用/窗口枚举、窗口 AX、截图）分别通过；**写操作（点击/键盘）为独立验收项，首轮不验**。Windows 同时记录锁屏、捕获不可用等 provider 原生状态，不把它们显示成 TCC 权限状态。
+4. 未装 DSH：开关打开不注入 server，设置页提示可见；其他 MCP 不受影响。
+5. 关闭开关：`fenjue_dsh_cua` 不出现在 MCP 列表。
+6. `isRetiredCuaMcpServer` 不过滤 `fenjue_dsh_cua`；`ZCODE_PRODUCT_FLAVOR !== "fenjue"`（上游 ZCode）行为与之前完全一致。
 
 ## 7. 风险与边界
 
 - cua-mcp 无 `cuaInputPreference` 时授权表单无 30s 超时（官方行为）：ZCode 侧 elicitation 端口有自身超时/取消语义，超时/取消映射为 decline/cancel（`consent.ts`：decline → 拒绝本次请求）。
 - 插件技能屏蔽只影响会话 skill 目录；设置页插件技能计数展示（skillsService 路径）不受影响。
 - runtimeFeatures 与 DSH 探测均在 app 启动时解析：会话中途切换开关需重启会话生效（与现有 node_repl CUA broker 注入一致）。
-- Windows/Linux：不注入；cua-mcp 无 provider，官方工具亦返回 `NO_PROVIDER`。
+- Windows x64：使用官方 Windows provider；provider 无法启动、会话锁定或 Windows Graphics Capture 不可用时由 DSH 自身报错/状态呈现，焚诀不伪造 TCC 授权状态。标准权限下不能操作更高完整性级别应用属于 Windows provider 边界。
+- Linux：不注入；cua-mcp 无 provider，官方工具返回 `NO_PROVIDER`。
 
 ## 8. 系统权限状态检测（2026-12-24 补充）
 
@@ -100,3 +111,11 @@ app 启动（create-app.ts）
 DSH 官方 cua-mcp 的 elicitation 请求文案固定为英文，应用授权实现还固定读取 `display.detail.en`；DSH 的界面语言不会传入 MCP elicitation。ZCode 在 `interaction-broker.ts` 收到 request 后，仅当 `serverName === "fenjue_dsh_cua"` 且 schema 是已知 DSH 授权表单时，将问题/说明/标题/选项展示名改成中文；四个英文 enum 值（`Allow for this session`、`Deny`、`Always allow`、`Always deny`）和 `Got it` 原值保留在 `enum` 中，中文仅写入 `enumNames`。因此 UI 展示中文，提交给 DSH 的 decision 仍是官方原值。普通 MCP 的 elicitation 原样通过；合成事件携带同一份中文化 payload，live 与 v4 投影一致。
 
 验收：纯函数测试覆盖四项应用授权、首次说明、原始 decision 值回传与非目标 MCP 不变；真实审批卡需重新触发验证。
+
+## 10. Windows 接入实现与 ROG-9 预检（2026-12-27）
+
+**代码实现**：`dsh-cua-server.ts` 已允许焚诀本机 darwin/win32 注入官方 MCP，使用受管 DSH、`isolation: "session"`、`DSH_CUA_CONSENT=elicit` 与平台受限 PATH；`dsh-acp.ts` / `dsh-cua.ts` 已让 Windows ACP relay 使用命名管道，macOS 保持 Unix domain socket。`ComputerUseSection.tsx` 在 Windows 显示未安装 DSH 提示，但 TCC 查询和系统设置跳转仍限定 macOS。相关 bootstrap 回归覆盖 Windows MCP 配置、工具平台门控与 relay 地址；新增 Windows-only 设置 E2E 候选。
+
+**ROG-9 预检**：在既有 mise Node 26.15.1 上按审核摘要校验后，通过 `desktopDsh().install()` 安装受管 DSH 0.3.0-rc.4，状态为 installed、generation 1。随后从 4.2.8-a.4 的受管入口直接启动 `--profile cua-mcp`：MCP 初始化与 `tools/list` 成功，返回 `cua_get_api_reference`、`cua_run_code`、`cua_reset`；只读 API reference 与 `cua.getCapabilities()` 调用成功，provider 报告 `platform: "windows"`、`sessionLocked: true`、`systemInput: false`、`keyboard: ["window"]`；`cua_run_code` 输出还提示 `File sandbox enforcement is partial on this host.`；未执行文件操作，沙箱边界没有独立验证。按官方 API reference 的锁屏规则停止操作，未调用 `listApps`、窗口/AX 或截图，也未触发应用授权。
+
+**未验收**：ROG-9 当前安装的 4.2.8-a.4 不含本次工作区的 Windows 接入代码，因此以上 provider 预检不证明 app-server MCP 或 ACP relay 已由焚诀接通。仓库 E2E 测试构建固定为 Preview 身份，相关执行引擎设置不可见，不能代替焚诀集成验收。Windows named pipe 端到端、中文 elicitation 授权卡及其 decision 回传、应用/窗口枚举、AX 与截图均待在包含本次代码的 Windows 焚诀运行环境且桌面解锁后验收；当前不能据此宣称 Windows CUA 已可用。

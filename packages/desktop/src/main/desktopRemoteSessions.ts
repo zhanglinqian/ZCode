@@ -1,5 +1,5 @@
 import { sanitizeRemoteConnectionLog, remoteConnectionFailureLogLevel } from "@zcode/shared";
-import { isPairedDeviceServerTarget } from "@zcode/shared/paired-devices";
+import { isPairedDeviceProvisioningExcludedTarget } from "@zcode/shared/paired-devices";
 /* eslint-disable max-lines -- Main 的完整薄转发契约集中维护请求与端口关联。 */
 import { randomUUID } from "node:crypto";
 import { BrowserWindow, MessageChannelMain } from "electron";
@@ -599,9 +599,9 @@ export function createRemoteWorkspaceSessionManager(options: {
     };
     routesBySessionId.set(descriptor.remoteSessionId, route);
     const environmentKey = buildRemoteEnvironmentKey(descriptor.target);
-    // 配对设备是另一台用户自己的 ZCode，模型配置归它自己；不登记 Provider Provisioning，
-    // 否则首连会被目标端按设计拒绝的下发通道卡成失败。
-    const registration = isPairedDeviceServerTarget(descriptor.target)
+    // 配对设备及其投影的 WSL Source 都是另一台用户自己的 ZCode，模型配置归它自己；
+    // 不登记 Provider Provisioning，否则首连会被目标端按设计拒绝的下发通道卡成失败。
+    const registration = isPairedDeviceProvisioningExcludedTarget(descriptor.target)
       ? undefined
       : providerProvisioningCoordinator.register(
           environmentKey,
@@ -671,7 +671,7 @@ export function createRemoteWorkspaceSessionManager(options: {
     // 配置变更由此补齐）；重连不是首连发布屏障，失败只记录 warning，不拆除已恢复的 Workspace。
     route.providerProvisioningDispose?.();
     const environmentKey = buildRemoteEnvironmentKey(descriptor.target);
-    const registration = isPairedDeviceServerTarget(descriptor.target)
+    const registration = isPairedDeviceProvisioningExcludedTarget(descriptor.target)
       ? undefined
       : providerProvisioningCoordinator.register(
           environmentKey,
@@ -1009,15 +1009,19 @@ export function createRemoteWorkspaceSessionManager(options: {
     };
     routesBySessionId.set(descriptor.remoteSessionId, route);
     const environmentKey = buildRemoteEnvironmentKey(descriptor.target);
-    const registration = providerProvisioningCoordinator.register(
-      environmentKey,
-      descriptor.remoteSessionId,
-      (trigger) =>
-        executeProviderProvisioning(child, descriptor.remoteSessionId, environmentKey, trigger),
-      descriptor.sourceServerId,
-    );
-    route.providerProvisioningDispose = registration.dispose;
-    route.providerProvisioningReady = registration.initialSync;
+    const registration = isPairedDeviceProvisioningExcludedTarget(descriptor.target)
+      ? undefined
+      : providerProvisioningCoordinator.register(
+          environmentKey,
+          descriptor.remoteSessionId,
+          (trigger) =>
+            executeProviderProvisioning(child, descriptor.remoteSessionId, environmentKey, trigger),
+          descriptor.sourceServerId,
+        );
+    if (registration) {
+      route.providerProvisioningDispose = registration.dispose;
+      route.providerProvisioningReady = registration.initialSync;
+    }
     resolveWhenReady(route, true);
   }
 
