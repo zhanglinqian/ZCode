@@ -15,11 +15,21 @@ import {
  */
 
 const STATIC_MANIFEST = "http://47.93.185.158/current/windows-x64/latest.yml";
-const MANIFEST_YAML = "version: 4.2.2\nfiles:\n  - url: http://47.93.185.158/4.2.2/windows-x64/Fen%20Jue-4.2.2-win-x64.exe\n    sha512: abc\n";
+const MANIFEST_YAML =
+  "version: 4.2.2\nfiles:\n  - url: http://47.93.185.158/4.2.2/windows-x64/Fen%20Jue-4.2.2-win-x64.exe\n    sha512: abc\n";
+
+function manifestYaml(
+  version: string,
+  fileUrl = "/release/update.exe",
+): string {
+  return `version: ${version}\nfiles:\n  - url: ${fileUrl}\n    sha512: abc\n`;
+}
 
 function createProvider(options: Record<string, unknown>) {
   const calls: { url: URL; headers: Record<string, string> }[] = [];
-  const updater = { logger: { info() {}, warn() {}, error() {}, debug() {} } } as never;
+  const updater = {
+    logger: { info() {}, warn() {}, error() {}, debug() {} },
+  } as never;
   const provider = new ManifestUpdateProvider(
     {
       endpointOrigin: "https://api.example.test",
@@ -31,7 +41,10 @@ function createProvider(options: Record<string, unknown>) {
     updater,
     { isUseMultipleRangeRequest: false } as never,
   );
-  provider.httpRequest = (async (url: URL, headers?: Record<string, string>) => {
+  provider.httpRequest = (async (
+    url: URL,
+    headers?: Record<string, string>,
+  ) => {
     calls.push({ url, headers: headers ?? {} });
     return MANIFEST_YAML;
   }) as never;
@@ -90,5 +103,149 @@ describe("更新清单请求模式", () => {
     expect(headers["X-Release-Channel"]).toBe("1");
     expect(headers["X-Device-Mid"]).toBe("device-1");
     expect(calls[0]?.url.searchParams.get("channel")).toBe("1");
+  });
+
+  it("双通道选择版本较高的预览清单并保留其下载 URL 来源", async () => {
+    const stableUrl = "https://stable.example.test/current/latest.yml";
+    const previewUrl =
+      "https://preview.example.test/current-preview/latest.yml";
+    const { provider, calls } = createProvider({
+      manifestUrl: stableUrl,
+      resolveReleaseChannels: async () => ["stable", "preview"],
+      resolveManifestUrlForChannel: (channel: string) =>
+        channel === "preview" ? previewUrl : undefined,
+    });
+    provider.httpRequest = (async (
+      url: URL,
+      headers?: Record<string, string>,
+    ) => {
+      calls.push({ url, headers: headers ?? {} });
+      return url.hostname === "preview.example.test"
+        ? manifestYaml("4.2.4-a.1")
+        : manifestYaml("4.2.3");
+    }) as never;
+
+    const info = await provider.getLatestVersion();
+    const files = provider.resolveFiles(info);
+
+    expect(calls.map(({ url }) => url.toString()).sort()).toEqual(
+      [stableUrl, previewUrl].sort(),
+    );
+    expect(info.version).toBe("4.2.4-a.1");
+    expect(
+      (info as UpdateInfo & { zcodeReleaseChannel?: string })
+        .zcodeReleaseChannel,
+    ).toBe("preview");
+    expect(files[0]?.url.toString()).toBe(
+      "https://preview.example.test/release/update.exe",
+    );
+    expect(calls.every(({ headers }) => Object.keys(headers).join() === "accept")).toBe(
+      true,
+    );
+  });
+
+  it("双通道同版本时优先 stable", async () => {
+    const { provider } = createProvider({
+      manifestUrl: STATIC_MANIFEST,
+      resolveReleaseChannels: async () => ["stable", "preview"],
+      resolveManifestUrlForChannel: (channel: string, url: string) =>
+        channel === "preview"
+          ? url.replace("/current/", "/current-preview/")
+          : undefined,
+    });
+    provider.httpRequest = (async () => manifestYaml("4.2.4")) as never;
+
+    const info = await provider.getLatestVersion();
+
+    expect(
+      (info as UpdateInfo & { zcodeReleaseChannel?: string })
+        .zcodeReleaseChannel,
+    ).toBe("stable");
+  });
+
+  it("一路清单请求失败时仍使用另一路有效清单", async () => {
+    const { provider } = createProvider({
+      manifestUrl: STATIC_MANIFEST,
+      resolveReleaseChannels: async () => ["stable", "preview"],
+      resolveManifestUrlForChannel: (channel: string, url: string) =>
+        channel === "preview"
+          ? url.replace("/current/", "/current-preview/")
+          : undefined,
+    });
+    provider.httpRequest = (async (url: URL) => {
+      if (url.pathname.includes("current-preview"))
+        throw new Error("preview unavailable");
+      return manifestYaml("4.2.3");
+    }) as never;
+
+    const info = await provider.getLatestVersion();
+
+    expect(info.version).toBe("4.2.3");
+    expect(
+      (info as UpdateInfo & { zcodeReleaseChannel?: string })
+        .zcodeReleaseChannel,
+    ).toBe("stable");
+  });
+
+  it("最高版本被跳过时选择另一通道未跳过的候选", async () => {
+    const { provider } = createProvider({
+      manifestUrl: STATIC_MANIFEST,
+      resolveReleaseChannels: async () => ["stable", "preview"],
+      resolveSkippedVersions: async () => ({ preview: "4.2.4-a.1" }),
+      resolveManifestUrlForChannel: (channel: string, url: string) =>
+        channel === "preview"
+          ? url.replace("/current/", "/current-preview/")
+          : undefined,
+    });
+    provider.httpRequest = (async (url: URL) =>
+      url.pathname.includes("current-preview")
+        ? manifestYaml("4.2.4-a.1")
+        : manifestYaml("4.2.3")) as never;
+
+    const info = await provider.getLatestVersion();
+
+    expect(info.version).toBe("4.2.3");
+    expect(
+      (info as UpdateInfo & { zcodeReleaseChannel?: string })
+        .zcodeReleaseChannel,
+    ).toBe("stable");
+  });
+
+  it("官方 API 双通道分别请求 stable 与 preview 并携带对应通道值", async () => {
+    const { provider, calls } = createProvider({
+      resolveReleaseChannels: async () => ["stable", "preview"],
+    });
+
+    await provider.getLatestVersion();
+
+    expect(calls.map(({ url }) => url.searchParams.get("channel")).sort()).toEqual([
+      "1",
+      "3",
+    ]);
+    expect(calls.map(({ headers }) => headers["X-Release-Channel"]).sort()).toEqual([
+      "1",
+      "3",
+    ]);
+    expect(calls.every(({ headers }) => headers.Authorization === "Bearer jwt-token")).toBe(
+      true,
+    );
+  });
+
+  it("双通道两份清单都不可用时检查失败", async () => {
+    const { provider } = createProvider({
+      manifestUrl: STATIC_MANIFEST,
+      resolveReleaseChannels: async () => ["stable", "preview"],
+      resolveManifestUrlForChannel: (channel: string, url: string) =>
+        channel === "preview"
+          ? url.replace("/current/", "/current-preview/")
+          : undefined,
+    });
+    provider.httpRequest = (async () => {
+      throw new Error("manifest unavailable");
+    }) as never;
+
+    await expect(provider.getLatestVersion()).rejects.toThrow(
+      "No electron update manifest",
+    );
   });
 });

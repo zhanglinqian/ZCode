@@ -60,7 +60,8 @@ let autoUpdatePollIntervalMs: number | null = null;
 let checkForUpdatesInFlight = false;
 let autoUpdateCheckGeneration = 0;
 let activeAutoUpdateCheckId: number | null = null;
-let activeAutoUpdateCheckChannel: ElectronReleaseChannel | null = null;
+let activeAutoUpdateCheckChannels = new Set<ElectronReleaseChannel>(["stable"]);
+let configuredUpdateChannels = new Set<ElectronReleaseChannel>(["stable"]);
 let settlingAutoUpdateCheckId: number | null = null;
 let availableUpdateReleaseNotes: PostUpdateReleaseNotesPayload | null = null;
 let availableUpdateChannel: ElectronReleaseChannel = "stable";
@@ -352,7 +353,7 @@ function beginAutoUpdateCheck(): number {
   checkForUpdatesInFlight = true;
   autoUpdateCheckGeneration += 1;
   activeAutoUpdateCheckId = autoUpdateCheckGeneration;
-  activeAutoUpdateCheckChannel = availableUpdateChannel;
+  activeAutoUpdateCheckChannels = new Set(configuredUpdateChannels);
   settlingAutoUpdateCheckId = null;
   return activeAutoUpdateCheckId;
 }
@@ -364,7 +365,7 @@ function completeAutoUpdateCheck(reason: string, checkId: number | null): void {
 
   checkForUpdatesInFlight = false;
   activeAutoUpdateCheckId = null;
-  activeAutoUpdateCheckChannel = null;
+  activeAutoUpdateCheckChannels = new Set(configuredUpdateChannels);
   settlingAutoUpdateCheckId = null;
 
   const pendingChannel = pendingManifestReleaseChannelRefresh;
@@ -420,9 +421,11 @@ function settleAutoUpdateCheckResult(
   }
 }
 
-function shouldIgnoreStaleAvailableUpdate(infoChannel: ElectronReleaseChannel | null): boolean {
-  const expectedChannel = activeAutoUpdateCheckChannel ?? availableUpdateChannel;
-  return Boolean(infoChannel && infoChannel !== expectedChannel);
+function shouldIgnoreStaleUpdateResult(infoChannel: ElectronReleaseChannel | null): boolean {
+  const expectedChannels = activeAutoUpdateCheckChannels.size
+    ? activeAutoUpdateCheckChannels
+    : configuredUpdateChannels;
+  return Boolean(infoChannel && !expectedChannels.has(infoChannel));
 }
 
 function isReadyUpdateCurrentTarget(): boolean {
@@ -1106,41 +1109,55 @@ export function resolveUpdateFeedSourceFromStartupConfig(
     : undefined;
 }
 
-async function resolveUpdateReleaseChannel(
+function channelsForPreviewPreference(receivePreviewUpdates: boolean): readonly ElectronReleaseChannel[] {
+  return receivePreviewUpdates ? ["stable", "preview"] : ["stable"];
+}
+
+async function resolveUpdateReleaseChannels(
   settingService: SettingServiceLike | undefined,
-): Promise<ElectronReleaseChannel> {
+): Promise<readonly ElectronReleaseChannel[]> {
   if (!settingService) {
-    return "stable";
+    return ["stable"];
   }
 
   try {
     const settings = await settingService.get();
-    return settings.receivePreviewUpdates === true ? "preview" : "stable";
+    return channelsForPreviewPreference(settings.receivePreviewUpdates === true);
   } catch (error) {
     logger.warn("[auto-update] read preview update setting failed:", error);
-    return "stable";
+    return ["stable"];
   }
 }
 
-async function syncAutoUpdateCheckChannelFromSettings(
+function sameReleaseChannels(
+  left: ReadonlySet<ElectronReleaseChannel>,
+  right: readonly ElectronReleaseChannel[],
+): boolean {
+  return left.size === right.length && right.every((channel) => left.has(channel));
+}
+
+async function syncAutoUpdateCheckChannelsFromSettings(
   checkId: number,
   settingService: SettingServiceLike | undefined,
   reason: string,
 ): Promise<void> {
-  const nextChannel = await resolveUpdateReleaseChannel(settingService);
+  const nextChannels = await resolveUpdateReleaseChannels(settingService);
   if (isUpdateTargetLocked() || activeAutoUpdateCheckId !== checkId) {
     return;
   }
 
-  if (availableUpdateChannel !== nextChannel) {
+  if (!sameReleaseChannels(configuredUpdateChannels, nextChannels)) {
     logger.info(
-      `[auto-update] ${reason}: check channel ${availableUpdateChannel} -> ${nextChannel}`,
+      `[auto-update] ${reason}: check channels ${[...configuredUpdateChannels].join(",")} -> ${nextChannels.join(",")}`,
     );
   }
-  // 服务端 manifest provider 会在 checkForUpdates 内部读取 preview 设置。
-  // 如果 begin 阶段仍用默认 stable 作为 expected channel，冷启动 preview 结果会被误判为 stale。
-  availableUpdateChannel = nextChannel;
-  activeAutoUpdateCheckChannel = nextChannel;
+  // begin 阶段先按最近配置建立预期集合；这里在请求发出前同步最新设置，
+  // 允许双通道任一来源返回，同时避免冷启动 preview 被误判为 stale。
+  configuredUpdateChannels = new Set(nextChannels);
+  activeAutoUpdateCheckChannels = new Set(nextChannels);
+  if (!nextChannels.includes(availableUpdateChannel)) {
+    availableUpdateChannel = nextChannels[0] ?? "stable";
+  }
 }
 
 function applyManifestUpdateProvider(options: InitAutoUpdaterOptions): void {
@@ -1172,11 +1189,9 @@ function applyManifestUpdateProvider(options: InitAutoUpdaterOptions): void {
       }
       return origin;
     },
-    resolveReleaseChannel: async () => {
-      const channel = await resolveUpdateReleaseChannel(options.settingService);
-      if (!isUpdateTargetLocked()) availableUpdateChannel = channel;
-      return channel;
-    },
+    resolveReleaseChannels: () => [...configuredUpdateChannels],
+    resolveSkippedVersions: async () =>
+      (await options.settingService?.get())?.skippedElectronUpdateVersions ?? {},
     resolveManifestUrlForChannel: (channel: ElectronReleaseChannel, manifestUrl: string) => {
       // fenjue 打包态 manifest 是构建期写死的静态路径（current/<platform>/latest*），
       // 静态服务忽略 ?channel= 查询参数；预览通道必须换目录段 current-preview/。
@@ -1919,6 +1934,7 @@ export function refreshAutoUpdaterReleaseChannel(
 ) {
   if (quitAndInstallState !== "idle") return;
   const nextChannel: ElectronReleaseChannel = receivePreviewUpdates ? "preview" : "stable";
+  const nextChannels = channelsForPreviewPreference(receivePreviewUpdates);
 
   if (!canUseAutoUpdaterInCurrentRuntime()) {
     logger.info(`[auto-update] skip ${reason}: not packaged`);
@@ -1930,27 +1946,27 @@ export function refreshAutoUpdaterReleaseChannel(
     return;
   }
 
+  if (sameReleaseChannels(configuredUpdateChannels, nextChannels)) {
+    logger.info(`[auto-update] skip ${reason}: channels unchanged (${nextChannels.join(",")})`);
+    return;
+  }
+
   if (checkForUpdatesInFlight) {
-    // 用户可能在启动检查尚未完成时切换 preview 开关。
-    // 不能立刻改 availableUpdateChannel，否则旧请求返回时会把旧通道的版本标成新通道；
-    // 这里只记录待刷新通道，等当前 check 收口后再重新请求 manifest。
+    // 在途检查按原通道集合收口；之后再按最新开关完整检查，防止旧响应冒充新配置。
     pendingManifestReleaseChannelRefresh = nextChannel;
     logger.info(
-      `[auto-update] defer ${reason}: check already in flight, next channel=${nextChannel}`,
+      `[auto-update] defer ${reason}: check already in flight, next channels=${nextChannels.join(",")}`,
     );
     return;
   }
 
-  const currentChannel = getAutoUpdaterReleaseChannelForCurrentState();
-  if (currentChannel === nextChannel) {
-    logger.info(`[auto-update] skip ${reason}: channel unchanged (${nextChannel})`);
-    return;
-  }
-
+  const currentChannels = [...configuredUpdateChannels].join(",");
   logger.info(
-    `[auto-update] ${reason}: refresh manifest channel ${currentChannel} -> ${nextChannel}`,
+    `[auto-update] ${reason}: refresh manifest channels ${currentChannels} -> ${nextChannels.join(",")}`,
   );
-  availableUpdateChannel = nextChannel;
+  configuredUpdateChannels = new Set(nextChannels);
+  activeAutoUpdateCheckChannels = new Set(nextChannels);
+  availableUpdateChannel = nextChannels[0] ?? "stable";
   clearAvailableUpdateState();
   setAutoUpdaterMenuState({ kind: "checking", enabled: false });
   const checkId = beginAutoUpdateCheck();
@@ -2052,7 +2068,8 @@ export async function initAutoUpdater(options: InitAutoUpdaterOptions = {}): Pro
   }
   checkForUpdatesInFlight = false;
   activeAutoUpdateCheckId = null;
-  activeAutoUpdateCheckChannel = null;
+  configuredUpdateChannels = new Set(["stable"]);
+  activeAutoUpdateCheckChannels = new Set(configuredUpdateChannels);
   settlingAutoUpdateCheckId = null;
   pendingManifestReleaseChannelRefresh = null;
   devAutoUpdateVersionOverride = null;
@@ -2110,7 +2127,7 @@ export async function initAutoUpdater(options: InitAutoUpdaterOptions = {}): Pro
     const checkId = beginAutoUpdateCheck();
     const checkForUpdatesPromise = options.settingService
       ? (async () => {
-          await syncAutoUpdateCheckChannelFromSettings(checkId, options.settingService, reason);
+          await syncAutoUpdateCheckChannelsFromSettings(checkId, options.settingService, reason);
           if (isUpdateTargetLocked()) return;
           await autoUpdater.checkForUpdates();
         })()
@@ -2151,11 +2168,10 @@ export async function initAutoUpdater(options: InitAutoUpdaterOptions = {}): Pro
     if (isUpdateTargetLocked()) return;
     logger.info(`[auto-update] new version available: ${info.version}`);
     const infoChannel = readUpdateInfoReleaseChannel(info);
-    if (shouldIgnoreStaleAvailableUpdate(infoChannel)) {
-      // 用户切换“接收 preview 版本”时，旧通道的 manifest 请求可能晚于新请求返回。
-      // 旧结果如果继续写 menuState，或提前结束当前 generation，会让独立更新弹窗继续显示旧版本/旧 release notes。
+    if (shouldIgnoreStaleUpdateResult(infoChannel)) {
+      // 用户切换通道偏好时，旧 manifest 结果不能写 menuState 或结束新 generation。
       logger.info(
-        `[auto-update] ignore stale update channel=${infoChannel} expected=${activeAutoUpdateCheckChannel ?? availableUpdateChannel} version=${info.version}`,
+        `[auto-update] ignore stale update channel=${infoChannel} expected=${[...activeAutoUpdateCheckChannels].join(",")} version=${info.version}`,
       );
       return;
     }
@@ -2226,6 +2242,13 @@ export async function initAutoUpdater(options: InitAutoUpdaterOptions = {}): Pro
 
   autoUpdater.on("update-not-available", (info) => {
     if (isUpdateTargetLocked()) return;
+    const infoChannel = readUpdateInfoReleaseChannel(info as UpdateDownloadedInfoLike);
+    if (shouldIgnoreStaleUpdateResult(infoChannel)) {
+      logger.info(
+        `[auto-update] ignore stale no-update result channel=${infoChannel} expected=${[...activeAutoUpdateCheckChannels].join(",")} version=${info.version}`,
+      );
+      return;
+    }
     void settleAutoUpdateCheckResult("update not available", () => {
       logger.info(
         `[auto-update] already up to date (local=${getCurrentAppVersionForUpdate()}, remote=${info.version})`,

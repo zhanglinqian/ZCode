@@ -34,6 +34,28 @@ class UpdateDownloader {
       await response.listen((_) {}).cancel();
       throw const HttpException('服务器不支持本次更新下载');
     }
+    return _readResponse(response, limit);
+  }
+
+  Future<Uint8List?> getManifest(Uri url, int limit) async {
+    final request = await client
+        .getUrl(url)
+        .timeout(const Duration(seconds: 15));
+    request.followRedirects = false;
+    request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+    final response = await request.close().timeout(const Duration(seconds: 30));
+    if (response.statusCode == 404) {
+      await response.listen((_) {}).cancel();
+      return null;
+    }
+    if (response.statusCode != 200) {
+      await response.listen((_) {}).cancel();
+      throw const HttpException('服务器暂时无法提供更新清单');
+    }
+    return _readResponse(response, limit);
+  }
+
+  Future<Uint8List> _readResponse(Stream<List<int>> response, int limit) async {
     final output = BytesBuilder(copy: false);
     await for (final bytes in response.timeout(const Duration(seconds: 30))) {
       if (output.length + bytes.length > limit) {

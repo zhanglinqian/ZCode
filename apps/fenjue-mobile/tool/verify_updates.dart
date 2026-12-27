@@ -11,6 +11,37 @@ void require(bool value, String reason) {
 }
 
 Future<void> main() async {
+  UpdateManifest candidate(int code, UpdateChannel channel) => UpdateManifest(
+    '0.1.$code',
+    code,
+    'dev.fenjue.fenjue_mobile',
+    1,
+    '0' * 64,
+    Uri.parse('http://127.0.0.1/update.apk'),
+    const [],
+    channel: channel,
+  );
+  final stable = candidate(10, UpdateChannel.stable);
+  final preview = candidate(11, UpdateChannel.preview);
+  require(
+    selectUpdateManifest([stable, preview], 9)?.channel ==
+        UpdateChannel.preview,
+    'higher preview candidate was not selected',
+  );
+  require(
+    selectUpdateManifest([
+          preview,
+          candidate(11, UpdateChannel.stable),
+        ], 9)?.channel ==
+        UpdateChannel.stable,
+    'stable did not win an equal-version tie',
+  );
+  require(
+    selectUpdateManifest([stable, preview], 11) == null,
+    'candidate at installed version was not rejected',
+  );
+  stdout.writeln('dual-channel selection verified');
+
   final root = await Directory.systemTemp.createTemp('fenjue-update-probe-');
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   final client = HttpClient();

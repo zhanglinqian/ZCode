@@ -103,7 +103,7 @@ Electron 发布产物在 OSS 上的版本化目录固定按平台和架构分层
 - preview：面向主动开启预览更新的用户。CI 灰度阶段把 release API 状态置为 `status=3` 后，服务端按 `device_mid` 灰度策略决定 preview manifest 是否返回该版本。
 - preview 可被服务端标记/提升为 stable。提升后无需重新上传安装包，stable manifest 返回同一批 CDN 产物即可。
 
-客户端只负责传递 channel 和 device_mid，不在本地实现灰度比例或通道提升判断。
+桌面端「接受提前收到预览版更新」关闭时只检查 stable；打开时并行检查 stable 与 preview。客户端不实现灰度比例或通道提升判断，只分别请求服务端给出的两份 manifest，并按 SemVer 选择版本更高的有效候选；版本相同则 stable 优先。单个通道请求失败或无可用版本时，另一通道仍可提供候选；两边都没有有效候选时才按无更新或检查失败收敛。被跳过的版本按来源通道判断，若较高候选已跳过则继续选择另一通道中未跳过的候选。下载、验签与安装始终使用胜出候选自己的清单和文件 URL。
 
 ## CI 两阶段
 
@@ -164,8 +164,8 @@ receivePreviewUpdates?: boolean;
 skippedElectronUpdateVersions?: Partial<Record<"stable" | "preview", string>>;
 ```
 
-- `receivePreviewUpdates` 默认 `false`，仅影响桌面端自动更新检查；Web 和手机远控不读取该设置。
-- 设置页切换 `receivePreviewUpdates` 后，renderer 通过 `syncAppSettings` 即时通知 main 进程。main 若当前处于 `update-available` / `idle` / `checking` 的可切换状态，会清理旧通道的可用版本并重新请求服务端 manifest；例如 preview `3.3.3` 已提示时关闭开关，应重新拉取 `channel=stable` 并展示 stable `3.3.2`。下载中或已下载待安装时不打断当前安装流程。
+- `receivePreviewUpdates` 默认 `false`，仅影响桌面端自动更新检查；Web 和手机远控不读取该设置。关闭时只检查 stable；打开时同时检查 stable 与 preview，比较后显示最高版本，版本相同时 stable 优先。
+- 设置页切换 `receivePreviewUpdates` 后，renderer 通过 `syncAppSettings` 即时通知 main 进程。main 若当前处于 `update-available` / `idle` / `checking` 的可切换状态，会清理旧检查结果并重新请求所需 manifest；下载中或已下载待安装时不打断当前安装流程。预览开关关闭后重新检查 stable，正式版高于当前预发布版时可正常升级。
 - `skippedElectronUpdateVersions` 由 main 进程维护，renderer 只通过 IPC 请求跳过当前版本，避免 UI 直接拼写 channel 语义。
 
 ## 兼容与迁移
