@@ -46,6 +46,24 @@ export function isPairedDeviceProductCompatible(
   return true;
 }
 
+/**
+ * 本地已批准记录的产品归属。只用于读本地记录目录（resolvePeer 一类），对端实时自述
+ * （配对申请、会话 hello）仍走 isPairedDeviceProductCompatible 的 fail-closed。
+ *
+ * Bug 原因（2026-12-27 实测）：记录的 productId 是 2026-12-20 才加的可选字段，此前落库的记录、
+ * 以及经中继批准回执落库的记录（D4 修复前回执不带 productId）都没有该字段。P2P 打洞
+ * （c03e88bd，2026-12-26）上线后两端都用 isPairedDeviceProductCompatible 判本地记录，
+ * 缺省被解析成「官方 zcode」，焚诀↔焚诀的旧配对互相抛 paired-device.p2p.pairingChanged，
+ * 只能撤销重配。修复依据：本机记录目录只存已通过门禁批准的对端，缺字段的历史记录按本机
+ * 产品解析；跨产品防护不依赖这里——端到端会话握手仍校验对端实时 hello 的 productId。
+ */
+export function resolvePairedDeviceRecordProductId(
+  recordProductId: PairedDeviceProductId | undefined,
+  localProductId: PairedDeviceProductId,
+): PairedDeviceProductId {
+  return recordProductId ?? localProductId;
+}
+
 /** 配对能力由签名身份明确声明；缺省只代表旧桌面 v1 身份。 */
 export const pairedDeviceClientRoleSchema = z.literal("controller");
 export type PairedDeviceClientRole = z.infer<

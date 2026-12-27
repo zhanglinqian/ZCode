@@ -16,6 +16,15 @@ export {
 } from "./deviceSessionCrypto.js";
 export { createFrameDecoder, encodeFrame } from "./frameCodec.js";
 export {
+  chooseDesiredTransport,
+  PAIRED_DEVICE_TRANSPORT_PRIORITY,
+  TRANSPORT_PROBE_INTERVAL_MS,
+  TRANSPORT_STUCK_PROBE_FAILURES,
+  TRANSPORT_SWITCH_LATENCY_MARGIN_MS,
+  type PairedDeviceTransportProbeOutcome,
+  type PairedDeviceTransportSwitchDecision,
+} from "./transportPolicy.js";
+export {
   createIsolatedPairedDeviceStore,
   createPairedDeviceStore,
   type PairedDeviceStore,

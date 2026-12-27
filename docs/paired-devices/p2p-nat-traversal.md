@@ -63,6 +63,7 @@ Initiator Host / Android            Relay (signalling only)             Target D
 5. The DataChannel is reliable and ordered. Its adapter preserves the existing `ByteStream` / Dart `DeviceByteStream` stream contract; message boundaries are internal, outgoing bytes are chunked within a safe size and buffered bytes are bounded/backpressured.
 6. Once DataChannel opens, endpoints run the **existing** device-session signed hello and X25519/HKDF/AES-GCM handshake with fresh ephemeral keys. WebRTC DTLS identity alone never authorizes a paired-device attachment.
 7. P2P attempt has one fixed deadline (initial design budget: 5 seconds from `p2p-init`). On ICE failure/timeout/channel close before authenticated hello, close all P2P resources and try exactly one existing relay stream. Signature/identity/product/role/revocation/protocol failure is terminal, never fallback.
+8. **周期探测与 P2P 的关系（2026-12-27，README §4「周期探测与切换」）**：控制端在线期间每 5 分钟对三种承载各做一次只探测不 attach 的 `probe`/`probe-ack` 往返（§4 第 1 条）。P2P 探测复用同一套 `p2p-init`/`p2p-accept` 协商与 DataChannel，DataChannel 打开后发 `probe`、收到 `probe-ack` 即销毁整条协商；延迟口径只计 probe 往返，不含协商与 ICE。**当前连接就在 P2P 上时不重新协商**：每个对端同时只允许一个协商（`paired-device.p2p.peerBusy`），且已建立的 P2P 连接在整个生命周期内持有该对端的协商权；此时沿用上一轮测得的 P2P 延迟（从未测得按「延迟未知」处理）。由此 P2P 承载本身无法被探测是否僵死，P2P 连接真断开仍由 DataChannel `close` 触发既有重连。目标端的 P2P 入站路径（`handleP2PStream`）与 LAN / relay 共用同一首帧处理，探测帧同样不 attach。
 
 ## 4. Wire contract and anti-abuse limits
 

@@ -160,6 +160,13 @@ sequenceDiagram
 - **握手拒绝回传原因**（2026-12-20，方案 §8.4 D1）：目标端在回出自己 `hello` **之前**校验发起端 hello，失败时先写一帧 `{ type: "hello-reject", reason }` 再半关闭（`end()`，让帧先发出去），不再直接 `destroy()`。`reason` 是封闭枚举（`notPaired` / `revoked` / `productMismatch` / `badSignature` / `identityMismatch` / `malformed` / `unsupportedProtocol`），定义在 [packages/shared/src/paired-devices/session.ts](../../packages/shared/src/paired-devices/session.ts) 的 `deviceSessionHelloRejectFrameSchema`，三端共用。发起端据此抛 `paired-device.handshake.rejected.<reason>`，属于永久错误，**不换路**（对端可达且已明确拒绝，经中继到的是同一台设备），重连循环随即按终态上报。**不签名**：这条帧只让发起端放弃，不赋予任何权限，伪造它的最坏后果等同于掐断流；未认证帧只用于「放弃」，发起端收到后必须关流并失败。只回传这七类「重试结果恒定」的拒绝，目标 Host 不可用等内部错误仍直接关流。**兼容**：旧发起端把拒绝帧当未知帧类型，走既有的「期望 hello」分支，行为与此前一致；旧目标端不发拒绝帧，新发起端照旧等超时。两端可分别升级（隔离实例实测，见 §8）。
 - **多设备并发互联（2026-12-09）**：目标端不设已配对设备的并发连接数量上限。不同 `deviceId` 的桌面控制端（v1）各自持有独立的 `MessagePort` 与 Host `paired-device` attachment（独立的 `ChannelServer`、`connectionScope` 与 `PairedDeviceWorkspaceIdentityMapper`），并发访问互不挤占、互不影响；仅**同一 `deviceId`** 重连（如断网恢复或切承载）握手就绪后，以 `reason=superseded` 替换该设备自己的旧连接。手机控制端（v2，`mobilePeers`）继续独立无上限并发，与桌面控制端互不占用槽位。目标 Host 的 `onProjectDisplayOrder` 仅允许本机 `local` attachment 写入，避免多台远端控制端改写目标机本机项目排序。
 - **承载选择（2026-12-26，P2P 接入中）**：控制端先尝试 LAN，握手前不可达/超时后尝试 relay 信令协商的 P2P DataChannel，P2P 在 5 秒内未完成设备签名 hello 时只回退一次到 relay；LAN/P2P 的明确签名、身份、产品或 `hello-reject` 错误终态不换路。三种承载均适配同一会话层字节流（`net.Socket` / `RelayStream` / DataChannel adapter）。P2P 规格与未验项见[安全规格](./p2p-nat-traversal.md)。
+- **周期探测与切换（2026-12-27）**：上述顺序只在建连/重连时生效；连接在线期间此前没有任何机制重新探测，落在中继上的连接会一直停在中继直到断开。现在控制端 Host 在连接在线时**每 5 分钟**对三种承载各做一次**只探测不 attach** 的往返测量，按下面的规则切换：
+  1. **探测帧**：`{ type: "probe", nonce }` → 目标端回 `{ type: "probe-ack", nonce }` 后半关闭，**不 attach、不握手、不查配对目录、不改任何状态**（否则每轮探测都会在目标端建 attachment，入端列表随探测抖动）。`nonce` 为 8–80 字符字符串，不合法按 `malformed` 回传拒绝帧。探测在 `hello` 之前处理，LAN / relay / P2P 三条入站路径共用。**已知边界**：probe 未经认证，目标端只回显调用方自己给的 nonce、不泄露任何状态，连接即关；旧目标端不认识该帧（回拒绝帧或直接关流），控制端按该承载不可用处理。
+  2. **延迟口径**：`probe → probe-ack` 往返毫秒数，**不含建连与 P2P 协商**；超时 3 s 按不可用。当前就在 P2P 上时不重新协商（每个对端同时只允许一个协商，§3），沿用上一轮测得的 P2P 延迟；从未测得时按「延迟未知」处理。
+  3. **期望承载 = 优先级为主、延迟做门槛**：在「延迟 ≤ 本轮最低延迟 + 150 ms」的可用承载里取优先级最高的（LAN → P2P → relay）；延迟未知的当前承载永远在门槛内。没有门槛时中继比 P2P 快几毫秒就会来回切换，而每次切换都是一次会话换代。
+  4. **切换时机 = 空闲窗口**：期望承载 ≠ 当前且本窗口 Host 没有运行中的任务（v4 会话与旧代理计数之和为 0，**含本地任务**，偏保守）才切换；否则推迟到下个周期。切换是**先按期望承载建新连接、成功后再断旧连接**：目标端收到新连接的 hello 自动 `superseded` 旧连接，控制端按连接代次忽略旧连接的 `onClose`，不触发退避重连；随后做与重连相同的换代替办（services、遥测、订阅、注册表会话替换）。**切换会中断一次**：UI 侧订阅/流按既有可恢复语义重建，依赖目标 Host 为事实源。新连接失败则保留旧连接、记 warn、下周期再试；若旧连接此时已被目标端顶掉，回到退避重连。
+  5. **僵死判定**：当前承载**连续 2 轮**探测失败即视为僵死，不再等空闲窗口，直接 dispose 当前连接走 §7.3.1 的退避重连瀑布（下一次建连自然从 LAN 重新开始）。当前在 P2P 上时因不重新协商，**无法探测 P2P 本身是否僵死**（已知边界）：P2P 连接真断开仍由物理 `close` 触发重连，与此前相同。
+  6. 探测错误只是测量结果，**不进入**永久错误判定；多窗口下每个窗口 Host 各自探测（同设备最多 N 窗口 × 3 次 / 5 分钟探测帧）。决策逻辑是纯函数 [transportPolicy.ts](../../packages/desktop/src/shared/paired-devices/transportPolicy.ts)，探测与切换在 [pairedDeviceConnection.ts](../../packages/desktop/src/host/pairedDeviceConnection.ts)（`probePairedDeviceTransport`、`connectPairedDevice({ transport })`）与 Host 配对分支（§7.3.1）。
 - **局域网地址是候选，不是事实（2026-12-20，一期）**。局域网地址会变，任何一侧都不得把「配对那一刻记下的地址」当成事实。候选有三个来源：配对码（初值）、局域网发现（§7.1，桌面与手机都接入）、**地址通告**（本次新增：目标端在已认证的手机会话里告知自己的当前可达地址）。规则四条，桌面与手机共同遵守：
   1. 候选是否可用只由握手证明——沿用下一条「1.5 秒内收到对端握手」。地址本身不被信任：冒充者过不了握手中的对端公钥校验，验签失败不换路。
   2. 控制端按最近排序逐个试 LAN 候选；LAN 不可用后尝试 P2P，协商与 ICE 使用固定 5 秒 budget，超时、UDP 不可用或对端不支持即关闭候选承载。
@@ -445,10 +452,11 @@ A.main（配对/入站）     A.host ── stream ── B.main
 - **`recoverable: true` 的前提是有人真的重连**。只有当该连接被显式释放（`dispose` / 取消 / 撤销配对 / Host 关闭）时，才向注册表报终态。
 - 重连期间条目保持 `recovering`：对端项目的读取会得到「离线」而不是「不存在」，UI 显示「正在连接」而不是空列表。
 - 退避上限 30 s；没有重试次数上限（对端可能关机很久），但每次重试前检查连接是否已被释放。
+- **周期探测的定时器与物理连接同一所有者**（2026-12-27，§4「周期探测与切换」）：由 Host 配对分支持有，连接在线时每 5 分钟探测一次，handle 释放时清理；同一时刻只跑一轮（探测进行中跳过），切换进行中或退避重连进行中不切换。被切换顶掉的旧连接按连接代次忽略其 `onClose`；换代替办（services / 遥测 / 订阅 / 注册表会话替换）由重连与切换共用同一个函数，避免两处漂移。transport 投影（§7.1）在新连接接通时按既有路径更新，切换后图标随之变化。
 - **首次连接失败同样重试**（4.0.7 真机缺陷）：启动时对端恰好不在线（关机 / 正在更新），首连只试一次就失败；注册表把条目标成 `failed`，而 `resolveEntry` 只排除 `disconnected`，之后每次 `connectHost` 都复用这个已失败的条目，**再也不发起网络连接**。修复：配对分支的首连也进同一个退避循环，连接 promise 在接通前保持 pending（调用方都没有超时；注册表条目停在 `connecting`，UI 显示「正在连接」）。连接被释放（signal 中止）时立即停止重试并抛出，等待中的定时器由 `dispose()` 取消，不留悬挂的 promise。
 - **永久错误不重试**（4.0.8 真机缺陷）：退避重试只对「瞬时」失败有意义（对端离线、网络抖动、握手超时）。`connectPairedDevice` 的四类失败无论重试多少次结果都不变：目标设备不在配对目录（`paired-device.notPaired`）、目标串非法（`paired-device.target.invalid`）、目标就是本机自己（`paired-device.selfTarget`）、中继明确拒绝（`paired-device.relay.NOT_PAIRED` / `.REVOKED`）。首连循环遇到它们必须立即抛出，不进退避循环——否则一条残留条目会让 Host 以 30 s 间隔永久重试（4.0.8 真机：本机目录里有一条指向自己的条目，`notPaired` 每 30 s 重试一次直到进程退出）。
 - **永久错误清单的三次扩充**（2026-12-20，方案 §8.4 D1）：`PERMANENT_CONNECT_ERROR_PATTERNS` 在四类之外补入 ① `paired-device.handshake.productMismatch` 与 `paired-device.handshake.badSignature`——只在**本端**校验对端 hello 失败时出现（对端先回了 hello 的方向）；② 前缀 `paired-device.handshake.rejected.`——目标端经拒绝帧回传的七类原因（§4「握手拒绝回传原因」），整体重试结果恒定。②是在 ①之后发现的：仅补 ①对最常见的方向（发起端主动连桌面目标端）不起作用，因为那一侧的目标端此前根本不回传原因。
-- **重连循环与首连循环对永久错误一视同仁**（2026-12-20，方案 §8.4 D1）：此前只有首连循环遇到永久错误会立即抛出；断线后的重连循环 `runPairedReconnect` 对任何失败都只记日志然后 `continue`，**根本不查是不是永久错误**。现改为：重连循环遇到永久错误时按终态上报（`notifyClose({ recoverable: false })`，与被显式释放时同一条路径），注册表把条目置为终态、通知其上的会话关闭，不再自动重试。终态不等于永久放弃：`resolveEntry` 不复用 `disconnected + terminal` 的条目，用户下一次切换到该设备或打开其任务时会新建连接（隔离实例实测：终态后 `connectHost` 发起新连接并在 7 ms 内拿到拒绝原因；重新配对获批后 4/4 恢复）。桌面端没有任何自动路径会重新连接一个已终态的配对主机（只有启动时的批量重连与目录变化会），这是有意的选择——「低频探测」属于恢复策略的设计范围，不在这里先行引入。
+- **重连循环与首连循环对永久错误一视同仁**（2026-12-20，方案 §8.4 D1）：此前只有首连循环遇到永久错误会立即抛出；断线后的重连循环 `runPairedReconnect` 对任何失败都只记日志然后 `continue`，**根本不查是不是永久错误**。现改为：重连循环遇到永久错误时按终态上报（`notifyClose({ recoverable: false })`，与被显式释放时同一条路径），注册表把条目置为终态、通知其上的会话关闭，不再自动重试。终态不等于永久放弃：`resolveEntry` 不复用 `disconnected + terminal` 的条目，用户下一次切换到该设备或打开其任务时会新建连接（隔离实例实测：终态后 `connectHost` 发起新连接并在 7 ms 内拿到拒绝原因；重新配对获批后 4/4 恢复）。桌面端没有任何自动路径会重新连接一个已终态的配对主机（只有启动时的批量重连与目录变化会），这是有意的选择——终态后的自动重连属于恢复策略的设计范围，不在这里引入。**在线期间**的低频探测已于 2026-12-27 引入（§4「周期探测与切换」），它只针对已在线的连接换承载，不会复活终态条目。
 - **修复前的行为与实测对照**（方案 §8.4 D1，留作回归基线）：目标端拒绝握手时不写任何字节直接关流，发起端只能看到局域网握手超时后回落中继的结果——中继不可达时 `paired-device.relay.notConfigured`，中继可用时 `paired-device.stream.closed`——两者都是对端真掉线时也会出现的瞬时错误，不能进永久清单。隔离实例实测（同机双实例，基线包）：目标端目录删掉发起端后重启，目标端 Main 每轮记 `inbound session failed … error=paired-device.handshake.notPaired`，发起端 Host 同一轮记 `reconnect attempt failed … error=paired-device.relay.notConfigured`，退避 10 s / 26 s 持续重试，每轮还多付约 10 s（局域网握手里限加中继连接尝试）。ROG-9 真机 12 月的 4763 次 `handshake.productMismatch`（目标端）与 5911 次 `connect failed, retrying`（发起端）是同一现象的两侧。**修复后同一场景**：发起端在目标端拒绝后 4 ms 记 `reconnect stopped: permanent error … error=paired-device.handshake.rejected.notPaired`，此后零重试。
 - **不接受指向自己的配对目标**：`connectPairedDevice` 在查配对目录之前先比较目标 deviceId 与本机 deviceId（`getOrCreateDeviceIdentity`），相等直接抛 `paired-device.selfTarget`。自指条目唯一的来源是目录残留（见下一条），不值得一次凭据解密 + 中继往返去确认。
 - **残留配对主机由切换器清理**：撤销配对只删凭据里的配对记录与该设备的 Host 连接，**不**删 remote-projects 目录里的主机条目；对端整目录同步（`pair-sync` 全量重声明）也不触碰本地目录。切换器 `reload` 因此承担清理：目录里 `isPairedDeviceServerTarget` 的主机，凡设备已不在配对列表的，一律 `removeHost`（吞掉 `remote-project.authoritative-host`——主机下仍有项目行时该调用拒绝删除，此时保留条目并继续按永久错误处理连接失败）。这同时清掉历史上已经产生的自指条目。
@@ -557,6 +565,21 @@ hello 已接收但连接尚未返回给 owner 的阶段，流仍可能关闭（�
 
 
 ## 8. 验证状态
+
+### 2026-12-27：周期探测与传输自动切换
+
+- **范围**：§4「周期探测与切换」全部 6 条；新增探测帧（`probe` / `probe-ack`）、`probePairedDeviceTransport`、`connectPairedDevice({ transport })`（指定承载失败不降级）、纯决策 `chooseDesiredTransport`、Host 配对分支的 5 分钟定时器与 `switchPairedTransport`。
+- **测试**：新增 [pairedDeviceProbeFrame.test.ts](../../packages/desktop/test/pairedDeviceProbeFrame.test.ts)（3 条，真实 `startInboundPairedDeviceAcceptor`：probe → 回显 nonce 并半关闭且不 attach、nonce 不合法回 `malformed`、探测后再发 hello 不被当作会话）与 [pairedDeviceTransportPolicy.test.ts](../../packages/desktop/test/pairedDeviceTransportPolicy.test.ts)（8 条：门槛、优先级、不可用排除、延迟未知不被换掉、向下降级、无可用承载、僵死判定）。配对设备相关 6 个测试文件 45 条全过。
+- **变异验证**：门槛常量改为 0 → 策略测试 3 条红（门槛、中继略快不换、不可用排除）；门槛去掉后其余仍绿，说明门槛被精确覆盖。
+- **未验**：Host 配对分支的定时器与切换流程嵌在 `host/index.ts` 闭包里（方案 §8.4 D8），没有单测；真实两机间的探测延迟口径、切换时会话恢复体验、目标端入端列表在探测期间是否零抖动、P2P 承载上的切换，都需要修复包在两台真机上运行后以日志确认（关注 `paired device transport probe` / `transport switched` / `transport stuck`）。
+
+### 2026-12-27：本地记录缺 `productId` 的旧配对在 P2P 版本后互相拒绝（修复）
+
+- **现象**：Mac（`10.9.0.2`）与 ROG-9 升级到 4.2.8-a.1 后，配对设备连接各自记 `paired-device.p2p.pairingChanged`，12-26 10:28 起每 30 s 重试（Mac 120+ 次、ROG-9 420+ 次），终端 SSH 正常。
+- **根因**：记录的 `productId` 是 2026-12-20 才加的可选字段，此前落库、以及 D4 修复前经中继回执落库的记录都没有该字段。P2P 打洞（`c03e88bd`）的三处记录读取都走 `isPairedDeviceProductCompatible(local, record.productId)`，缺省被解析成「官方 zcode」，焚诀↔焚诀旧配对两端互判不兼容。没有迁移逻辑。
+- **修复**：新增 `resolvePairedDeviceRecordProductId(record.productId, localProductId)`（`packages/shared/src/paired-devices/contract.ts`），只用于两处本地记录读取（`pairedDeviceService.resolvePeer`、`host/pairedDeviceConnection.resolvePeer`）：缺字段按本机产品解析。**对端实时自述（配对申请、会话 hello）的 fail-closed 不变**——跨产品防护不依赖记录层，端到端握手仍校验对端 hello 的 `productId`。
+- **测试**：[pairedDeviceProductGate.test.ts](../../packages/desktop/test/pairedDeviceProductGate.test.ts) 新增 1 条（记录缺字段按本机解析、显式异产品原样返回、hello fail-closed 保持）；产品门禁三文件 44 条全过。
+- **未验**：真实旧记录上的运行时恢复——需修复包在两端运行后确认 `pairingChanged` 停止且连接建立；在此之前临时恢复手段仍是撤销后重新配对（新记录带 `productId`）。
 
 ### 2026-12-20：握手拒绝原因回传与中继回执产品归属（方案 §8.4 D1 / D4）
 
