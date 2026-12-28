@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { p2pSignalSigningPayload } from "@zcode/shared/paired-devices";
 import {
   createPairedDeviceP2pService,
+  createSelfHostedStunUrl,
   pairedDeviceP2p,
   type PairedDeviceP2pByteStream,
   type PairedDeviceP2pConnection,
@@ -99,6 +100,14 @@ describe("paired-device P2P adapters", () => {
     const peer = pairedDeviceP2p.createPeerConnection(["stun:example.invalid:3478"]);
     expect(peer.iceGatheringState).toBe("new");
     peer.close();
+  });
+
+  it("derives the self-hosted STUN URL from the relay host on port 3480", () => {
+    // 端口漂移会让客户端与 relay 监听的 STUN 端口不一致，公网打洞会静默失败
+    expect(createSelfHostedStunUrl("ws://relay.example:80/paired-relay/v1/ws")).toBe("stun:relay.example:3480");
+    expect(createSelfHostedStunUrl("wss://[2001:db8::1]:443/paired-relay/v1/ws")).toBe("stun:[2001:db8::1]:3480");
+    expect(createSelfHostedStunUrl("http://relay.example/paired-relay/v1/ws")).toBeUndefined();
+    expect(createSelfHostedStunUrl("not a url")).toBeUndefined();
   });
 
   it("negotiates a signed P2P DataChannel and exposes ordered bytes on both peers", async () => {
@@ -198,4 +207,95 @@ describe("paired-device P2P adapters", () => {
       mainService.dispose();
     }
   }, 10_000);
+
+  it("does not surface an unhandled rejection when the responder negotiation fails", async () => {
+    // 响应方（main）从不 await 协商结果 Promise；修复前信令/ICE 失败时 rejectResult 会让
+    // main 进程报 unhandledRejection（2026-12-28 两端生产日志均出现）。这里用无法解密的
+    // data 信号把 responder 逼进 terminal 失败分支，断言失败已清理且不泄漏未处理拒绝。
+    const hostId = "cccccccccccccccccccccccccccccccc" as PairedDeviceId;
+    const mainId = "dddddddddddddddddddddddddddddddd" as PairedDeviceId;
+    const hostKeys = generateKeyPairSync("ed25519");
+    const hostPublicKey = hostKeys.publicKey.export({ format: "der", type: "spki" }).toString("base64");
+    const negotiationId = "999e4567-e89b-42d3-a456-426614174000";
+    let rejections = 0;
+    const onRejection = () => {
+      rejections += 1;
+    };
+    process.on("unhandledRejection", onRejection);
+    let resolveAccept!: () => void;
+    const acceptSent = new Promise<void>((resolve) => {
+      resolveAccept = resolve;
+    });
+    const getStunUrls = vi.fn(async () => []);
+    const onIncomingStream = vi.fn(() => {});
+    const mainService = createPairedDeviceP2pService({
+      role: "main",
+      pairedDeviceProductId: "zcode",
+      relayProductId: "zcode",
+      getLocalDeviceId: async () => mainId,
+      resolvePeer: async (deviceId) =>
+        deviceId === hostId ? { publicKey: hostPublicKey, productId: "zcode" } : undefined,
+      verifyPeerSignature: (publicKey, payload, signature) =>
+        verify(
+          null,
+          Buffer.from(payload),
+          createPublicKey({ key: Buffer.from(publicKey, "base64"), format: "der", type: "spki" }),
+          Buffer.from(signature, "base64"),
+        ),
+      getStunUrls,
+      sendSignal: async () => {
+        resolveAccept();
+      },
+      onIncomingStream,
+    });
+    const signed = (fields: PairedDeviceP2pOutboundSignalFields) => {
+      const signature = sign(
+        null,
+        Buffer.from(p2pSignalSigningPayload(
+          hostId, mainId, { ...fields, productId: "zcode", role: "host" },
+        )),
+        hostKeys.privateKey,
+      ).toString("base64");
+      return {
+        type: "p2p-signal" as const,
+        sourceDeviceId: hostId,
+        targetDeviceId: mainId,
+        ...fields,
+        signature,
+      };
+    };
+    const ephemeral = pairedDeviceP2p.createEphemeralKeyPair();
+    try {
+      const issuedAt = Date.now();
+      mainService.handleSignal(signed({
+        negotiationId,
+        sequence: 0,
+        issuedAt,
+        expiresAt: issuedAt + 10_000,
+        kind: "init",
+        payload: Buffer.from(JSON.stringify({
+          version: 1,
+          nonce: ephemeral.nonce,
+          ephemeralPublicKey: ephemeral.publicKey,
+        })).toString("base64"),
+      }));
+      await acceptSent;
+      mainService.handleSignal(signed({
+        negotiationId,
+        sequence: 1,
+        issuedAt: Date.now(),
+        expiresAt: Date.now() + 10_000,
+        kind: "data",
+        payload: Buffer.from("not-a-valid-ciphertext").toString("base64"),
+      }));
+      // unhandledRejection 在当前 tick 的 microtask 检查点触发，留出一小段时间再断言。
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(getStunUrls).toHaveBeenCalled();
+      expect(onIncomingStream).not.toHaveBeenCalled();
+      expect(rejections).toBe(0);
+    } finally {
+      process.off("unhandledRejection", onRejection);
+      mainService.dispose();
+    }
+  });
 });

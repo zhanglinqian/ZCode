@@ -239,11 +239,15 @@ class DataChannelByteStream extends EventEmitter implements PairedDeviceP2pByteS
   }
 }
 
+// 自托管 STUN 端口：部署约定（2026-12-28 起线上 relay 监听 3480），端口本身无协议要求，
+// 必须与 relay `RELAY_STUN_LISTEN`、Android `_stunUrl` 保持一致，改端口需三端同步。
+export const SELF_HOSTED_STUN_PORT = 3480;
+
 export function createSelfHostedStunUrl(relayUrl: string): string | undefined {
   try {
     const relay = new URL(relayUrl);
     if (relay.protocol !== "ws:" && relay.protocol !== "wss:") return undefined;
-    return `stun:${relay.hostname}:3478`;
+    return `stun:${relay.hostname}:${SELF_HOSTED_STUN_PORT}`;
   } catch {
     return undefined;
   }
