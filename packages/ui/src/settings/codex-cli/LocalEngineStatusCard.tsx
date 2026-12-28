@@ -126,6 +126,7 @@ export function LocalEngineStatusCard({
   testId,
   engine,
   status,
+  loading,
   missingHint,
   onRefresh,
   install,
@@ -133,6 +134,7 @@ export function LocalEngineStatusCard({
   testId: string;
   engine: "workbuddy" | "minimax";
   status: LocalEngineStatusView | undefined;
+  loading?: boolean;
   missingHint: string;
   onRefresh: () => void;
   install?: {
@@ -152,7 +154,9 @@ export function LocalEngineStatusCard({
   const statusView = engineManagementAdapters[engine].adaptRuntimeStatus(status);
   const showInstall = install && status?.state === "missing" && install.nodeReady === true;
   const statusText = !status
-    ? t("localEngineUnsupported")
+    ? loading
+      ? t("loading")
+      : t("localEngineUnsupported")
     : status.state === "installed"
       ? version || t("localEngineBroken")
       : status.state === "missing"

@@ -38,6 +38,11 @@ const SESSION_LIFECYCLE_CONCURRENT_METHODS = new Set<string>([
   zcodeProtocolMethods.sessionLifecycleStop,
   zcodeProtocolMethods.sessionLifecycleRestart,
 ]);
+// 执行引擎管理由 CLI 管理模块自己的互斥与代次控制；放进连接串行队列会让长时安装
+// 堵住会话命令，也会让设置页并发发出的状态读取互相排队。请求彼此独立，收到即处理。
+const ENGINE_MANAGEMENT_CONCURRENT_METHODS = new Set<string>([
+  V4_METHODS.codexManagement,
+]);
 // 插件读请求收到即处理，不排在安装/更新之后。describe 写 manifest 的分支自带 storage lock；
 // list/overview 是同步 handler，执行中不让出事件循环，seed 只在内容变化时写盘，
 // 不会与安装跨 await 的读改写交错。
@@ -246,7 +251,8 @@ export class ZCodeProtocolNdjsonConnection {
       "id" in message &&
       "method" in message &&
       (PLUGIN_READ_IMMEDIATE_METHODS.has(message.method) ||
-        SESSION_LIFECYCLE_CONCURRENT_METHODS.has(message.method))
+        SESSION_LIFECYCLE_CONCURRENT_METHODS.has(message.method) ||
+        ENGINE_MANAGEMENT_CONCURRENT_METHODS.has(message.method))
     ) {
       // Bugfix：插件详情与列表曾排在串行队列里，安装 A 下载期间打开详情卡在组件 loading，
       // 新建右侧标签页（新 store 首次加载 list/overview）卡在骨架屏。读请求不依赖前序请求的

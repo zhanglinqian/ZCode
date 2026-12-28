@@ -197,6 +197,7 @@ type LocalInstall = NonNullable<React.ComponentProps<typeof LocalEngineStatusCar
 /** WorkBuddy 引擎面板：状态/安装卡 + 账号说明 + 模型偏好。 */
 export function WorkBuddyEnginePanel({
   status,
+  loading,
   local,
   missingHint,
   install,
@@ -204,6 +205,7 @@ export function WorkBuddyEnginePanel({
   onRefresh,
 }: {
   status: SettingsView["workbuddy"];
+  loading?: boolean;
   local: boolean;
   missingHint: string;
   install: LocalInstall | undefined;
@@ -216,6 +218,7 @@ export function WorkBuddyEnginePanel({
         testId={TID_WORKBUDDY_ENGINE}
         engine="workbuddy"
         status={status}
+        loading={loading}
         missingHint={missingHint}
         onRefresh={onRefresh}
         install={install}
@@ -244,6 +247,7 @@ export function WorkBuddyEnginePanel({
 /** MiniMax 引擎面板：状态/安装卡 + 账号卡 + 模型偏好 + 套餐额度。 */
 export function MiniMaxEnginePanel({
   status,
+  loading,
   local,
   missingHint,
   install,
@@ -251,6 +255,7 @@ export function MiniMaxEnginePanel({
   onRefresh,
 }: {
   status: SettingsView["minimax"];
+  loading?: boolean;
   local: boolean;
   missingHint: string;
   install: LocalInstall | undefined;
@@ -263,6 +268,7 @@ export function MiniMaxEnginePanel({
         testId={TID_MINIMAX_ENGINE}
         engine="minimax"
         status={status}
+        loading={loading}
         missingHint={missingHint}
         onRefresh={onRefresh}
         install={install}

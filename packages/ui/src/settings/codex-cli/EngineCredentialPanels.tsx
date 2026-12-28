@@ -316,7 +316,7 @@ export function CodexAccountCard({
               void onReload();
             }}
           >
-            {t(accountBusy ? "loading" : "reloadAccount")}
+            {t(accountBusy && !identity ? "loading" : "reloadAccount")}
           </Button>
         }
       />

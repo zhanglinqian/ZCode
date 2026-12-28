@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { homedir } from "node:os";
 import { execFile } from "node:child_process";
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
@@ -92,16 +92,46 @@ const hashes = new Map([
   ["win32-x64","b1ace379282a421fdd144e7b4b6870bec23daba268f8919e3405b307d7c5500e"],
 ]);
 
+// Node 摘要与版本只随文件身份变化；设置页每次读取状态不必重复哈希上百 MB 的二进制。
+async function nodeIdentity(path: string): Promise<string | undefined> {
+  try {
+    const info = await stat(path, { bigint: true });
+    if (!info.isFile()) return undefined;
+    return [info.ino, info.mtimeNs, info.size].join(":");
+  } catch {
+    return undefined;
+  }
+}
+
+const verifiedNodeCache = new Map<string, { identity: string; ok: boolean }>();
+const verifiedNodeLoads = new Map<string, Promise<boolean>>();
+const nodeReadyCache = new Map<string, { identity: string; ok: boolean }>();
+
 export async function verifiedNode(path:string) {
   const expected = hashes.get(process.platform+"-"+process.arch);
   if (!expected || !isAbsolute(path)) return false;
-  try {
-    const hash=createHash("sha256");
-    for await (const chunk of createReadStream(path)) hash.update(chunk);
-    return hash.digest("hex")===expected;
-  } catch {
-    return false;
+  const identity = await nodeIdentity(path);
+  if (identity) {
+    const cached = verifiedNodeCache.get(path);
+    if (cached?.identity === identity) return cached.ok;
+    const pending = verifiedNodeLoads.get(path);
+    if (pending) return pending;
   }
+  const load = (async () => {
+    try {
+      const hash=createHash("sha256");
+      for await (const chunk of createReadStream(path)) hash.update(chunk);
+      const ok = hash.digest("hex")===expected;
+      if (identity) verifiedNodeCache.set(path, { identity, ok });
+      return ok;
+    } catch {
+      return false;
+    } finally {
+      verifiedNodeLoads.delete(path);
+    }
+  })();
+  if (identity) verifiedNodeLoads.set(path, load);
+  return load;
 }
 
 function miseNode() {
@@ -120,15 +150,25 @@ export function desktopDsh(
   const verify = !override && !cli;
   const manager = isAbsolute(node) ? createDshManager(root, node) : undefined;
   async function ready() {
-    if (!manager || (verify && !(await verifiedNode(node)))) return false;
-    try {
-      const { stdout } = await promisify(execFile)(node, ["--version"], {
-        env: { SystemRoot: process.env.SystemRoot }, windowsHide: true, timeout: 10000,
-      });
-      return compatibleNode(stdout.trim());
-    } catch {
-      return false;
+    if (!manager) return false;
+    const identity = await nodeIdentity(node);
+    if (identity) {
+      const cached = nodeReadyCache.get(node);
+      if (cached?.identity === identity) return cached.ok;
     }
+    let ok = false;
+    if (!verify || (await verifiedNode(node))) {
+      try {
+        const { stdout } = await promisify(execFile)(node, ["--version"], {
+          env: { SystemRoot: process.env.SystemRoot }, windowsHide: true, timeout: 10000,
+        });
+        ok = compatibleNode(stdout.trim());
+      } catch {
+        ok = false;
+      }
+    }
+    if (identity) nodeReadyCache.set(node, { identity, ok });
+    return ok;
   }
   return {
     async status() {

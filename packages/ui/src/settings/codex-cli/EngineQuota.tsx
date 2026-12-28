@@ -103,7 +103,7 @@ export function CodexQuotaSection({
     <div
       className="space-y-2"
       data-testid="codex-quota"
-      data-state={error ? "error" : quota ? "ready" : "loading"}
+      data-state={error ? "error" : quota ? "ready" : loading ? "loading" : "idle"}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-ui-base font-medium">{t("quota")}</h3>
@@ -114,7 +114,7 @@ export function CodexQuotaSection({
           onClick={onRefresh}
           data-testid="codex-quota-refresh"
         >
-          {t(loading ? "loading" : "refreshQuota")}
+          {t(loading && !quota ? "loading" : "refreshQuota")}
         </Button>
       </div>
       {error ? (
@@ -298,7 +298,7 @@ export function DshQuotaSection({
     <div
       className="space-y-2"
       data-testid="dsh-quota"
-      data-state={error ? "error" : quota ? "ready" : "loading"}
+      data-state={error ? "error" : quota ? "ready" : loading ? "loading" : "idle"}
     >
       <h3 className="text-ui-base font-medium">{t("dshBalance")}</h3>
       {error ? (

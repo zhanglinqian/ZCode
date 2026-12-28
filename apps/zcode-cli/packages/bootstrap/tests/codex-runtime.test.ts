@@ -1,4 +1,4 @@
-import { readdir, stat, mkdtemp, mkdir, writeFile, chmod, rm } from "node:fs/promises";
+import { readdir, readFile, stat, mkdtemp, mkdir, writeFile, chmod, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -56,6 +56,48 @@ describe("bundled Codex selection", () => {
       // 平台签名会改变二进制；运行时不能拿签名前的摘要误判有效资源。
       await expect(resolveCodexRuntime({ ...input, arch: "x64" })).rejects.toThrow(/platform/);
     } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Codex version snapshot", () => {
+  it("reuses the version for the same executable identity and re-probes after replacement", async () => {
+    const root = await mkdtemp(join(tmpdir(), "codex-version-cache-"));
+    try {
+      const script = join(root, "codex.cjs");
+      const executable = process.platform === "win32" ? join(root, "codex.cmd") : script;
+      const count = join(root, "spawns");
+      const writeFixture = async (version: string, revision: number) => {
+        await writeFile(
+          script,
+          `#!${process.execPath}\nconst fs = require("node:fs");\nfs.appendFileSync(${JSON.stringify(count)}, "x");\nprocess.stdout.write(${JSON.stringify(`codex-cli ${version}\n`)});\n`,
+        );
+        if (process.platform === "win32") {
+          await writeFile(
+            executable,
+            `@echo off\r\nrem ${"x".repeat(revision)}\r\n"${process.execPath}" "${script}" %*\r\n`,
+          );
+        }
+        await chmod(script, 0o755);
+      };
+      await writeFixture("1.2.3", 1);
+      vi.stubEnv("ZCODE_CODEX_BIN", executable);
+      vi.stubEnv("ZCODE_CODEX_LICENSE_PATH", "");
+      vi.stubEnv("ZCODE_CODEX_BUNDLE_ROOT", "");
+      const { readCodexVersion } = await import("../src/codex-engine/runtime-info.js");
+      const [first, parallel] = await Promise.all([
+        readCodexVersion(false),
+        readCodexVersion(false),
+      ]);
+      expect(first).toMatchObject({ kind: "version", version: "1.2.3", source: "override" });
+      expect(parallel).toEqual(first);
+      expect(await readFile(count, "utf8")).toBe("x");
+      await writeFixture("1.2.4", 2);
+      expect(await readCodexVersion(false)).toMatchObject({ kind: "version", version: "1.2.4" });
+      expect(await readFile(count, "utf8")).toBe("xx");
+    } finally {
+      vi.unstubAllEnvs();
       await rm(root, { recursive: true, force: true });
     }
   });

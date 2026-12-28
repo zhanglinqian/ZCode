@@ -1,6 +1,7 @@
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { zcodeProtocolMethods, type ZCodeProtocolMessage } from "@zcode/shared";
+import { V4_METHODS } from "@zcode/shared/zcode-protocol-v4";
 import { ZCodeProtocolNdjsonConnection } from "../src/zcode-protocol/transport.js";
 
 describe("ZCodeProtocolNdjsonConnection", () => {
@@ -745,6 +746,52 @@ describe("ZCodeProtocolNdjsonConnection", () => {
 function frame(message: ZCodeProtocolMessage): string {
   return `${JSON.stringify(message)}\n`;
 }
+
+describe("execution engine management admission", () => {
+  it("dispatches management reads concurrently while a slow management request is running", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const entered: string[] = [];
+    const slow = Promise.withResolvers<void>();
+    const connection = new ZCodeProtocolNdjsonConnection({
+      input,
+      output,
+      handleMessage: async (message) => {
+        if (!("id" in message) || !("method" in message)) return;
+        entered.push(String(message.id));
+        if (message.id === "slow") await slow.promise;
+        return { id: message.id, result: {} };
+      },
+    });
+    connection.start();
+    input.write(
+      [
+        frame({
+          id: "slow",
+          method: V4_METHODS.codexManagement,
+          params: { action: "check" },
+        }),
+        frame({
+          id: "version",
+          method: V4_METHODS.codexManagement,
+          params: { action: "version" },
+        }),
+        frame({
+          id: "account",
+          method: V4_METHODS.codexManagement,
+          params: { action: "account" },
+        }),
+      ].join(""),
+    );
+    try {
+      await vi.waitFor(() => expect(entered).toEqual(["slow", "version", "account"]));
+    } finally {
+      slow.resolve();
+      input.end();
+      await connection.waitForClose();
+    }
+  });
+});
 
 describe("session lifecycle transport admission", () => {
   it("keeps lifecycle queries and operations available behind a hung ordinary request", async () => {
