@@ -151,6 +151,8 @@ const engineSource = z.union([
 ]);
 export const codexManagementParamsSchema = z.union([
   z.object({action:z.literal("dshInstall"),generation,version:z.string().min(1).max(64)}).strict(),
+  // 只读检查各外部执行引擎官方 npm 最新版；不下载、不安装，是否更新由用户决定。
+  z.object({action:z.literal("engineUpdateCheck"),engine:z.enum(["codex","dsh","workbuddy","minimax"])}).strict(),
   z.object({action:z.literal("workbuddyInstall"),version:z.string().min(1).max(64).optional()}).strict(),
   z.object({action:z.literal("minimaxInstall"),version:z.string().min(1).max(64).optional()}).strict(),
   z.object({action:z.literal("minimaxLogin")}).strict(),
@@ -199,6 +201,17 @@ export const codexManagementResultSchema = z.discriminatedUnion("kind", [
       status: z.enum(["ahead", "current", "update"]),
       checkedAt: z.number(),
     }).strict().optional(),
+  }).strict(),
+  z.object({
+    kind: z.literal("engineUpdate"),
+    engine: z.enum(["codex", "dsh", "workbuddy", "minimax"]),
+    current: z.string().min(1).optional(),
+    latest: z.string().min(1),
+    status: z.enum(["update", "current", "ahead"]),
+    checkedAt: z.number(),
+    mirrorOnly: z.boolean().optional(),
+    updatable: z.boolean(),
+    note: z.enum(["snapshot", "unmanaged", "node"]).optional(),
   }).strict(),
   z.object({
     kind: z.literal("catalog"),

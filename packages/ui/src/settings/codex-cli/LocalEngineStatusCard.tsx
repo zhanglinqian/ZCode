@@ -130,6 +130,7 @@ export function LocalEngineStatusCard({
   missingHint,
   onRefresh,
   install,
+  extra,
 }: {
   testId: string;
   engine: "workbuddy" | "minimax";
@@ -137,6 +138,7 @@ export function LocalEngineStatusCard({
   loading?: boolean;
   missingHint: string;
   onRefresh: () => void;
+  extra?: ReactNode;
   install?: {
     version?: string;
     nodeReady?: boolean;
@@ -200,6 +202,7 @@ export function LocalEngineStatusCard({
           )}
         </div>
       )}
+      {extra}
       {status && status.models.length > 0 && (
         <p>
           {intl.formatMessage(

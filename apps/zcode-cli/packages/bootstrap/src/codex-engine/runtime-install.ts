@@ -163,9 +163,10 @@ export async function installCodexRuntime(
   if (!standalone) await resolveBundle(bundle!);
   const license = await readFile(standalone || join(bundle!, "LICENSE"));
   // npm 平台归档不含许可。只接受已逐版对照官方标签的独立许可文本。
+  // 2026-12-28：0.180.0 官方 rust-v0.180.0/LICENSE 摘要与既有白名单一致，随检查更新放行。
   if (
     standalone &&
-    (!["0.171.0-alpha.13.2", "0.178.0", "0.179.0"].includes(version) ||
+    (!["0.171.0-alpha.13.2", "0.178.0", "0.179.0", "0.180.0"].includes(version) ||
       createHash("sha256").update(license).digest("hex") !==
         "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc")
   )

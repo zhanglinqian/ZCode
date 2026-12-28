@@ -60,6 +60,9 @@ describe("本机 Codex CLI 管理", () => {
         { timeout: 30000 },
       );
       expect(["ready", "error"]).toContain(await dshQuota.getAttribute("data-state"));
+      const dshCheck = $('[data-testid="dsh-update-check"]');
+      await dshCheck.waitForDisplayed();
+      await browser.waitUntil(async () => await dshCheck.isEnabled(), { timeout: 30000 });
     }
     for (const [engine, engineTestId] of [
       ["workbuddy", TID_WORKBUDDY_ENGINE],
@@ -75,7 +78,14 @@ describe("本机 Codex CLI 管理", () => {
         const hasInstallButton = await installButton.isExisting();
         const hasNodePrerequisite = /Node(?:\.js)?/u.test(await card.getText());
         expect(hasInstallButton || hasNodePrerequisite).toBe(true);
-      } else expect(await installButton.isExisting()).toBe(false);
+      } else {
+        expect(await installButton.isExisting()).toBe(false);
+        if (state === "installed") {
+          const check = $(`[data-testid="${engine}-update-check"]`);
+          await check.waitForDisplayed();
+          await browser.waitUntil(async () => await check.isEnabled(), { timeout: 30000 });
+        }
+      }
     }
     await clickTestIdByDom("engine-codex");
     // Codex missing: settings now carries the candidate itself, so the install button appears

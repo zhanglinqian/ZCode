@@ -1,4 +1,4 @@
-import { Terminal, Cpu, Bot, LoaderCircle } from "lucide-react";
+import { Terminal, Cpu, Bot } from "lucide-react";
 import type { CodexManagementParams, CodexManagementResult } from "@zcode/shared/zcode-protocol-v4";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { Input } from "@/components/ui/input.js";
@@ -29,13 +29,10 @@ import {
   settingsDetailCardClassName,
   SettingsDetailCardHeader,
 } from "@/settings/SettingsDetailCard.js";
-import { CodexQuotaSection, DshQuotaSection } from "./EngineQuota.js";
-import {
-  DshModelCard,
-  EngineRuntimeStatusCard,
-  engineManagementAdapters,
-} from "./LocalEngineStatusCard.js";
-import { CodexAccountCard, DshCredentialCard } from "./EngineCredentialPanels.js";
+import { CodexQuotaSection } from "./EngineQuota.js";
+import { EngineRuntimeStatusCard, engineManagementAdapters } from "./LocalEngineStatusCard.js";
+import { CodexAccountCard } from "./EngineCredentialPanels.js";
+import { DshEnginePanel } from "./DshEnginePanel.js";
 import { MiniMaxEnginePanel, WorkBuddyEnginePanel } from "./LocalEnginePanels.js";
 
 export function CodexCliSettingsSection() {
@@ -205,7 +202,6 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
   const dsh = settings?.dsh;
   const workbuddy = settings?.workbuddy;
   const minimax = settings?.minimax;
-  const dshRuntimeStatus = engineManagementAdapters.dsh.adaptRuntimeStatus(dsh);
   const codexRuntimeStatus = engineManagementAdapters.codex.adaptRuntimeStatus({ runtime, settings });
   const missing = !runtime && settings?.missing;
   const readQuota = quota.read;
@@ -298,62 +294,27 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
         </SettingsDetailCard>
       )}
       {engine === "dsh" && (
-        <EngineRuntimeStatusCard
-          testId="dsh-engine"
-          installDirectoryTestId="dsh-install-directory"
-          status={dshRuntimeStatus}
-          statusText={
-            installing ? (
-              <span role="status" className="flex items-center gap-2">
-                <LoaderCircle className="size-4 animate-spin" />
-                {t("installing")}
-              </span>
-            ) : !settingsSettled ? (
-              t("loading")
-            ) : !dsh ? (
-              t("dshUnsupported")
-            ) : dsh.state === "installed" ? (
-              dsh.version
-            ) : (
-              t(dsh.state === "missing" ? "missing" : "dshBroken")
-            )
-          }
-          sourceLabel={dshRuntimeStatus?.source ? t(dshRuntimeStatus.source) : undefined}
-        >
-          {dsh && !dsh.nodeReady && <p>{t("dshNode")}</p>}
-          {dsh?.state === "missing" && (
-            <Button
-              disabled={working || dirty || !dsh.nodeReady}
-              onClick={() =>
-                void configure({
-                  action: "dshInstall",
-                  generation: dsh.generation,
-                  version: dsh.candidate,
-                })
-              }
-            >
-              {t("dshInstall")} {dsh.candidate}
-            </Button>
-          )}
-        </EngineRuntimeStatusCard>
-      )}
-      {engine === "dsh" && dsh?.state === "installed" && (
-        <DshCredentialCard
-          credential={dsh.credential}
-          credentialClearable={dsh.credentialClearable}
+        <DshEnginePanel
+          dsh={dsh}
+          loading={!settingsSettled}
           local={!peer}
+          installing={installing}
+          installDisabled={working || dirty || !!pending || authBusy}
           request={request}
-          onRefresh={refreshSettings}
-        />
-      )}
-      {engine === "dsh" && dsh?.state === "installed" && (
-        <DshQuotaSection
           quota={dshQuota.result?.kind === "dshQuota" ? dshQuota.result : undefined}
-          error={dshQuota.error}
-          loading={dshQuota.busy}
+          quotaError={dshQuota.error}
+          quotaLoading={dshQuota.busy}
+          onRefresh={refreshSettings}
+          onInstall={() => {
+            if (!dsh) return;
+            void configure({
+              action: "dshInstall",
+              generation: dsh.generation,
+              version: dsh.candidate,
+            });
+          }}
         />
       )}
-      {engine === "dsh" && <DshModelCard visible={dsh?.state === "installed"} />}
       {engine === "workbuddy" && (
         <WorkBuddyEnginePanel
           status={workbuddy}

@@ -3084,3 +3084,11 @@ exceptions:
     paths:
       - apps/zcode-cli/packages/core/src/runtime/methods/engine-thread-binding.ts
     reason: Codex 连续对话线程续接（documents/方案设计/Codex会话内双向切换方案.md「状态所有者和事件顺序」）：Runtime 独占读写会话级 runtime/engine_thread_binding entry，只做 clean/dirty 状态、配置指纹与历史水位校验；Codex 适配器经私有 port 读取候选并上报线程，不直接访问 SessionStore，不新增对外协议或 UI 状态。沿用 runtime/methods 同目录的模块边界，本次不接管整个 zcode-cli 未受管模块。
+  - id: engine-update-check-unmanaged-new-files
+    rule: unmanaged-new-file
+    paths:
+      - apps/zcode-cli/packages/bootstrap/src/engine-update.ts
+      - packages/ui/src/hooks/useEngineUpdate.ts
+      - packages/ui/src/settings/codex-cli/DshEnginePanel.tsx
+      - packages/ui/src/settings/codex-cli/EngineUpdateNotice.tsx
+    reason: 执行引擎版本检查与用户确认更新（documents/方案设计/焚诀执行引擎版本检查与用户确认更新方案.md）：bootstrap 的 engine-update 只读查询各 npm 包 latest，复用既有引擎发现与下载源；UI 的检查 hook、提示组件与 DSH 面板放在既有 hooks/codex-cli 目录，复用 manageCodex 与既有状态卡，不新增状态 owner；仅为守住文件行数上限从 CodexCliSettingsSection 拆出 DSH 面板，接管整个 bootstrap 与 ui 未受管模块不在本次范围内。

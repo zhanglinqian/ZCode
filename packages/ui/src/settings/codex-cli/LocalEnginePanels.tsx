@@ -11,6 +11,8 @@ import {
   ProviderSelfQuotaSection,
 } from "@/settings/model-provider-section/ProviderSelfQuotaSection.js";
 import { SettingsDetailCard, SettingsDetailCardHeader } from "@/settings/SettingsDetailCard.js";
+import { useEngineUpdate } from "@/hooks/useEngineUpdate.js";
+import { EngineUpdateNotice } from "./EngineUpdateNotice.js";
 import { LocalEngineStatusCard } from "./LocalEngineStatusCard.js";
 import {
   ACCOUNT_TEXT,
@@ -194,6 +196,42 @@ export function MiniMaxQuotaSection() {
 type SettingsView = Extract<CodexManagementResult, { kind: "settings" }>;
 type LocalInstall = NonNullable<React.ComponentProps<typeof LocalEngineStatusCard>["install"]>;
 
+/** 受管 npm 引擎（WorkBuddy / MiniMax）的官方版本检查与用户确认更新。 */
+function useManagedEngineUpdate(input: {
+  request: Request;
+  engine: "workbuddy" | "minimax";
+  local: boolean;
+  installed: boolean;
+  onRefresh: () => void;
+}) {
+  const { request, engine, local, installed, onRefresh } = input;
+  const update = useEngineUpdate(request, engine, local && installed);
+  const [updating, setUpdating] = useState(false);
+  const [updateError, setUpdateError] = useState<string>();
+  async function updateTo(version: string) {
+    if (updating) return;
+    setUpdating(true);
+    setUpdateError(undefined);
+    try {
+      const result =
+        engine === "workbuddy"
+          ? await request({ action: "workbuddyInstall", version })
+          : await request({ action: "minimaxInstall", version });
+      if (result?.kind === "settings") {
+        onRefresh();
+        void update.check();
+      } else {
+        setUpdateError(result?.kind === "error" ? result.reason : "unsupported");
+      }
+    } catch {
+      setUpdateError("unavailable");
+    } finally {
+      setUpdating(false);
+    }
+  }
+  return { update, updating, updateError, updateTo };
+}
+
 /** WorkBuddy 引擎面板：状态/安装卡 + 账号说明 + 模型偏好。 */
 export function WorkBuddyEnginePanel({
   status,
@@ -212,6 +250,14 @@ export function WorkBuddyEnginePanel({
   request: Request;
   onRefresh: () => void;
 }) {
+  const installed = status?.state === "installed";
+  const managed = useManagedEngineUpdate({
+    request,
+    engine: "workbuddy",
+    local,
+    installed,
+    onRefresh,
+  });
   return (
     <>
       <LocalEngineStatusCard
@@ -222,6 +268,17 @@ export function WorkBuddyEnginePanel({
         missingHint={missingHint}
         onRefresh={onRefresh}
         install={install}
+        extra={
+          installed ? (
+            <EngineUpdateNotice
+              testId="workbuddy-update"
+              update={managed.update}
+              updating={managed.updating}
+              updateError={managed.updateError}
+              onUpdate={(version) => void managed.updateTo(version)}
+            />
+          ) : undefined
+        }
       />
       {status?.state === "installed" && (
         <>
@@ -262,6 +319,14 @@ export function MiniMaxEnginePanel({
   request: Request;
   onRefresh: () => void;
 }) {
+  const installed = status?.state === "installed";
+  const managed = useManagedEngineUpdate({
+    request,
+    engine: "minimax",
+    local,
+    installed,
+    onRefresh,
+  });
   return (
     <>
       <LocalEngineStatusCard
@@ -272,6 +337,17 @@ export function MiniMaxEnginePanel({
         missingHint={missingHint}
         onRefresh={onRefresh}
         install={install}
+        extra={
+          installed ? (
+            <EngineUpdateNotice
+              testId="minimax-update"
+              update={managed.update}
+              updating={managed.updating}
+              updateError={managed.updateError}
+              onUpdate={(version) => void managed.updateTo(version)}
+            />
+          ) : undefined
+        }
       />
       {status?.state === "installed" && (
         <>
