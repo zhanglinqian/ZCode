@@ -169,6 +169,10 @@ export function createPairedDeviceP2pService(
       resolveResult = resolve;
       rejectResult = reject;
     });
+    // 响应方（main）从不消费 result：入站流经 onIncomingStream 交给 acceptor，超时/ICE 失败时
+    // closeState 会 reject 一个无人 await 的 Promise → main 进程 unhandledRejection。
+    // 这里挂一个只做兜底的 catch，不改变发起方 await/拒绝语义（result 本身原样返回）。
+    result.catch(() => {});
     const state: Negotiation = {
       id,
       localDeviceId,

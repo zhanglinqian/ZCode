@@ -317,12 +317,14 @@ server-core 的 WS role header 同一信任层级。local renderer 的连接不�
 
 | 项 | 值 |
 | --- | --- |
-| 源码 | `services/device-relay/main.go`（仅标准库，静态编译单二进制） |
+| 源码 | `services/device-relay/main.go` + `stun.go`（仅标准库，静态编译单二进制；无 `go.mod`，构建/测试须显式列出文件） |
 | 部署 | `aliyun-hz`（47.93.185.158）：`/opt/zcode-device-relay/device-relay`，systemd `zcode-device-relay.service`（动态无特权用户、独立 state 目录、开机自启） |
 | 对外 | 经现有 nginx 站点的 `/paired-relay/` 路径转发到 `127.0.0.1:48731`（阿里云安全组未开 48731，所以用 80 端口的路径） |
 | 默认地址 | `ws://47.93.185.158/paired-relay/v1/ws`（`DEFAULT_PAIRED_DEVICE_RELAY_URL`） |
 | 覆盖 | 设置里填中继地址（存系统凭据密文 `paired-devices:relay-url:v1`；留空=显式关闭）；或环境变量 `ZCODE_PAIRED_DEVICE_RELAY_URL` |
-| 回滚 | `systemctl disable --now zcode-device-relay`；nginx 站点有 `fenjue-releases.bak-paired-relay-*` 备份 |
+| P2P STUN | drop-in `zcode-device-relay.service.d/stun.conf`：`Environment=RELAY_STUN_LISTEN=0.0.0.0:3480`；阿里云安全组放行 **UDP 3480**。3480 为部署约定，与桌面 `SELF_HOSTED_STUN_PORT`、Android `_selfHostedStunPort` 一致（改端口三端同步）。未配置该变量时 relay 不开 UDP。 |
+| 构建 | `cd services/device-relay && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 mise x go@1.27.4 -- go build -trimpath -ldflags "-s -w" -o ../../build/device-relay-bin/device-relay-linux-amd64 main.go stun.go`（与线上历史构建参数一致；新增非测试 `.go` 文件时一并列入） |
+| 回滚 | `systemctl disable --now zcode-device-relay`；nginx 站点有 `fenjue-releases.bak-paired-relay-*` 备份；STUN 回滚删掉 `stun.conf` 后 `systemctl restart` |
 
 中继职责严格限定为：设备鉴权与登记（Ed25519 签名挑战，公钥不可经中继替换）、长期邀请码哈希路由、配对申请转交、在线状态、设备间字节流转发、撤销配对。**它看不到 RPC 内容**——转发的字节已经过设备间端到端会话加密。状态文件只存设备公钥、配对关系与邀请码哈希路由。
 
@@ -565,6 +567,18 @@ hello 已接收但连接尚未返回给 owner 的阶段，流仍可能关闭（�
 
 
 ## 8. 验证状态
+
+### 2026-12-28：公网 P2P 打洞不通的网络根因与 STUN 端口改 3480（生产已部署）
+
+- **现象**：Mac（家）↔ ROG-9（公司）配对只能走 relay（45–50ms），每 5 分钟探测 `p2p=x`。
+- **误判纠正**：用 `stun.cloudflare.com` 等域名做 NAT 判定会得到"两端对称 NAT"的假结论——这些域名在两端都解析到 `198.18.x.x` fake-IP（透明代理隧道），映射自然不同。只用国内真实 IP 的 STUN（miwifi/bilibili/hitv）复测：两端同一 socket 对多个目标映射一致，且发往中枢殿 `51821` 的源口 == STUN 映射口（中枢殿 AF_PACKET 抓包见证）→ **两端原始 NAT 都是 cone**。
+- **真正根因（公司侧）**：550w 内 OpenWrt VM 的 WAN 原来是 QEMU user 网络 slirp。slirp 对 UDP 每个目标流新开一个宿主 socket（宿主 `ss -lunp` 可见大量 qemu UDP 口），对外即对称 NAT；OpenWrt `conntrack` 证明 TL-WDR7661 与 OpenWrt masquerade 都保留端口。已于当日把 VM WAN 改为 macvtap 直连 `enp2s0`（VM 内 `eth2`，光猫 DHCP），用户无感；细节见个人知识库与 ssh skill `550w-openwrt.md`。
+- **再一轮误判纠正（同日）**：曾得出"公司光猫对 UDP 3478 改写源端口"的结论，是测量 bug（PowerShell 对 byte 做 `-shl` 截断导致端口解错）+ 测试时 Mac/ROG 交替复用同一源口触发 OpenWrt masquerade 端口冲突避让（同一出口 IP 同一 5 元组冲突时第二条流换端口，正常 NAT 行为）。修正解析后实测：ROG 对 3478 与 3480 的 STUN 映射均 == 本地口（54472→54472 …），**光猫无 3478 特例，公司侧 cone + 保留端口**。
+- **改动（保留）**：STUN 端口定为 **3480**（部署约定，非因光猫）：桌面 `SELF_HOSTED_STUN_PORT = 3480`（`p2p.ts`）、Android `_selfHostedStunPort = 3480`（`device_p2p.dart`）、relay drop-in `stun.conf` → `RELAY_STUN_LISTEN=0.0.0.0:3480`。协议/schema 不变。
+- **生产部署（2026-12-28 09:20:59）**：按 `go 1.27.4 / GOOS=linux GOARCH=amd64 CGO_ENABLED=0 -trimpath -ldflags "-s -w"` 构建 `main.go stun.go`，sha256 `dc58b28324c1550936796100e26c817ba9fc3be36a94df7b9dc2ee39ef00146d`；备份 `device-relay.bak-20261228-pre-p2p`、`state.json.bak-20261228-pre-p2p`（同目录）；state 前后均 523 设备 / 29 对 / 4 码；监听 `48731`（TCP）与 `3480`（UDP）；本机 `127.0.0.1:3480` Binding 应答 32 字节 `0x0101`；切换后 9 个客户端已回连。首次部署因加 drop-in 后未 `daemon-reload` 触发自动回滚（旧版恢复、active），补 `daemon-reload` 后重做成功。回滚：删 `stun.conf` → `daemon-reload` → 拷回备份二进制 → `restart`。
+- **公网验证（2026-12-28）**：阿里云安全组已放行 UDP 3480；Mac 与 ROG 查 `47.93.185.158:3480` 均有应答（~25ms），映射端口 == 本地端口（两端此时都在公司网内，Mac 在公司 192.168.2.106）。**跨网打洞实验（2026-12-28）**：Mac（公司 192.168.2.106，映射 `125.46.158.21:57729`，端口保留）↔ 行渊（家，映射 `171.11.4.1:14037`，CGNAT、端口被改写但映射对目标一致）互向对方 STUN 映射地址发包 40 秒，两端各收到 71 个包，**双向直连成功**。**`werift` 公网 DataChannel（同日）**：两端用焚诀自带的 `werift` 各建 `RTCPeerConnection`（`iceServers=stun:47.93.185.158:3480`），只交换 srflx 候选（排除局域网/WireGuard 路径），DataChannel 建立并完成 ping/pong；对照 3478：Mac 侧 5.044 秒收不到任何 srflx 候选（3480 为 64ms），而客户端协商总时限 5 秒，这就是 4.2.9 仍走中继的直接原因。Mac↔ROG 跨网互打待 Mac 回家后再测；桌面/Android 新端口需随下一版发布，真机 P2P 未验。
+- **修复 responder `unhandledRejection`（2026-12-28）**：Mac 与行渊生产日志反复出现 `[main] unhandledRejection: {"terminal":false,"name":"PairedDeviceP2pError"}`。根因：`createState` 为每个协商创建 `result` Promise，发起方 `connect()` 返回并 await 它，但响应方（main）从不消费——入站流经 `onIncomingStream` 交给 acceptor；协商超时/ICE 失败时 `closeState` 调 `rejectResult`，这个无人 await 的 Promise 就变成进程级未处理拒绝。修法：`createState` 内对 `result` 挂一个只做兜底的 `catch`，`result` 本身原样返回，发起方的 await/拒绝语义不变。回归：`pairedDeviceP2P.test.ts` 新增「responder 收到无法解密的 data 信号 → terminal 失败」场景，监听 `process.unhandledRejection` 断言计数为 0；变异验证去掉修复后该用例红（`expected 1 to be +0`）。
+- **验证**：`pairedDeviceP2P.test.ts` 6/6（新增 `createSelfHostedStunUrl` 端口 3480 用例、responder 失败无未处理拒绝用例）；`pnpm typecheck` 通过；`pnpm lint` 1452 warnings / 0 errors（基线）；`architecture:check --changed` 0；`go vet` + `go test -race` 通过；`flutter analyze` 无问题。`p2p.ts`、该测试文件与两份 docs 的 oxfmt 在 HEAD 基线即失败（既有格式问题，本次不扩大差异）。
 
 ### 2026-12-27：配对 Windows 的 WSL 项目被 Provider Provisioning 拦住（修复）
 

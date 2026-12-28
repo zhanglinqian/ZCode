@@ -1,6 +1,6 @@
 # 配对设备 P2P NAT 打洞安全规格
 
-> 状态：实现中（2026-12-26）。Shared/Go 信令合同、STUN Binding 服务、Desktop 与 Android WebRTC/加密协商、LAN→P2P→relay 选路已接入；桌面本机双端 DataChannel 回归通过，Android 静态分析与协议合同回归通过。`werift@0.29.4`、`flutter_webrtc@1.8.0` 已加入依赖；真实公网 NAT 与生产 STUN UDP 监听/防火墙仍未验/未授权。
+> 状态：实现中（2026-12-26；2026-12-28 生产 relay 已部署 P2P 信令 + STUN `3480`，STUN 端口改 3480 见 §8）。Shared/Go 信令合同、STUN Binding 服务、Desktop 与 Android WebRTC/加密协商、LAN→P2P→relay 选路已接入；桌面本机双端 DataChannel 回归通过，Android 静态分析与协议合同回归通过。`werift@0.29.4`、`flutter_webrtc@1.8.0` 已加入依赖；两端原始 NAT 已实测为 cone，公网 3480 安全组已放行，Mac（公司）↔行渊（家，CGNAT）UDP 双向打洞与 `werift` 公网 DataChannel ping/pong 均已通过（2026-12-28）；同日修复 Desktop responder 协商失败时的 `unhandledRejection`。真实配对设备认证链路与真机 P2P 待桌面/Android 新版发布后验证（验证记录见[配对设备 README](./README.md) §8）。
 > 现有配对不变量见[配对设备 README](./README.md) §2、§4、§7；Host/RPC owner 与手机 `web-remote-replayable` 语义按根 `AGENTS.md`。
 
 ## 1. 目标与边界
@@ -15,7 +15,7 @@ LAN TCP + 设备握手（现有） → ICE / WebRTC DataChannel 直连 → 现�
 - P2P 只在已配对 deviceId 间尝试；不能替代配对审批、不能新增配对关系、不能绕过 `inboundAcceptor` 当前配对公钥校验。
 - ICE 不是成功承诺。对称 NAT、CGNAT、企业防火墙或 UDP 被禁时，限时失败并回到现有 relay。
 - 不部署 TURN；现有 relay 是稳定兜底，不把中继当 ICE candidate。
-- STUN 使用同一中枢殿的自托管 Binding 服务；不调用第三方 STUN。UDP 监听/防火墙调整是独立生产部署，需另外确认。
+- STUN 使用同一中枢殿的自托管 Binding 服务；不调用第三方 STUN。UDP 监听与安全组已于 2026-12-28 随生产 relay 部署完成（`RELAY_STUN_LISTEN=0.0.0.0:3480`，见[配对设备 README](./README.md) §7）。
 
 ## 2. 所有者与模块边界
 
@@ -23,7 +23,7 @@ LAN TCP + 设备握手（现有） → ICE / WebRTC DataChannel 直连 → 现�
 | --- | --- | --- |
 | 目标端配对目录与入站授权 | Main 配对服务 / `inboundAcceptor` | P2P DataChannel 只有经过已有设备签名 session hello 后才可触发 Host attachment；握手失败不能回退成未认证 attachment。 |
 | Desktop 出站 PeerConnection | 当前 Window Host paired connection owner（与 `windowRemoteConnectionRegistry` 逻辑连接代次一致） | 不另在 Renderer 保存已接受 PeerConnection；PeerConnection 关闭、Host dispose、目标移除或 generation 变化时结束本次尝试。 |
-| Desktop 入站 offer/answer | `pairedDeviceService` 生命周期内的 `paired-device-p2p` owner | 只保存当前 pending negotiation；按 peer deviceId + negotiationId 去重；固定 5 秒 deadline 持续到设备签名 hello 成功；完成、撤销或进程退出即清除。 |
+| Desktop 入站 offer/answer | `pairedDeviceService` 生命周期内的 `paired-device-p2p` owner | 只保存当前 pending negotiation；按 peer deviceId + negotiationId 去重；固定 5 秒 deadline 持续到设备签名 hello 成功；完成、撤销或进程退出即清除。响应方不消费协商结果 Promise（入站流经 `onIncomingStream` 交给 acceptor），失败只做内部清理，不得向进程泄漏 `unhandledRejection`。 |
 | Android 出站 P2P attempt | Dart `DevicePeerTransport` / 当前 session page transport owner | 不在 WebView/Zustand/settings 另存已连接状态；peer close / session 结束取消 attempt。 |
 | 信令路由 | Go `device-relay` | 只鉴权并在已配对双方间转发短生命周期信令；不解析 SDP 业务、不保存 candidate/task/session。 |
 | STUN 映射查询 | 中枢殿 STUN Binding 服务 | 无用户/配对/会话状态，只返回映射后的源 endpoint；按源 IP 限速，不转发应用数据。 |
@@ -112,7 +112,7 @@ Initiator Host / Android            Relay (signalling only)             Target D
 ## 8. Dependency and deployment boundary
 
 - Approved and added dependencies: Desktop Host Node `werift@0.29.4` (MIT, Node >=22; Electron 44 embeds Node 24.21), Android `flutter_webrtc@1.8.0` (MIT, Android DataChannel; current APK minSdk 24, plugin minimum 23). Android uses the existing AGP 9.0.1 / Kotlin 2.3.20 / Gradle 9.1.0 toolchain; `flutter analyze` is clean.
-- Self-hosted STUN Binding support is implemented in the Go relay with no new Go dependency. Clients derive `stun:<relay-host>:3478`; production UDP listener and firewall deployment remain separate and require explicit approval. Until deployed, ICE may fail and existing relay remains functional.
+- Self-hosted STUN Binding support is implemented in the Go relay with no new Go dependency. Clients derive `stun:<relay-host>:3480`. 3480 is a deployment convention chosen 2026-12-28 (production relay listens `RELAY_STUN_LISTEN=0.0.0.0:3480`); any port works in principle, but the desktop `SELF_HOSTED_STUN_PORT`, Android `_stunUrl` and relay env must stay in sync. 生产部署已完成，验证记录见[配对设备 README](./README.md) §8。Until deployed, ICE may fail and existing relay remains functional.
 - No third-party STUN endpoint, no TURN server.
 
 ## 9. Non-goals

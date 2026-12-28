@@ -4,7 +4,7 @@
 
 ## 默认执行方式
 
-- **打包/发布默认通过 ZCode 保存工作流 `fenjue-release` 执行**：`.zcode/workflows/fenjue-release.dwf.ts`（参数 `platforms=all` 或逗号分隔 `macos,windows,linux,android`；`channel=preview|stable`；`publish=true|false`）。工作流按本文六阶段编排，子代理照本文各阶段执行。
+- **打包/发布默认通过 ZCode 保存工作流 `fenjue-release` 执行**：`.zcode/workflows/fenjue-release.dwf.ts`（参数 `platforms=all` 或逗号分隔 `macos,windows,linux,android`；`channel=preview|stable`；`publish=true|false`）。每次运行都会附带构建并验包 Source Server 制品；发布时还会将其封存到版本目录，不生成 current 入口。工作流按本文六阶段编排，子代理照本文各阶段执行。
 - 只有工作流不可用、运行失败，或用户明确要求手工时，才按本文手工分阶段执行，并在汇报里说明原因。
 - 工作流唯一不做的前置是升版本号（根 `package.json` 与 `apps/fenjue-mobile/pubspec.yaml`）。**提交、合并 `main`、推送 `origin/main` 由工作流阶段 0 完成**：有未提交改动就按 Conventional Commits 提交，不在 `main` 就切过去合并，再推送；合并冲突、推送被拒、改动里出现凭据类文件时停下交还用户，不自动解决、不强推。
 - 若版本变更了 npm 依赖（`package.json` / `pnpm-lock.yaml`），远程构建机（ROG-9 / WSL）构建前必须先 `pnpm install --frozen-lockfile`（见阶段 2 各平台步骤）；`pnpm bundle:desktop` 不会自动安装依赖。
@@ -27,18 +27,19 @@
 
 ## 做什么
 
-把一次焚诀打包/发布拆成六个阶段；**源码对齐与包上传保持顺序，其余互相独立的预检、四端构建、promote 和远端复核并行**：
+把一次焚诀打包/发布拆成六个阶段；**源码对齐与包上传保持顺序，其余互相独立的预检、四端应用构建、Source Server 制品构建、promote 和远端复核并行**：
 
 ```text
-提交并合并 main 推送 → 对齐 Mac/ROG-9 Windows/ROG-9 WSL → 并行预检与四端构建 → 单通道上传队列（先到先传）→ 并行 promote → 并行远端复核
+提交并合并 main 推送 → 对齐 Mac/ROG-9 Windows/ROG-9 WSL → 并行预检、四端应用构建与 Source Server 构建 → 单通道上传队列（先到先传，Source Server 最后）→ 应用平台并行 promote → 应用平台与 Source Server 远端复核
 ```
 
-- 四个平台共用三份源码 checkout：Mac 本机（macOS）、ROG-9 原生 Windows checkout（Windows）、ROG-9 WSL checkout（Linux 与 Android）。即使只选部分平台，也先按安全规则把这三个 checkout 对齐到同一个完整 commit SHA；检查全部 checkout 后才允许快进落后端。
-- 平台由用户每次指定（`platforms` 参数），只对所选平台构建、上传、切换、复核。
-- 依赖与工具链检查、发布版本检查等互相独立的预检并行；依赖安装仅在各 checkout 对齐后按需进行。四端构建并行，构建成功后立即完成本地验包并入队。
-- **上传是单通道队列**：按入队先后上传，同时入队时按 `macos → windows → linux → android` 定序。同一时刻只允许一个平台在 stage/upload/seal；Windows/Linux sealed state 回到 Mac 后才启动下一个——中枢殿带宽有限，禁止并发上传互相挤占。先打完的端不必等其余端构建结束。
-- 全部成功封存后，各平台现取自己的入口摘要并独立执行 CAS promote；全部 promote 完成后，各平台独立远端复核。promote 或复核的单端失败要汇总报告，不能把失败端记为成功。
-- 构建失败只影响该端：失败的平台不上传、不 promote，其余平台照常上传并上线，结果里标为 `partial`。某端上传失败则停止队列、不 promote 任何平台（已封存的保留，重跑时复用）。
+- 四个平台共用三份源码 checkout：Mac 本机（macOS 与 Source Server）、ROG-9 原生 Windows checkout（Windows）、ROG-9 WSL checkout（Linux 与 Android）。即使只选部分应用平台，也先按安全规则把这三个 checkout 对齐到同一个完整 commit SHA；检查全部 checkout 后才允许快进落后端。
+- 应用平台由用户每次指定（`platforms` 参数），只对所选应用平台构建、上传、切换、复核；Source Server 作为每次版本发布的必需制品自动构建并封存。`publish=false` 时它只在本地构建验包，不上传。
+- 依赖与工具链检查、发布版本检查等互相独立的预检并行；依赖安装仅在各 checkout 对齐后按需进行。四端应用构建并行，Mac 上的 Source Server 构建与 macOS 应用构建串行以避免争用构建缓存，并与 Windows / Linux / Android 构建并行。每个成功产物都先本地验包，再进入单通道上传队列。
+- **上传是单通道队列**：按入队先后上传，同时入队时按 `macos → windows → linux → android → source-server` 定序。同一时刻只允许一个平台在 stage/upload/seal；Windows/Linux sealed state 回到 Mac 后才启动下一个——中枢殿带宽有限，禁止并发上传互相挤占。先打完的端不必等其余端构建结束。
+- `source-server` 只封存到 `<ver>/source-server/`，不进入 `current/` 或 `current-preview/`，也不执行 promote。四个平台应用入口成功封存后，再 seal Source Server；全部完成后仅对已封存的应用平台独立 CAS promote 并远端复核。
+- 任一应用平台构建失败仍按 `partial` 处理；Source Server 构建失败则不 promote 本轮任何应用平台，避免新桌面包上线后缺少同版远端运行时。任一上传失败则停止队列、不 promote 任何应用平台；已封存目录保留，后续重跑按 sealed state 复用。
+
 - **不自动改版本号、不安装或替换应用、不删除历史版本目录/blockmap、不绕过 360 等安全软件、不把密钥口令写进日志或文档**。
 
 ## 参数
@@ -51,12 +52,13 @@
 
 平台与版本/目录对应：
 
-| 平台      | 构建机                                                                                                    | 版本来源                                                                             | 归档目录（仓库根相对）                                                                                                                   |
-| --------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `macos`   | 本机（macOS arm64）                                                                                       | 根 `package.json` `version`                                                          | `build/fenjue-releases/<ver>/macos-arm64/`                                                                                               |
-| `windows` | ROG-9 `E:\GitHub\ZCode`                                                                                   | 同上                                                                                 | ROG-9 `build/fenjue-releases/<ver>/windows-x64/`；Mac 留 state 与元数据                                                                  |
-| `linux`   | WSL `/home/zhang/project/github/ZCode`                                                                    | 同上                                                                                 | WSL `build/fenjue-releases/<ver>/linux-x64/`；Mac 留 state 与元数据                                                                      |
-| `android` | ROG-9 Ubuntu WSL `/home/zhang/project/github/ZCode`（与 Linux 共用 checkout，两者同时构建，写入面不相交） | `apps/fenjue-mobile/pubspec.yaml` 的 `version: <name>+<code>` → 目录 `<name>-<code>` | APK 在 WSL build 生成后只回传 APK 到 Mac；Mac 生成 candidate 与 release state，归档 `build/fenjue-releases/<name>-<code>/android-arm64/` |
+| 平台            | 构建机                                                                                                    | 版本来源                                                                             | 归档目录（仓库根相对）                                                                                                                   |
+| --------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `macos`         | 本机（macOS arm64）                                                                                       | 根 `package.json` `version`                                                          | `build/fenjue-releases/<ver>/macos-arm64/`                                                                                               |
+| `windows`       | ROG-9 `E:\GitHub\ZCode`                                                                                   | 同上                                                                                 | ROG-9 `build/fenjue-releases/<ver>/windows-x64/`；Mac 留 state 与元数据                                                                  |
+| `linux`         | WSL `/home/zhang/project/github/ZCode`                                                                    | 同上                                                                                 | WSL `build/fenjue-releases/<ver>/linux-x64/`；Mac 留 state 与元数据                                                                      |
+| `android`       | ROG-9 Ubuntu WSL `/home/zhang/project/github/ZCode`（与 Linux 共用 checkout，两者同时构建，写入面不相交） | `apps/fenjue-mobile/pubspec.yaml` 的 `version: <name>+<code>` → 目录 `<name>-<code>` | APK 在 WSL build 生成后只回传 APK 到 Mac；Mac 生成 candidate 与 release state，归档 `build/fenjue-releases/<name>-<code>/android-arm64/` |
+| `source-server` | Mac 本机 `/Volumes/data/GitHub/ZCode`（与 macOS 应用构建串行）                                            | 根 `package.json` `version`                                                          | 四种目标归档与描述符放在 `build/fenjue-releases/<ver>/source-server/release/`；state 放在同目录的 `state/`                               |
 
 入口清单（目标通道 `preview` 用 `current-preview/`，`stable` 用 `current/`）：
 
@@ -99,12 +101,25 @@
    - 如果任一远端 dirty、ahead/diverged、路径不是上述主检出、`origin/main` 与 pinned SHA 不同，停止，**不要对任何远端执行 pull**。仅当全部 clean，且 HEAD 落后但可快进至 pinned SHA 时，按 Windows → WSL 顺序执行 `git pull --ff-only origin main`；之后复核完整 SHA 都等于 pinned SHA 且工作区 clean。禁止 reset/stash/clean/建副本。
 4. 三处代码都对齐后，**按需**安装依赖（锁文件没变就跳过，不要每次无条件重装——2026-12-26 实测无条件重装让预检耗时 27 分钟）：分别在 Mac、ROG-9 Windows、WSL checkout 检查 `node_modules` 存在且 `git hash-object node_modules/.pnpm/lock.yaml` 等于 `git rev-parse HEAD:pnpm-lock.yaml`（pnpm 安装后会把锁文件副本放在这里；三台机器实测均为 `98a0e50cb08948c63611666057f93bdcca7c8a6b`），满足则跳过，不等或 `node_modules` 缺失才跑 `pnpm install --frozen-lockfile`（Windows 使用 `fj-install-aNN.cmd` 同款 PATH/Node/pnpm 环境；WSL 用 mise Node/pnpm PATH）。**不要用 `cmp`/`fc /b` 逐字节比对工作区的 `pnpm-lock.yaml`**：ROG-9 开着 `core.autocrlf=true`，检出是 CRLF（930409 字节）、安装副本是 LF（903797 字节），永远比不相等。任何 install 失败都在构建前停止。
 5. 若选 Android，确认 WSL 工具链可用——**三台构建机的工具链一致，均由 mise 管理**（Node/pnpm/Flutter/Android SDK/JDK 同源），预检只需在 mise 环境下确认 `flutter --version`、Java 17、Android SDK 的 `aapt` / `apksigner` 可用且版本符合，并核对仓库忽略的 `apps/fenjue-mobile/android/local.properties` 指向 WSL 的 SDK 路径；Flutter 依赖同样按需：仅当 `apps/fenjue-mobile/.dart_tool/package_config.json` 缺失或 `pubspec.lock` 比它新时才跑 `flutter pub get --enforce-lockfile`，否则跳过。确认 ROG-9 用户已有 `/mnt/c/Users/zhang/.fenjue-release/secrets/fenjue-android-release.p12` 与 `.fenjue-android-release-password` 可读。只检查版本/路径与文件存在，**不读、不输出口令或 keystore 内容，不自行安装或升级工具，也不从 Mac 复制签名材料**；版本或路径异常才 blocker。candidate 更新私钥继续留在 Mac。
-6. 目标通道入口须低于目标版本（桌面按 semver，Android 按 `versionCode`），目标不可变版本目录尚未封存。现取线上入口清单判定；版本相等/更高或目标已封存即 blocker。
+6. 目标通道入口须低于目标版本（桌面按 semver，Android 按 `versionCode`），目标不可变版本目录尚未封存。现取线上入口清单判定；版本相等/更高或目标已封存即 blocker。发布时还须确认 `/<ver>/source-server/source-server-release.json` 尚不存在，避免覆盖已封存的同版本远端运行时。
 7. 返回目标 pinned SHA、三个 checkout 的完整 HEAD/clean 结果、依赖安装结果、Android WSL readiness（若选择 Android）和实际读到的线上版本。任何 blocker → `ok=false`，不进入构建阶段。
 
 ## 阶段 2：构建与本地验包（严禁上传）
 
-Mac、ROG-9 Windows、ROG-9 WSL 的 Linux 构建，以及 WSL 的 Android 构建，**四端同时进行**。构建机由主控设备路由：主设备是 Mac 时，macOS/Source Server 本地执行，Windows 与 WSL 远程执行；主设备是 Windows 时，Windows 本地执行，Mac 与 WSL 远程执行。Linux 与 Android 虽共用 WSL 同一个 checkout，但写入面不相交：桌面打包脚本 `packages/desktop/scripts/bundle.mjs` 不涉及 `apps/fenjue-mobile`，`packages/desktop` 也不依赖 `packages/web`；两边唯一的共同点是 `packages/web/node_modules/.vite`，而 vite 8 的 `cacheDir` 读写只发生在 dev server 与依赖预打包路径上，一次性 `vite build` 不写它（依据：vite 8.0.8 `dist/node/chunks/node.js` 中全部 16 处 `cacheDir` 用法）。两个构建子代理**不得清理、改名或删除对方的构建目录与日志**，不得 kill 不是自己启动的进程；构建后仍须复核 checkout 干净。构建子代理**禁止**执行任何上传动作：不运行 `fenjue-release` 的 `stage/upload/seal`、不运行 `fenjue-release-nix.sh`、不运行 `release-win.ps1`、不 promote、不动线上清单。所有构建子代理开始和结束都必须复核其 checkout 仍是 pinned SHA 且 clean。
+Mac、ROG-9 Windows、ROG-9 WSL 的 Linux 构建，以及 WSL 的 Android 构建，**四端同时进行**；Mac 上的 Source Server 制品与 macOS 应用构建串行，以免两条 prepare 流程同时写入 agent bundle 和 server-cli 构建缓存。构建机由主控设备路由：主设备是 Mac 时，macOS/Source Server 本地执行，Windows 与 WSL 远程执行；主设备是 Windows 时，Windows 本地执行，Mac 与 WSL 远程执行。Linux 与 Android 虽共用 WSL 同一个 checkout，但写入面不相交：桌面打包脚本 `packages/desktop/scripts/bundle.mjs` 不涉及 `apps/fenjue-mobile`，`packages/desktop` 也不依赖 `packages/web`；两边唯一的共同点是 `packages/web/node_modules/.vite`，而 vite 8 的 `cacheDir` 读写只发生在 dev server 与依赖预打包路径上，一次性 `vite build` 不写它（依据：vite 8.0.8 `dist/node/chunks/node.js` 中全部 16 处 `cacheDir` 用法）。两个构建子代理**不得清理、改名或删除对方的构建目录与日志**，不得 kill 不是自己启动的进程；构建后仍须复核 checkout 干净。构建子代理**禁止**执行任何上传动作：不运行 `fenjue-release` 的 `stage/upload/seal`、不运行 `fenjue-release-nix.sh`、不运行 `release-win.ps1`、不 promote、不动线上清单。所有构建子代理开始和结束都必须复核其 checkout 仍是 pinned SHA 且 clean。
+
+### Source Server
+
+每次都为根 `package.json` 的桌面版本生成四种 Source Server 目标。Mac 与 macOS 应用使用同一 pinned checkout；若本轮选择了 macOS，必须等 macOS 应用构建结束后再运行，避免两条 prepare 流程争用缓存。
+
+在 Mac 仓库根（主设备是 Mac 时本机，否则 `ssh mac`）、使用 `mise.toml` 固定的 Node/pnpm 运行；两个环境变量不可省略：
+
+```bash
+mise exec -- env ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 pnpm prepare:remote-assets \
+  >> build/fenjue-releases/<ver>/source-server/build.log 2>&1
+```
+
+该脚本会构建 `linux-x64`、`linux-arm64`、`darwin-x64`、`darwin-arm64`，生成 `packages/desktop/mock-cdn/releases/<ver>/source-server-release.json` 与对应 `zcode-server-*.tar.gz`。本地验包必须核对描述符版本、四个 target 全集、每份归档字节数与 SHA-256；并逐个从归档读取 `manifest.json`，确认 `productId` 为 `fenjue`、存在 `bin/fenjue` 且不存在 `bin/zcode`。身份不符时不得 stage/upload/seal。随后复制通过验包的描述符和归档到 `build/fenjue-releases/<ver>/source-server/release/`，作为上传器输入。构建只写 ignored 产物，结束时 pinned checkout 必须仍 clean。已 seal 的版本不可由标准发布器重封；修复已封存版本须经单独授权并通过存储侧修复流程，不能放宽常规预检。
 
 ### macos
 
@@ -288,6 +303,24 @@ scp 'rog9-wsl:/home/zhang/project/github/ZCode/build/fenjue-releases/<ver>/linux
 scp 'rog9-wsl:/home/zhang/project/github/ZCode/build/fenjue-releases/<ver>/linux-x64/state/linux-x64-<ver>.sig'  build/fenjue-releases/<ver>/linux-x64/state/
 ```
 
+### source-server
+
+仅当本地四个归档均通过 `manifest.productId=fenjue`、`bin/fenjue` 存在且 `bin/zcode` 不存在的身份校验后，才可在 Mac 用发布器 CLI（线上授权的 `rog9-upload` 身份；`~/.fenjue-release/bin/fenjue-release`）上传本地 release 目录。`source-server` 没有 current 入口，只执行 stage/upload/seal，禁止 promote；已 seal 版本标准发布器拒绝重发，不得删除封存标记来绕过。
+
+```bash
+CLI="$HOME/.fenjue-release/bin/fenjue-release"; ca="$HOME/.fenjue-release-ca"
+ver=<ver>
+release="build/fenjue-releases/$ver/source-server/release"
+state="build/fenjue-releases/$ver/source-server/state"
+mkdir -p "$state"
+p=(-endpoint https://10.9.0.1:8443 -ca "$ca/ca.pem" -cert "$ca/rog9-upload.pem" -key "$ca/rog9-upload.key" -release-key "$ca/manifest-private.pem" -state "$state")
+"$CLI" "${p[@]}" stage -channel <preview|stable> source-server "$ver" "$release"
+"$CLI" "${p[@]}" upload source-server "$ver" "$release"
+"$CLI" "${p[@]}" seal source-server "$ver"
+```
+
+判成功：stage/upload/seal 均退出 0，state 内有 `source-server-<ver>.json|.sig`；再读取公网 `/<ver>/source-server/source-server-release.json` 并比对描述符字节，四个归档的 Range/总大小须与描述符一致。它们封存于 NAS 桶的 `/<ver>/source-server/`，不写入口清单。
+
 ### android
 
 在 Mac 用发布器 CLI（`mac-upload` 身份；主设备是 Mac 时本机执行，否则 `ssh mac`；`~/.fenjue-release/bin/fenjue-release` 或 `build/fenjue-publisher-bin.NLxO2a/darwin-arm64/fenjue-release`），对 candidate 目录 `<name>-<code>` 操作：
@@ -308,7 +341,7 @@ p=(-endpoint https://10.9.0.1:8443 -ca "$ca/ca.pem" -cert "$ca/mac-upload.pem" -
 
 ## 阶段 4：切换线上入口（operator promote，Mac 发布锚点）
 
-只对**已封存成功**的平台执行；本轮构建失败、未上传的平台不 promote。不同平台入口互相独立，可并行 promote。**promote 固定在 Mac 使用 operator 证书**：主设备是 Mac 时本机执行，否则通过 `ssh mac` 执行；operator 证书不得复制到 Windows/WSL。每端执行前**现取**当前入口清单 sha256（桌面入口 `latest*.yml` 文件字节；Android `latest.json` 字节）作为 `-expected` 做 CAS，不得沿用旧值。使用 operator 证书：
+只对**已封存成功且有 current 入口**的应用平台执行；本轮构建失败、未上传的平台不 promote。`source-server` 没有 current 入口，只封存版本化制品，永不 promote。不同应用平台入口互相独立，可并行 promote。**promote 固定在 Mac 使用 operator 证书**：主设备是 Mac 时本机执行，否则通过 `ssh mac` 执行；operator 证书不得复制到 Windows/WSL。每端执行前**现取**当前入口清单 sha256（桌面入口 `latest*.yml` 文件字节；Android `latest.json` 字节）作为 `-expected` 做 CAS，不得沿用旧值。使用 operator 证书：
 
 ```bash
 BIN="$PWD/build/fenjue-publisher-bin.NLxO2a/darwin-arm64/fenjue-release"
@@ -327,6 +360,7 @@ p=(-endpoint https://10.9.0.1:8443 -ca "$CA/ca.pem" -cert "$CA/operator.pem" -ke
 - 三端桌面：`node packages/desktop/scripts/verify-fenjue-release.mjs --remote <入口URL> --platform <darwin|win32|linux>`，要求退出码 0 且输出 `[gate] ok`。
 - Android：下载 `current-preview`（或 `current`）的 `android-arm64/latest.json`；按 App 取法验证：`signatures/<sha256(latest.json)>.sig`（88 字节 base64 Ed25519）用内置公钥 `JtjtRkvFoW3rFQkvTy1f/0mmnQteEkUN3M3DfUc4hLg=` 验签 `latest.json` 原始字节；`sha256`/`size` 与 APK 一致；`version`/`versionCode` 为目标值。**不要用入口目录的 `latest.json.sig`（127 字节边车，不是 App 校验的签名）**。
 - Range 抽查：对每个更新包、blockmap（桌面有）、以及 `.sig` 发起 `Range: bytes=0-0`，要求 `206` 且 `Content-Range` 总大小与清单一致。
+- Source Server：读取 `/<ver>/source-server/source-server-release.json`，核对版本与四个 target；按每条记录的 `urls` 顺序对实际下载 URL 发起 Range 请求，要求 `206` 且总大小与描述符的 `sizeBytes` 一致。上传前在 Mac 已逐个核对本地归档 SHA-256/size 与描述符，并从归档检查 `manifest.productId=fenjue`、含 `bin/fenjue` 且不含 `bin/zcode`。
 - 任一复核失败：报告为上线失败，不删除历史版本目录。
 
 ## 常见坑汇总

@@ -36,7 +36,7 @@ Fen Jue 是当前源码构建出的完整 Electron 应用，不是启动器，�
 
 数据根仍由 shared/node 的唯一解析器维护。显式环境目录和运行时用户目录配置沿用原优先级；没有外部环境变量时，桌面包按编译期身份选默认根。CLI 不注入桌面身份常量，作为子进程时由 Main/Host 传递实际路径，不声称独立 CLI 也自动采用 Fen Jue 身份。
 
-**源码执行路径（tsx）的身份回落**：打包/暂存脚本（`pnpm prepare:remote-assets` → `tsx src/packaging/stageCli.ts`）直接跑源码，没有 tsup 注入的 `__ZCODE_PRODUCT_FLAVOR__` define。`@zcode/shared` 在 define 缺失时回落到同一构建开关 `ZCODE_FENJUE_IDENTITY`（`1`/`true` → `fenjue`），与 tsup 注入保持一致。否则焚诀 remote assets 归档的 `bin/<launcher>` 与 `manifest.json.productId` 会按默认 `preview` → 官方 `zcode` 生成：桌面端 fenjue 布局执行 `bin/fenjue update` 报 command not found，且 `current.json` 的 `productId` 会落成 `zcode` 被产品门禁拒绝（2026-12-18 实测根因）。
+**源码执行路径（tsx）的身份回落**：打包/暂存脚本（`pnpm prepare:remote-assets` → `tsx src/packaging/stageCli.ts`）直接跑源码，没有 tsup 注入的 `__ZCODE_PRODUCT_FLAVOR__` define。`@zcode/shared` 在 define 缺失时回落到同一构建开关 `ZCODE_FENJUE_IDENTITY`（`1`/`true` → `fenjue`），与 tsup 注入保持一致。否则焚诀 remote assets 归档的 `bin/<launcher>` 与 `manifest.json.productId` 会按默认 `preview` → 官方 `zcode` 生成：桌面端 fenjue 布局执行 `bin/fenjue update` 报 command not found，且 `current.json` 的 `productId` 会落成 `zcode` 被产品门禁拒绝（2026-12-18 实测根因；2026-12-27 的 4.2.9 Source Server 又因构建命令漏设身份变量复发）。因此发布构建必须显式设置 `ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1`，并逐个验归档内 `manifest.json.productId=fenjue`、有 `bin/fenjue` 且无 `bin/zcode`。
 
 用户级 AGENTS.md、`.agents`、`.claude` 等真实 HOME 语义文件，以及用户选中的项目目录，不随产品改名迁移。继续沿用当前 HOME/.fen-jue-home 的业务数据，不再次搬库。
 
@@ -141,7 +141,7 @@ manifest 走 HTTP 无 TLS，sha512 只保证传输完整；mac 自更新会执�
 
 ### 发布流程
 
-**默认执行保存工作流 `fenjue-release`**（`.zcode/workflows/fenjue-release.dwf.ts`），阶段和构建机以 [fenjue-release 工作流手册](./fenjue-release-workflow.md) 为准：Mac 本机打 macOS（焚诀只构建 zip，不生成不发布的 dmg），ROG-9 Windows 主检出打 Windows，ROG-9 WSL 主检出打 Linux 与 Android。开包前工作流先把本地改动提交、合并 `main` 并推送，再按顺序检查并对齐 Mac、ROG-9 Windows、ROG-9 WSL 三个源码 checkout 到同一个已推送 commit SHA；独立预检并行，之后四端同时构建（Linux 只打 AppImage；Android 与 Linux 复用同一 WSL checkout，写入面不相交），哪端先打完哪端先进入单通道上传队列，上传同一时刻只传一个。全部封存后各平台并行 CAS promote 与远端复核。只有 workflow 不可用/失败或用户明确要求时才按本文下面的手工命令执行，并说明原因。
+**默认执行保存工作流 `fenjue-release`**（`.zcode/workflows/fenjue-release.dwf.ts`），阶段和构建机以 [fenjue-release 工作流手册](./fenjue-release-workflow.md) 为准：Mac 本机打 macOS（焚诀只构建 zip，不生成不发布的 dmg）与 Source Server，ROG-9 Windows 主检出打 Windows，ROG-9 WSL 主检出打 Linux 与 Android。开包前工作流先把本地改动提交、合并 `main` 并推送，再按顺序检查并对齐 Mac、ROG-9 Windows、ROG-9 WSL 三个源码 checkout 到同一个已推送 commit SHA；独立预检并行，之后四端应用并行构建，Mac 上 Source Server 与 macOS 应用串行（Linux 只打 AppImage；Android 与 Linux 复用同一 WSL checkout，写入面不相交）。Source Server 构建必须显式设置 `ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1`；四个归档与描述符每次构建并验包，逐个确认 `manifest.json.productId=fenjue`、含 `bin/fenjue` 且不含 `bin/zcode`，然后随应用平台进入单通道上传队列的末尾，封存到版本目录且不 promote。Source Server 未成功封存时不切换本轮任何应用入口；其余已封存应用平台完成 CAS promote 与远端复核。已封存 Source Server 版本不可通过标准发布器重封；既有版本修复须按单独授权的存储侧流程处理，不改变常规版本不可变保护。只有 workflow 不可用/失败或用户明确要求时才按本文下面的手工命令执行，并说明原因。
 
 ROG-9 WSL 的工具链与 Mac、ROG-9 Windows 一致，均由 mise 管理（Node/pnpm/Flutter/Android SDK/JDK），无需额外预配置；workflow 预检确认版本与 `apps/fenjue-mobile/android/local.properties` 的 WSL SDK 路径即可，并能只读读取 ROG-9 Windows 用户目录下现有发行 keystore；不把 keystore 从 Mac 复制过去。Android 只将已验 APK 回传 Mac，candidate 清单由 Mac 用现有更新私钥生成。预检发现版本/路径异常或签名材料缺失时停止，先处理再发包。
 

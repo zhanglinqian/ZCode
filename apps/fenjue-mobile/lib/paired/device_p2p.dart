@@ -34,11 +34,15 @@ String _newNegotiationId() {
   return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
 }
 
+/// 自托管 STUN 端口：部署约定（2026-12-28 起线上 relay 监听 3480），与桌面
+/// `SELF_HOSTED_STUN_PORT`、relay `RELAY_STUN_LISTEN` 保持一致，改端口需三端同步。
+const int _selfHostedStunPort = 3480;
+
 String _stunUrl(Uri relayEndpoint) {
   final host = relayEndpoint.host.contains(':')
       ? '[${relayEndpoint.host}]'
       : relayEndpoint.host;
-  return 'stun:$host:3478';
+  return 'stun:$host:$_selfHostedStunPort';
 }
 
 class DeviceP2PTransport {
