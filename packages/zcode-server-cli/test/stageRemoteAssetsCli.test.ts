@@ -66,6 +66,7 @@ describe("remote asset staging CLI", () => {
     await runCli(["--linux"]);
     expect(spawn.mock.calls.map((call) => call[1])).toEqual([
       ["--filter", "@zcode/server-cli", "build"],
+      [expect.stringMatching(/build-desktop-agent-cli\.mjs$/u)],
       [
         "--filter",
         "@zcode/server-cli",
@@ -75,6 +76,7 @@ describe("remote asset staging CLI", () => {
         "--target",
         "linux-x64",
         "--skip-component-archives",
+        "--skip-agent-build",
       ],
       [
         "--filter",
@@ -103,8 +105,10 @@ describe("remote asset staging CLI", () => {
   it("preserves all four targets and environment for the default entry", async () => {
     vi.stubEnv("ZCODE_ENV", undefined);
     await runCli([]);
-    expect(spawn).toHaveBeenCalledTimes(5);
-    expect(spawn.mock.calls.slice(1).map((call) => call[1][6])).toEqual(allTargets);
+    expect(spawn).toHaveBeenCalledTimes(6);
+    const stageCalls = spawn.mock.calls.slice(2).map((call) => call[1]);
+    expect(stageCalls.map((args) => args[6])).toEqual(allTargets);
+    for (const args of stageCalls) expect(args).toContain("--skip-agent-build");
     for (const call of spawn.mock.calls) {
       expect(call[1]).not.toContain("--skip-component-archives");
     }
@@ -143,20 +147,22 @@ describe("remote asset staging CLI", () => {
     } finally {
       Object.defineProperty(process, "platform", originalPlatform);
     }
-    expect(spawn).toHaveBeenCalledTimes(3);
-    for (const call of spawn.mock.calls) {
-      expect(call[0]).toBe("pnpm");
+    expect(spawn.mock.calls.filter((call) => call[0] === "pnpm")).toHaveLength(3);
+    for (const call of spawn.mock.calls.filter((item) => item[0] === "pnpm")) {
       expect(call[2].shell).toBe(shell);
     }
   });
 
-  it("does not publish when the second Linux target fails", async () => {
+  it("waits for all Linux target stages and does not collect when one fails", async () => {
     spawn.mockImplementation((_command, args: string[]) => {
       const child = new EventEmitter();
       queueMicrotask(() => child.emit("exit", args.includes("linux-arm64") ? 1 : 0));
       return child;
     });
-    await expect(runCli(["--linux"])).rejects.toThrow(/exited with code 1/);
+    await expect(runCli(["--linux"])).rejects.toThrow(/linux-arm64.*exited with code 1/u);
+    expect(spawn).toHaveBeenCalledTimes(4);
+    expect(spawn.mock.calls.some((call) => call[1].includes("linux-x64"))).toBe(true);
+    expect(spawn.mock.calls.some((call) => call[1].includes("linux-arm64"))).toBe(true);
     expect(begin).toHaveBeenCalledOnce();
     expect(collect).not.toHaveBeenCalled();
   });

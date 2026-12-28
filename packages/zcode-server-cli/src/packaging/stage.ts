@@ -207,7 +207,12 @@ export async function stageRelease(options: StageOptions): Promise<StagedRelease
     force: true,
     recursive: true,
   });
-  await rm(join(outputRoot, ".components"), { force: true, recursive: true });
+  // Target staging may run concurrently; clean only this target's scratch/archive directory.
+  // The whole `.components` parent is shared and deleting it here can remove another target's work.
+  await rm(join(outputRoot, ".components", options.target), {
+    force: true,
+    recursive: true,
+  });
   await mkdir(join(releaseDir, "bin"), { recursive: true });
   await mkdir(runtimeDir, { recursive: true });
   // 每个可独立下载的组件都要带适用声明，并在计算组件哈希前写入。

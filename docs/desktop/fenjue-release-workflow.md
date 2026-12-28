@@ -1,6 +1,6 @@
 # 焚诀打包工作流（fenjue-release）
 
-> 2026-12-28｜对应保存工作流 `.zcode/workflows/fenjue-release.dwf.ts`（ZCode 项目作用域；本仓库 `.zcode/` 在 `.gitignore` 中，文件仅本机生效，跨机共享需另行同步）。基础发布规则以 [fen-jue-product-identity.md](./fen-jue-product-identity.md) 为准，Android 见 [android-incremental-update.md](../../docs/mobile/android-incremental-update.md) 与 [apps/fenjue-mobile/README.md](../../apps/fenjue-mobile/README.md)。
+> 2026-12-28｜对应保存工作流 `.zcode/workflows/fenjue-release.dwf.ts`（ZCode 项目作用域；本仓库 `.zcode/` 在 `.gitignore` 中，文件仅本机生效，跨机共享需另行同步）。Source Server 加速：Mac 应用构建成功时复用同一 pinned SHA 的 Agent bundle；未构建 Mac 时由 Source Server staging 完整构建一次。四个 OS/架构 target 在隔离的 release 与 `.components/<target>` 临时目录中并行 staging，全部通过后才收集归档并发布 descriptor。基础发布规则以 [fen-jue-product-identity.md](./fen-jue-product-identity.md) 为准，Android 见 [android-incremental-update.md](../../docs/mobile/android-incremental-update.md) 与 [apps/fenjue-mobile/README.md](../../apps/fenjue-mobile/README.md)。
 
 ## 默认执行方式
 
@@ -110,16 +110,23 @@ Mac、ROG-9 Windows、ROG-9 WSL 的 Linux 构建，以及 WSL 的 Android 构建
 
 ### Source Server
 
-每次都为根 `package.json` 的桌面版本生成四种 Source Server 目标。Mac 与 macOS 应用使用同一 pinned checkout；若本轮选择了 macOS，必须等 macOS 应用构建结束后再运行，避免两条 prepare 流程争用缓存。
+每次都为根 `package.json` 的桌面版本生成四种 Source Server 目标。Mac 与 macOS 应用使用同一 pinned checkout；若本轮 macOS 应用构建成功，复用它刚准备并通过构建校验的 `apps/zcode-cli/packages/cli/dist/zcode.cjs`，不要再完整构建 Agent bundle。若本轮未选择 macOS 或 macOS 构建失败，则 Source Server staging 自行完整构建一次 Agent bundle；不复用来源/commit 未确认的旧文件。
 
 在 Mac 仓库根（主设备是 Mac 时本机，否则 `ssh mac`）、使用 `mise.toml` 固定的 Node/pnpm 运行；两个环境变量不可省略：
 
 ```bash
-mise exec -- env ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 pnpm prepare:remote-assets \
-  >> build/fenjue-releases/<ver>/source-server/build.log 2>&1
+# macosBuildOk 由工作流按本轮 macOS 构建与验包结果设置；只在同一 pinned SHA 的桌面构建成功后复用。
+if [ "$macosBuildOk" = "true" ]; then
+  mise exec -- env ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 \
+    pnpm --filter @zcode/server-cli exec tsx src/packaging/stageRemoteAssetsCli.ts --skip-agent-build \
+    >> build/fenjue-releases/<ver>/source-server/build.log 2>&1
+else
+  mise exec -- env ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 pnpm prepare:remote-assets \
+    >> build/fenjue-releases/<ver>/source-server/build.log 2>&1
+fi
 ```
 
-该脚本会构建 `linux-x64`、`linux-arm64`、`darwin-x64`、`darwin-arm64`，生成 `packages/desktop/mock-cdn/releases/<ver>/source-server-release.json` 与对应 `zcode-server-*.tar.gz`。本地验包必须核对描述符版本、四个 target 全集、每份归档字节数与 SHA-256；并逐个从归档读取 `manifest.json`，确认 `productId` 为 `fenjue`、存在 `bin/fenjue` 且不存在 `bin/zcode`。身份不符时不得 stage/upload/seal。随后复制通过验包的描述符和归档到 `build/fenjue-releases/<ver>/source-server/release/`，作为上传器输入。构建只写 ignored 产物，结束时 pinned checkout 必须仍 clean。已 seal 的版本不可由标准发布器重封；修复已封存版本须经单独授权并通过存储侧修复流程，不能放宽常规预检。
+该 staging CLI 先构建一次 `@zcode/server-cli`，然后对四个 target 并行执行 `stageCli --skip-agent-build`。各 target 的 releaseDir、native-tool cache、`components/<target>` 与 `.components/<target>` 临时目录隔离；不得再清理共享 `.components` 父目录。所有 target 均成功后才收集归档并原子写入 descriptor；任一 target 失败时 descriptor 不发布。计时分别记录 server-cli tsup、Agent bundle、每个 target stage 和 descriptor/archive 收集。生成 `packages/desktop/mock-cdn/releases/<ver>/source-server-release.json` 与对应 `zcode-server-*.tar.gz`。本地验包必须核对描述符版本、四个 target 全集、每份归档字节数与 SHA-256；并逐个从归档读取 `manifest.json`，确认 `productId` 为 `fenjue`、存在 `bin/fenjue` 且不存在 `bin/zcode`。身份不符不得 stage/upload/seal。随后复制通过验包的描述符和归档到 `build/fenjue-releases/<ver>/source-server/release/`，作为上传器输入。构建只写 ignored 产物，结束时 pinned checkout 必须仍 clean。已 seal 的版本不可由标准发布器重封；修复已封存版本须经单独授权并通过存储侧修复流程，不能放宽常规预检。
 
 ### macos
 

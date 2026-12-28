@@ -108,7 +108,8 @@ export async function createComponentArchive(
   paths: readonly string[],
 ): Promise<{ archivePath: string; sha256: string; sizeBytes: number }> {
   const info = await hashPaths(releaseDir, paths);
-  const componentRoot = join(outputDir, ".components", `${id}-${info.sha256.slice(0, 12)}`);
+  // Each target owns its scratch tree: parallel OS/arch staging must not remove another target's files.
+  const componentRoot = join(outputDir, ".components", target, `${id}-${info.sha256.slice(0, 12)}`);
   await rm(componentRoot, { force: true, recursive: true });
   await mkdir(componentRoot, { recursive: true });
   for (const relativePath of paths) {

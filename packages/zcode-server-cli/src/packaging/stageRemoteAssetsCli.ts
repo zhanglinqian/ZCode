@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { performance } from "node:perf_hooks";
 import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,8 +35,9 @@ async function run(
 }
 
 async function main(): Promise<void> {
+  const startedAt = performance.now();
   const linuxOnly = process.argv.slice(2).includes("--linux");
-  // E2E onPrepare 已在本轮构建 agent bundle 时传入：所有 target 复用它，不再构建第二轮。
+  // Desktop prepare:agent-bundle or E2E onPrepare can declare the current bundle ready for all targets.
   const callerBuiltAgent = process.argv.slice(2).includes("--skip-agent-build");
   const targets = linuxOnly
     ? SOURCE_SERVER_REMOTE_RELEASE_TARGETS.filter((target) => target.startsWith("linux-"))
@@ -57,31 +59,68 @@ async function main(): Promise<void> {
   };
   const versionReleaseDir = join(repoRoot, "packages/desktop/mock-cdn/releases", version);
   await beginSourceServerRemoteReleaseGeneration({ versionReleaseDir });
+  const serverBuildStartedAt = performance.now();
   await run("pnpm", ["--filter", "@zcode/server-cli", "build"], repoRoot, env);
-  for (const [index, target] of targets.entries()) {
+  console.log(`[stage:timing] server-cli-build=${Math.round(performance.now() - serverBuildStartedAt)}ms`);
+  if (!callerBuiltAgent) {
+    // Build the current pinned Agent bundle once before target fan-out; stageCli then only validates/reuses it.
+    const agentBuildStartedAt = performance.now();
     await run(
-      "pnpm",
-      [
-        "--filter",
-        "@zcode/server-cli",
-        "exec",
-        "tsx",
-        "src/packaging/stageCli.ts",
-        "--target",
-        target,
-        ...(linuxOnly ? ["--skip-component-archives"] : []),
-        ...(index === 0 && !callerBuiltAgent ? [] : ["--skip-agent-build"]),
-      ],
+      process.execPath,
+      [join(repoRoot, "scripts/build-desktop-agent-cli.mjs")],
       repoRoot,
       env,
     );
+    console.log(`[stage:timing] agent-bundle-build=${Math.round(performance.now() - agentBuildStartedAt)}ms`);
+  } else {
+    console.log("[stage:timing] agent-bundle=caller-built-reused");
   }
+  // Each stageCli writes target-specific release/component/native-tool paths. stage.ts and
+  // stageArchives.ts isolate .components/<target>, so the four archivers can run concurrently.
+  // Join every target even after a failure so no child staging process outlives this CLI call.
+  const targetStageStartedAt = performance.now();
+  const stagedTargets = await Promise.allSettled(
+    targets.map(async (target) => {
+      const targetStartedAt = performance.now();
+      try {
+        await run(
+          "pnpm",
+          [
+            "--filter",
+            "@zcode/server-cli",
+            "exec",
+            "tsx",
+            "src/packaging/stageCli.ts",
+            "--target",
+            target,
+            ...(linuxOnly ? ["--skip-component-archives"] : []),
+            "--skip-agent-build",
+          ],
+          repoRoot,
+          env,
+        );
+        console.log(`[stage:timing] target=${target} total=${Math.round(performance.now() - targetStartedAt)}ms`);
+      } catch (error) {
+        console.log(`[stage:timing] target=${target} failed-after=${Math.round(performance.now() - targetStartedAt)}ms`);
+        throw error;
+      }
+    }),
+  );
+  console.log(`[stage:timing] target-stage-fanout=${Math.round(performance.now() - targetStageStartedAt)}ms`);
+  const stageFailures = stagedTargets.flatMap((result, index) =>
+    result.status === "rejected" ? [`${targets[index]}: ${String(result.reason)}`] : [],
+  );
+  if (stageFailures.length > 0)
+    throw new Error(`Source Server target staging failed: ${stageFailures.join("; ")}`);
+  const collectStartedAt = performance.now();
   const collected = await collectSourceServerRemoteReleaseArchives({
     distReleaseDir: join(packageRoot, "dist-release"),
     versionReleaseDir,
     version,
     targets,
   });
+  console.log(`[stage:timing] collect-archives-descriptor=${Math.round(performance.now() - collectStartedAt)}ms`);
+  console.log(`[stage:timing] total=${Math.round(performance.now() - startedAt)}ms`);
   for (const path of collected) console.log(`[source-server-release] ${path}`);
 }
 

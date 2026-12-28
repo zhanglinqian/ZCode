@@ -402,6 +402,28 @@ describe("stageRelease", () => {
     expect(staged.archivePath).toBeNull();
   });
 
+  it("stages different targets concurrently without sharing component scratch files", async () => {
+    const fixture = await makeStageFixture();
+    const [linux, darwin] = await Promise.all([
+      stageRelease({ target: "linux-x64", appVersion: "9.9.9-test", archive: false, ...fixture }),
+      stageRelease({ target: "darwin-arm64", appVersion: "9.9.9-test", archive: false, ...fixture }),
+    ]);
+
+    expect(linux.releaseDir.endsWith("zcode-server-linux-x64")).toBe(true);
+    expect(darwin.releaseDir.endsWith("zcode-server-darwin-arm64")).toBe(true);
+    expect(linux.componentArchivePaths.length).toBeGreaterThan(0);
+    expect(darwin.componentArchivePaths.length).toBeGreaterThan(0);
+    for (const path of [...linux.componentArchivePaths, ...darwin.componentArchivePaths]) {
+      await expect(stat(path)).resolves.toMatchObject({ size: expect.any(Number) });
+    }
+    await expect(
+      readFile(join(linux.releaseDir, "manifest.json"), "utf8"),
+    ).resolves.toContain('"target": "linux-x64"');
+    await expect(
+      readFile(join(darwin.releaseDir, "manifest.json"), "utf8"),
+    ).resolves.toContain('"target": "darwin-arm64"');
+  });
+
   it("fails closed when the linux platform package cannot supply matching node-pty JS", async () => {
     const fixture = await makeStageFixture();
     // 只有 pty.node、没有 lib 的平台包无法提供同版本 JS；不能退回“官方 JS + 平台 native”混装。
@@ -978,7 +1000,7 @@ describe("stageRelease", () => {
       await expect(stat(join(fixture.outputDir, "components", target))).rejects.toMatchObject({
         code: "ENOENT",
       });
-      await expect(stat(join(fixture.outputDir, ".components"))).rejects.toMatchObject({
+      await expect(stat(join(fixture.outputDir, ".components", target))).rejects.toMatchObject({
         code: "ENOENT",
       });
       const manifest = JSON.parse(await readFile(join(staged.releaseDir, "manifest.json"), "utf8"));
