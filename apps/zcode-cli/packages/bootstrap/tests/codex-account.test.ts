@@ -56,6 +56,15 @@ it("returns only account display fields and rechecks the plan and logout", async
   });
   expect(await run({ action: "logout" })).toEqual({ kind: "account", auth: "none" });
 });
+it("serializes concurrent account reads instead of rejecting one", async () => {
+  const { run } = fixture();
+  const [first, second] = await Promise.all([
+    run({ action: "account" }),
+    run({ action: "account" }),
+  ]);
+  expect(first).toEqual({ kind: "account", auth: "none" });
+  expect(second).toEqual({ kind: "account", auth: "none" });
+});
 it("rejects an unexpected authorization origin", async () => {
   const { run, server } = fixture("https://example.org/oauth/authorize");
   expect(await run({ action: "login" })).toMatchObject({ kind: "error" });

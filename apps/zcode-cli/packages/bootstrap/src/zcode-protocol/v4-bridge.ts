@@ -70,6 +70,7 @@ import {
   setWorkbuddyCredential,
   clearWorkbuddyCredential,
 } from "../workbuddy-engine/index.js";
+import { checkEngineUpdate } from "../engine-update.js";
 import {
   minimaxCancelLogin,
   minimaxInstall,
@@ -2094,6 +2095,8 @@ export function createConversationV4Gateway(
     getWorkspaceConfig: (workspaceId) => buildLiveWorkspaceConfigStateV4(context, workspaceId),
     getCodexModels: () => codexModelCatalog.get(),
     async manageCodex(params) {
+      // 只读检查外部执行引擎官方最新版；不下载、不安装，用户确认后仍走各自既有安装动作。
+      if (params.action === "engineUpdateCheck") return checkEngineUpdate(params.engine);
       // WorkBuddy / MiniMax install only writes to each engine's managed npm prefix; after install, return fresh settings.
       if (params.action === "workbuddyInstall") {
         try {

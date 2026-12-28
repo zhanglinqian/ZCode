@@ -169,7 +169,7 @@ export async function manageEngineSettings(
         value.name !== "@openai/codex" ||
         !("version" in value) ||
         typeof value.version !== "string" ||
-        !["0.178.0", "0.179.0"].includes(value.version)
+        !["0.178.0", "0.179.0", "0.180.0"].includes(value.version)
       )
         return params.action === "candidate" ? { kind: "error", reason: "registry" } : state;
       return { ...state, candidate: value.version, mirrorOnly };

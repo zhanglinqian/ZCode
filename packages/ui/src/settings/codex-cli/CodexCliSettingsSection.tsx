@@ -1,6 +1,6 @@
-import { Terminal, Cpu, Bot, LoaderCircle } from "lucide-react";
+import { Terminal, Cpu, Bot } from "lucide-react";
 import type { CodexManagementParams, CodexManagementResult } from "@zcode/shared/zcode-protocol-v4";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Input } from "@/components/ui/input.js";
 import {
   Select,
@@ -12,6 +12,10 @@ import {
 import { useCodexModelPreferences } from "@/hooks/useCodexModelPreferences.js";
 import { Button } from "@/components/ui/button.js";
 import { type CodexPeer, useCodexManagement, useCodexTargets } from "@/hooks/useCodexManagement.js";
+import {
+  readCodexManagementSnapshot,
+  writeCodexManagementSnapshot,
+} from "@/hooks/useCodexManagement.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { StatusDot } from "@/settings/StatusDot.js";
 import { SettingsSplitLayout } from "@/settings/SettingsSplitLayout.js";
@@ -25,13 +29,10 @@ import {
   settingsDetailCardClassName,
   SettingsDetailCardHeader,
 } from "@/settings/SettingsDetailCard.js";
-import { CodexQuotaSection, DshQuotaSection } from "./EngineQuota.js";
-import {
-  DshModelCard,
-  EngineRuntimeStatusCard,
-  engineManagementAdapters,
-} from "./LocalEngineStatusCard.js";
-import { CodexAccountCard, DshCredentialCard } from "./EngineCredentialPanels.js";
+import { CodexQuotaSection } from "./EngineQuota.js";
+import { EngineRuntimeStatusCard, engineManagementAdapters } from "./LocalEngineStatusCard.js";
+import { CodexAccountCard } from "./EngineCredentialPanels.js";
+import { DshEnginePanel } from "./DshEnginePanel.js";
 import { MiniMaxEnginePanel, WorkBuddyEnginePanel } from "./LocalEnginePanels.js";
 
 export function CodexCliSettingsSection() {
@@ -106,40 +107,72 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
   const identity = account.result?.kind === "account" ? account.result : undefined;
   const runtime = version.result?.kind === "version" ? version.result : undefined;
   type Settings = Extract<CodexManagementResult, { kind: "settings" }>;
-  const [settings, setSettings] = useState<Settings>();
-  const [mode, setMode] = useState<Settings["source"]["mode"]>("auto");
-  const [url, setUrl] = useState("");
+  const targetKey = peer?.key ?? "local";
+  const [settings, setSettings] = useState<Settings | undefined>(() =>
+    readCodexManagementSnapshot<Settings>(targetKey, "settings"),
+  );
+  const [mode, setMode] = useState<Settings["source"]["mode"]>(
+    () => readCodexManagementSnapshot<Settings>(targetKey, "settings")?.source.mode ?? "auto",
+  );
+  const [url, setUrl] = useState(() => {
+    const source = readCodexManagementSnapshot<Settings>(targetKey, "settings")?.source;
+    return source?.mode === "custom" ? source.url : "";
+  });
   const [notice, setNotice] = useState("");
   const [engine, selectEngine] = useState("codex");
+  const [settingsSettled, setSettingsSettled] = useState(
+    () => !!peer || readCodexManagementSnapshot<Settings>(targetKey, "settings") !== undefined,
+  );
   const [action, setAction] = useState<CodexManagementParams["action"]>();
   const working = !!action;
   const installing = action === "dshInstall";
+  const saveSettings = useCallback(
+    (data?: Settings) => {
+      setSettings(data);
+      writeCodexManagementSnapshot(targetKey, "settings", data);
+    },
+    [targetKey],
+  );
+  // 背景刷新不能覆盖用户已经改动的下载源草稿；仅在草稿仍与上次快照一致时同步表单。
+  const sourceDraft = useRef({ mode, url });
+  sourceDraft.current = { mode, url };
   useEffect(() => {
     if (peer) return;
     let active = true;
     void request({ action: "settings" })
       .then((data) => {
         if (!active) return;
+        setSettingsSettled(true);
         if (data?.kind !== "settings") {
-          setNotice("unsupported");
+          if (!readCodexManagementSnapshot(targetKey, "settings")) setNotice("unsupported");
           return;
         }
-        setSettings(data);
-        setMode(data.source.mode);
-        setUrl(data.source.mode === "custom" ? data.source.url : "");
+        const previous = readCodexManagementSnapshot<Settings>(targetKey, "settings")?.source;
+        const draft = sourceDraft.current;
+        const untouched =
+          !previous ||
+          (draft.mode === previous.mode &&
+            (previous.mode !== "custom" || draft.url === previous.url));
+        saveSettings(data);
+        if (untouched) {
+          setMode(data.source.mode);
+          setUrl(data.source.mode === "custom" ? data.source.url : "");
+        }
       })
       .catch(() => {
-        if (active) setNotice("unsupported");
+        if (!active) return;
+        setSettingsSettled(true);
+        if (!readCodexManagementSnapshot(targetKey, "settings")) setNotice("unsupported");
       });
     return () => {
       active = false;
     };
-  }, [peer, request, runtime?.generation]);
+  }, [peer, request, runtime?.generation, targetKey, saveSettings]);
   // WorkBuddy / MiniMax Code 面板的「重新检测」：只重读本机 settings，不触发安装或下载。
   const refreshSettings = () =>
     void request({ action: "settings" })
       .then((data) => {
-        if (data?.kind === "settings") setSettings(data);
+        if (data?.kind === "settings") saveSettings(data);
       })
       .catch(() => undefined);
   const draft = mode === "custom" ? ({ mode, url: url.trim() } as const) : { mode };
@@ -153,7 +186,7 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
     try {
       const data = await request(params);
       if (data?.kind === "settings") {
-        setSettings(data);
+        saveSettings(data);
         if (params.action === "sourceSave") {
           setNotice("saved");
           await version.read("version");
@@ -169,7 +202,6 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
   const dsh = settings?.dsh;
   const workbuddy = settings?.workbuddy;
   const minimax = settings?.minimax;
-  const dshRuntimeStatus = engineManagementAdapters.dsh.adaptRuntimeStatus(dsh);
   const codexRuntimeStatus = engineManagementAdapters.codex.adaptRuntimeStatus({ runtime, settings });
   const missing = !runtime && settings?.missing;
   const readQuota = quota.read;
@@ -189,9 +221,10 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
       void readQuota("quota");
     }
   };
+  const codexVersion = runtime?.version;
   useEffect(() => {
-    if (engine === "codex" && runtime) void readQuota("quota");
-  }, [engine, runtime, readQuota]);
+    if (engine === "codex" && codexVersion) void readQuota("quota");
+  }, [engine, codexVersion, readQuota]);
   useEffect(() => {
     if (engine === "dsh" && dsh?.state === "installed") void readDshQuota("dshQuota");
   }, [engine, dsh?.state, readDshQuota]);
@@ -261,63 +294,31 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
         </SettingsDetailCard>
       )}
       {engine === "dsh" && (
-        <EngineRuntimeStatusCard
-          testId="dsh-engine"
-          installDirectoryTestId="dsh-install-directory"
-          status={dshRuntimeStatus}
-          statusText={
-            installing ? (
-              <span role="status" className="flex items-center gap-2">
-                <LoaderCircle className="size-4 animate-spin" />
-                {t("installing")}
-              </span>
-            ) : !dsh ? (
-              t("dshUnsupported")
-            ) : dsh.state === "installed" ? (
-              dsh.version
-            ) : (
-              t(dsh.state === "missing" ? "missing" : "dshBroken")
-            )
-          }
-          sourceLabel={dshRuntimeStatus?.source ? t(dshRuntimeStatus.source) : undefined}
-        >
-          {dsh && !dsh.nodeReady && <p>{t("dshNode")}</p>}
-          {dsh?.state === "missing" && (
-            <Button
-              disabled={working || dirty || !dsh.nodeReady}
-              onClick={() =>
-                void configure({
-                  action: "dshInstall",
-                  generation: dsh.generation,
-                  version: dsh.candidate,
-                })
-              }
-            >
-              {t("dshInstall")} {dsh.candidate}
-            </Button>
-          )}
-        </EngineRuntimeStatusCard>
-      )}
-      {engine === "dsh" && dsh?.state === "installed" && (
-        <DshCredentialCard
-          credential={dsh.credential}
-          credentialClearable={dsh.credentialClearable}
+        <DshEnginePanel
+          dsh={dsh}
+          loading={!settingsSettled}
           local={!peer}
+          installing={installing}
+          installDisabled={working || dirty || !!pending || authBusy}
           request={request}
-          onRefresh={refreshSettings}
-        />
-      )}
-      {engine === "dsh" && dsh?.state === "installed" && (
-        <DshQuotaSection
           quota={dshQuota.result?.kind === "dshQuota" ? dshQuota.result : undefined}
-          error={dshQuota.error}
-          loading={dshQuota.busy}
+          quotaError={dshQuota.error}
+          quotaLoading={dshQuota.busy}
+          onRefresh={refreshSettings}
+          onInstall={() => {
+            if (!dsh) return;
+            void configure({
+              action: "dshInstall",
+              generation: dsh.generation,
+              version: dsh.candidate,
+            });
+          }}
         />
       )}
-      {engine === "dsh" && <DshModelCard visible={dsh?.state === "installed"} />}
       {engine === "workbuddy" && (
         <WorkBuddyEnginePanel
           status={workbuddy}
+          loading={!settingsSettled}
           local={!peer}
           missingHint={t("workbuddyMissing")}
           request={request}
@@ -345,6 +346,7 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
       {engine === "minimax" && (
         <MiniMaxEnginePanel
           status={minimax}
+          loading={!settingsSettled}
           local={!peer}
           missingHint={t("minimaxMissing")}
           request={request}
@@ -380,7 +382,9 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
                 ? <span data-testid="codex-version">{runtime.version}</span>
                 : version.error
                   ? t(version.error)
-                  : t("localEngineUnsupported")
+                  : version.busy
+                    ? t("loading")
+                    : t("localEngineUnsupported")
           }
           sourceLabel={codexRuntimeStatus?.source ? t(codexRuntimeStatus.source) : undefined}
           headerAction={
@@ -393,7 +397,7 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
                 missing ? void configure({ action: "candidate" }) : void version.read("check")
               }
             >
-              {t(version.busy ? "loading" : "check")}
+              {t(version.busy && !runtime ? "loading" : "check")}
             </Button>
           }
         >
@@ -527,7 +531,8 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
               <SettingsDetailCardHeader
                 title={
                   <>
-                    {t("models")} ({prefs.visible.length}/{prefs.models.length})
+                    {t("models")}
+                    {list ? ` (${prefs.visible.length}/${prefs.models.length})` : ""}
                   </>
                 }
                 action={
@@ -538,7 +543,7 @@ function CodexTarget({ peer }: { peer?: CodexPeer }) {
                     disabled={catalog.busy || !!pending || authBusy}
                     onClick={() => void catalog.read("refresh", true)}
                   >
-                    {t(catalog.busy ? "loading" : "refresh")}
+                    {t(catalog.busy && !list ? "loading" : "refresh")}
                   </Button>
                 }
               />

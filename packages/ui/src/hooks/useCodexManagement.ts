@@ -22,7 +22,29 @@ type Action =
   | "quota"
   | "dshQuota";
 type Result = CodexManagementResult;
+type SnapshotAction = Action | "settings";
 const channelName = "fenjue-codex-catalog-refresh";
+
+// 上次成功结果仅作渲染进程首屏投影，按目标身份隔离；Host/CLI 仍是唯一真值，
+// 每次挂载都会后台重读并覆盖该快照。
+const snapshots = new Map<string, Result>();
+function snapshotKey(target: string, action: SnapshotAction) {
+  return `${target}:${action}`;
+}
+export function readCodexManagementSnapshot<T extends Result>(
+  target: string,
+  action: SnapshotAction,
+): T | undefined {
+  return snapshots.get(snapshotKey(target, action)) as T | undefined;
+}
+export function writeCodexManagementSnapshot(
+  target: string,
+  action: SnapshotAction,
+  result?: Result,
+): void {
+  if (result) snapshots.set(snapshotKey(target, action), result);
+  else snapshots.delete(snapshotKey(target, action));
+}
 
 // 窗口之间只发送失效信号。各自从本机 Host 重读，不跨窗口传播目录或身份。
 const listeners = new Set<(reset: boolean) => void>();
@@ -78,12 +100,16 @@ function useQuery(
   request: Request,
   remote: boolean,
   enabled = true,
+  targetKey = "local",
 ) {
   const { broadcastService } = useBaseWorkspaceServices();
   const generation = useRef({ ticket: 0 }).current;
-  const [result, setResult] = useState<Result>();
+  const cached = readCodexManagementSnapshot(targetKey, initial);
+  const [result, setResult] = useState<Result | undefined>(cached);
   const [error, setError] = useState<string>();
-  const [busy, setBusy] = useState(true);
+  const [busy, setBusy] = useState(
+    enabled && !(remote && initial === "account") && !cached,
+  );
   const read = useCallback(
     async (action: Action, notify = false) => {
       const ticket = ++generation.ticket;
@@ -93,11 +119,15 @@ function useQuery(
         const data = await request({ action });
         if (ticket !== generation.ticket) return;
         if (!data || data.kind === "error") {
-          if (action !== "check") setResult(undefined);
+          if (action !== "check") {
+            setResult(undefined);
+            writeCodexManagementSnapshot(targetKey, initial, undefined);
+          }
           setError(data?.reason ?? "unsupported");
           return;
         }
         setResult(data);
+        writeCodexManagementSnapshot(targetKey, initial, data);
         if (notify && !remote) {
           await broadcastService.send({ channel: channelName, payload: null }).catch(() => {
             if (ticket === generation.ticket) setError("broadcast");
@@ -105,14 +135,17 @@ function useQuery(
         }
       } catch {
         if (ticket === generation.ticket) {
-          if (action !== "check") setResult(undefined);
+          if (action !== "check") {
+            setResult(undefined);
+            writeCodexManagementSnapshot(targetKey, initial, undefined);
+          }
           setError("unavailable");
         }
       } finally {
         if (ticket === generation.ticket) setBusy(false);
       }
     },
-    [request, remote, broadcastService, generation],
+    [request, remote, broadcastService, generation, targetKey, initial],
   );
   useEffect(() => {
     if (!enabled || (remote && initial === "account")) return;
@@ -150,12 +183,12 @@ export function useCodexManagement(peer?: CodexPeer) {
     },
     [session, deviceId, zcodeTaskService],
   );
-  const account = useQuery("account", request, remote);
+  const account = useQuery("account", request, remote, true, peer?.key ?? "local");
   const readAccount = account.read;
-  const version = useQuery("version", request, remote);
-  const catalog = useQuery("catalog", request, remote);
-  const quota = useQuery("quota", request, remote, false);
-  const dshQuota = useQuery("dshQuota", request, remote, false);
+  const version = useQuery("version", request, remote, true, peer?.key ?? "local");
+  const catalog = useQuery("catalog", request, remote, true, peer?.key ?? "local");
+  const quota = useQuery("quota", request, remote, false, peer?.key ?? "local");
+  const dshQuota = useQuery("dshQuota", request, remote, false, peer?.key ?? "local");
   const refresh = catalog.read;
   const readVersion = version.read;
   const [pending, setPending] = useState<"install" | "rollback">();

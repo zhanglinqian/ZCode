@@ -43,15 +43,12 @@ export function createCodexAccount(
 ) {
   type Flow = { server: AppServer; id: string; timer: NodeJS.Timeout; success?: boolean };
   let active: Flow | undefined;
-  let busy = false;
   function release(flow: Flow) {
     clearTimeout(flow.timer);
     if (active === flow) active = undefined;
     return flow.server.close().catch(() => {});
   }
-  return async (params: CodexManagementParams): Promise<CodexManagementResult> => {
-    if (busy) return failure;
-    busy = true;
+  async function handle(params: CodexManagementParams): Promise<CodexManagementResult> {
     let server: AppServer | undefined;
     const timeout = setTimeout(() => {
       void server?.close().catch(() => {});
@@ -122,8 +119,18 @@ export function createCodexAccount(
     } finally {
       clearTimeout(timeout);
       if (server && server !== active?.server) await server.close().catch(() => {});
-      busy = false;
     }
+  }
+  // 管理查询并发后同一账号可能同时收到多个读取；账号流程本身有 active server，
+  // 用单队列串行化避免后到请求被误判为 accountFailed。
+  let queue = Promise.resolve();
+  return (params: CodexManagementParams): Promise<CodexManagementResult> => {
+    const task = queue.then(() => handle(params));
+    queue = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
   };
 }
 
