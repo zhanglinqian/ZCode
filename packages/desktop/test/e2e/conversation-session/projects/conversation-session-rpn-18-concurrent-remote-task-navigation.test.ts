@@ -1367,6 +1367,41 @@ describe(`${CASE_MARKER}: 连接在途时并发打开同设备下的远程任务
     await expectNoErrorToasts();
   }
 
+  it("RPN-23c 旧 tab 残留已注销的会话 ID 时，点击历史任务保留新连接", async function () {
+    this.timeout(10 * 60_000);
+    const { previous, candidate } = await failReconnectWithLateReadyAck(projectB);
+    expect(await closedPortSessions()).toContain(candidate);
+    // 只恢复旧 tab 的残留 ID，不重新注册已经关闭的服务。
+    await browser.execute(
+      (identity, staleId) => {
+        type Tab = { workspaceIdentity?: string; remoteSessionId?: string };
+        const store = (
+          window as Window & {
+            __zcodeTabStoreE2E?: {
+              setState(update: (state: { tabs: Tab[] }) => { tabs: Tab[] }): void;
+            };
+          }
+        ).__zcodeTabStoreE2E;
+        if (!store) throw new Error("未找到窗口 tab store");
+        store.setState(({ tabs }) => ({
+          tabs: tabs.map((tab) =>
+            tab.workspaceIdentity === identity ? { ...tab, remoteSessionId: staleId } : tab,
+          ),
+        }));
+      },
+      projectB.identity,
+      previous,
+    );
+    expect((await readRemoteTabSnapshot(projectB.identity)).remoteSessionId).toBe(previous);
+    await ensureProjectExpanded(projectB.path);
+    await clickTestIdByDom(testId(TID_TASK_ITEM, projectB.taskId));
+    await waitForTaskOpenedWithoutError(projectB.taskId, "旧 tab 未接管新会话");
+    const owner = (await readRemoteTabSnapshot(projectB.identity)).remoteSessionId;
+    expect(owner).toBeTruthy();
+    expect([previous, candidate]).not.toContain(owner);
+    await expectSingleSession(projectB, owner!);
+  });
+
   it("RPN-24a 项目重连在途时查看其文件，再查看另一项目：重连结束后旧查看不连接、不切换 tab", async function () {
     this.timeout(10 * 60_000);
     const container = readRemoteDockerContainer(CASE_MARKER);

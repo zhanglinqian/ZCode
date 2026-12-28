@@ -126,10 +126,11 @@ mise exec -- env ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 pnpm prepare:remot
 在 Mac `/Volumes/data/GitHub/ZCode` 仓库根（主设备是 Mac 时本机，否则 `ssh mac`；若本版变更了 npm 依赖 `package.json` / `pnpm-lock.yaml`，先确认 Mac 已 `pnpm install --frozen-lockfile`；`pnpm bundle:desktop` 不会自动装依赖）：
 
 ```bash
+channelRoot=current-preview # stable 发布改为 current
 mkdir -p build/fenjue-releases/<ver>
 set -o pipefail
 ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 ZCODE_DESKTOP_DIST_DIR=dist-fenjue \
-  ZCODE_FENJUE_UPDATE_MANIFEST_URL=http://47.93.185.158/current/macos-arm64/latest-mac.yml \
+  ZCODE_FENJUE_UPDATE_MANIFEST_URL=http://47.93.185.158/$channelRoot/macos-arm64/latest-mac.yml \
   CDN_DOMAIN=http://47.93.185.158 \
   pnpm bundle:desktop 2>&1 | tee build/fenjue-releases/<ver>/macos-build.log
 code=$pipestatus[1]   # zsh；bash 用 ${PIPESTATUS[0]}
@@ -157,7 +158,7 @@ set "ZCODE_ENV=production"
 set "ZCODE_FENJUE_IDENTITY=1"
 set "ZCODE_WINDOWS_VS_GENERATOR=Visual Studio 18 2026"
 set "ZCODE_DESKTOP_DIST_DIR=E:/GitHub/ZCode/build/fenjue-releases/<ver>/windows-build"
-set "ZCODE_FENJUE_UPDATE_MANIFEST_URL=http://47.93.185.158/current/windows-x64/latest.yml"
+set "ZCODE_FENJUE_UPDATE_MANIFEST_URL=http://47.93.185.158/<channel-root>/windows-x64/latest.yml"
 set "CDN_DOMAIN=http://47.93.185.158"
 set "PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false"
 set "ELECTRON_RUN_AS_NODE="
@@ -188,7 +189,7 @@ cd /home/zhang/project/github/ZCode
 mkdir -p build/fenjue-releases/<ver>
 export ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1 \
   ZCODE_DESKTOP_DIST_DIR="$PWD/build/fenjue-releases/<ver>/linux-build" \
-  ZCODE_FENJUE_UPDATE_MANIFEST_URL=http://47.93.185.158/current/linux-x64/latest-linux.yml \
+  ZCODE_FENJUE_UPDATE_MANIFEST_URL=http://47.93.185.158/<channel-root>/linux-x64/latest-linux.yml \
   CDN_DOMAIN=http://47.93.185.158
 pnpm bundle:desktop -- linux x64 --linux-target AppImage \
   > build/fenjue-releases/<ver>/linux-build.log 2>&1

@@ -596,7 +596,15 @@ function readLiveRemoteWorkspaceOwner(
     .getState()
     .tabs.filter(isWorkspaceTab)
     .find((tab) => buildWorkspaceSessionKey(tab) === key)?.remoteSessionId;
-  return sessionId && getRemoteWorkspaceSession(sessionId) ? sessionId : undefined;
+  return liveWorkspaceSessionId(sessionId, getRemoteWorkspaceSession);
+}
+
+// 会话注销后 tab 可能仍保留旧 ID。仅凭 ID 复用会跳过重连，甚至回收刚绑定的新会话。
+function liveWorkspaceSessionId(
+  sessionId: string | undefined,
+  lookup: (id: string) => RemoteWorkspaceSession | null,
+): string | undefined {
+  return sessionId && lookup(sessionId) ? sessionId : undefined;
 }
 
 function shouldKeepRemoteWorkspaceInTabs(params: {
@@ -685,7 +693,10 @@ export async function openRemoteWorkspaceFromHistoryEntry({
       (tab): tab is import("@/store/tabStore.js").WorkspaceTabState =>
         isWorkspaceTab(tab) && buildWorkspaceSessionKey(tab) === workspaceKey,
     );
-  if (existingWorkspaceTab?.remoteSessionId) {
+  if (
+    existingWorkspaceTab &&
+    liveWorkspaceSessionId(existingWorkspaceTab.remoteSessionId, getRemoteWorkspaceSession)
+  ) {
     activateTabByPath(existingWorkspaceTab.workspacePath, {
       workspaceIdentity: existingWorkspaceTab.workspaceIdentity,
     });
@@ -894,7 +905,8 @@ export async function selectRemoteWorkspaceProjectFromDialog({
   };
 
   if (
-    existingWorkspaceTab?.remoteSessionId &&
+    existingWorkspaceTab &&
+    liveWorkspaceSessionId(existingWorkspaceTab.remoteSessionId, getRemoteWorkspaceSession) &&
     activateTabByPath(workspacePath, { workspaceIdentity })
   ) {
     if (
@@ -1443,7 +1455,10 @@ export function useRemoteWorkspaceHistory({
           (tab): tab is import("@/store/tabStore.js").WorkspaceTabState =>
             isWorkspaceTab(tab) && buildWorkspaceSessionKey(tab) === workspaceKey,
         );
-      if (!workspaceTab || workspaceTab.remoteSessionId) {
+      if (
+        !workspaceTab ||
+        liveWorkspaceSessionId(workspaceTab.remoteSessionId, getRemoteWorkspaceSession)
+      ) {
         return false;
       }
 

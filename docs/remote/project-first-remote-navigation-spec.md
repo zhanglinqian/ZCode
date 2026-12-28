@@ -334,6 +334,8 @@ Source online
 导航已经开始自建连接后重连才开始时（窗口很窄），两条连接仍按目录 owner 规则仲裁：
 
 - 目录 owner 是该 tab 的 `remoteSessionId`，且该 session 仍在窗口的 session store 中。先写入 tab 的连接拥有目录。
+- 桌面端 `useRemoteWorkspaceHistory.ts` 在项目选择和手动重连时按同一规则复核归属。旧 tab 残留已注销的 ID 时，继续原有绑定和 `addTab` 更新路径，不新增状态，不改变手机恢复协议。
+- RPN-23c 验收顺序为 `旧会话注销且 tab 保留 ID → 点击历史任务 → Host 绑定新会话 → 原 tab 与身份索引更新 → 任务可用且只保留新会话`。仍在册的同目录会话继续按 RPN-21 复用。
 - 后到的入口在写入 tab 前复核 owner：已有在线 owner 时让出，回收本次连接，不覆盖 tab。
 - 导航让出时仍算成功：继续打开任务（桌面按 tab owner 打开），不报 `project.workspace-identity-mismatch`。只有目录没有落到任何 session（Host 绑定到其他 identity）时才报该错误并回收本次连接。
 
