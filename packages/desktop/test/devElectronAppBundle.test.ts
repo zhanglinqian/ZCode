@@ -303,6 +303,28 @@ it("开发副本在写入身份后签名，缓存命中不重复签名", async (
   expect(sign).toHaveBeenCalledExactlyOnceWith(first.appPath);
 });
 
+it("开发副本在签名前改写可执行文件 LC_UUID，避免本地网络授权归因到同机其他 Electron 应用", async () => {
+  const input = await signingFixture();
+  const binary = Buffer.alloc(32 + 24);
+  binary.writeUInt32LE(0xfeedfacf, 0);
+  binary.writeUInt32LE(1, 16);
+  binary.writeUInt32LE(24, 20);
+  binary.writeUInt32LE(0x1b, 32);
+  binary.writeUInt32LE(24, 36);
+  binary.fill(0xaa, 40);
+  await writeFile(join(input.electronAppPath, "Contents", "MacOS", "Electron"), binary);
+  const sign = vi.fn(async (path: string) => {
+    const exe = await readFile(join(path, "Contents", "MacOS", "Electron"));
+    expect(exe.subarray(40)).not.toEqual(binary.subarray(40));
+  });
+  await prepareDevElectronAppBundle({ ...input, signApp: sign });
+  expect(sign).toHaveBeenCalledOnce();
+  // 原始 npm runtime 绝不修改。
+  expect(await readFile(join(input.electronAppPath, "Contents", "MacOS", "Electron"))).toEqual(
+    binary,
+  );
+});
+
 it("签名失败不发布缓存指纹；下次重新准备可恢复", async () => {
   const input = await signingFixture();
   await expect(
