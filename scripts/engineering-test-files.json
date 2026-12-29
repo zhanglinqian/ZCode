@@ -206,6 +206,7 @@
   "packages/desktop/test/pairedDeviceProbeRtt.test.ts",
   "packages/desktop/test/pairedDeviceTransportPolicy.test.ts",
   "packages/desktop/test/pairedDeviceRelayReceipt.test.ts",
+  "packages/desktop/test/pairedDeviceSessionHeartbeat.test.ts",
   "packages/desktop/test/fenjueUpdateSignature.test.ts",
   "packages/desktop/test/linuxDebInstallRelay.test.ts",
   "packages/desktop/test/mobileSessionEndpoints.test.ts",

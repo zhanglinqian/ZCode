@@ -176,11 +176,11 @@ Composer File / 用户打开文件的受限 source
 - **承载选择（2026-12-26，P2P 接入中）**：控制端先尝试 LAN，握手前不可达/超时后尝试 relay 信令协商的 P2P DataChannel，P2P 在 5 秒内未完成设备签名 hello 时只回退一次到 relay；LAN/P2P 的明确签名、身份、产品或 `hello-reject` 错误终态不换路。三种承载均适配同一会话层字节流（`net.Socket` / `RelayStream` / DataChannel adapter）。P2P 规格与未验项见[安全规格](./p2p-nat-traversal.md)。
 - **周期探测与切换（2026-12-27）**：上述顺序只在建连/重连时生效；连接在线期间此前没有任何机制重新探测，落在中继上的连接会一直停在中继直到断开。现在控制端 Host 在连接在线时**每 5 分钟**对三种承载各做一次**只探测不 attach** 的往返测量，按下面的规则切换：
   1. **探测帧**：`{ type: "probe", nonce }` → 目标端回 `{ type: "probe-ack", nonce }` 后半关闭，**不 attach、不握手、不查配对目录、不改任何状态**（否则每轮探测都会在目标端建 attachment，入端列表随探测抖动）。`nonce` 为 8–80 字符字符串，不合法按 `malformed` 回传拒绝帧。探测在 `hello` 之前处理，LAN / relay / P2P 三条入站路径共用。**已知边界**：probe 未经认证，目标端只回显调用方自己给的 nonce、不泄露任何状态，连接即关；旧目标端不认识该帧（回拒绝帧或直接关流），控制端按该承载不可用处理。
-  2. **延迟口径**：`probe → probe-ack` 往返毫秒数，**不含建连与 P2P 协商**；超时 3 s 按不可用。当前就在 P2P 上时不重新协商（每个对端同时只允许一个协商，§3），沿用上一轮测得的 P2P 延迟；从未测得时按「延迟未知」处理。
+  2. **延迟口径**：`probe → probe-ack` 往返毫秒数，**不含建连与 P2P 协商**；超时 3 s 按不可用。当前连接就在 P2P 上时不重新协商（每个对端同时只允许一个协商，§3），按「可用、延迟未知」处理；从其它承载测得的 P2P RTT 不跨物理连接代次缓存，也不另开协商或记作当前连接探测失败。该连接是否仍活由 §7.3.1「会话活性」的会话心跳证明。
   3. **期望承载 = 优先级为主、延迟做门槛**：在「延迟 ≤ 本轮最低延迟 + 150 ms」的可用承载里取优先级最高的（LAN → P2P → relay）；延迟未知的当前承载永远在门槛内。没有门槛时中继比 P2P 快几毫秒就会来回切换，而每次切换都是一次会话换代。
-  4. **切换时机 = 空闲窗口**：期望承载 ≠ 当前且本窗口 Host 没有运行中的任务（v4 会话与旧代理计数之和为 0，**含本地任务**，偏保守）才切换；否则推迟到下个周期。切换是**先按期望承载建新连接、成功后再断旧连接**：目标端收到新连接的 hello 自动 `superseded` 旧连接，控制端按连接代次忽略旧连接的 `onClose`，不触发退避重连；随后做与重连相同的换代替办（services、遥测、订阅、注册表会话替换）。旧连接在替换前先按 recoverable 关闭通知注册表（2026-12-29 修复）：否则注册表条目与会话仍停在 online，已打开的 attachment 继续绑定旧 services/旧 ChannelClient，切换末尾 dispose 后所有 RPC 报 `ChannelClient is disposed`；先通知可恢复断开让会话脱离旧 attachment，再由换代替办按新连接重建 logical session 与 attachment。**切换会中断一次**：UI 侧订阅/流按既有可恢复语义重建，依赖目标 Host 为事实源。新连接失败则保留旧连接、记 warn、下周期再试；若旧连接此时已被目标端顶掉，回到退避重连。
-  5. **僵死判定**：当前承载**连续 2 轮**探测失败即视为僵死，不再等空闲窗口，直接 dispose 当前连接走 §7.3.1 的退避重连瀑布（下一次建连自然从 LAN 重新开始）。当前在 P2P 上时因不重新协商，**无法探测 P2P 本身是否僵死**（已知边界）：P2P 连接真断开仍由物理 `close` 触发重连，与此前相同。
-  6. 探测错误只是测量结果，**不进入**永久错误判定；多窗口下每个窗口 Host 各自探测（同设备最多 N 窗口 × 3 次 / 5 分钟探测帧）。决策逻辑是纯函数 [transportPolicy.ts](../../packages/desktop/src/shared/paired-devices/transportPolicy.ts)，探测与切换在 [pairedDeviceConnection.ts](../../packages/desktop/src/host/pairedDeviceConnection.ts)（`probePairedDeviceTransport`、`connectPairedDevice({ transport })`）与 Host 配对分支（§7.3.1）。
+  4. **切换时机 = 空闲窗口**：期望承载 ≠ 当前且本窗口 Host 没有运行中的任务（v4 会话与旧代理计数之和为 0，**含本地任务**，偏保守）才切换；否则推迟到下个周期。切换由当前物理连接 owner 串行执行。先尝试建立指定承载的新连接；只有新连接完成设备签名 hello 且仍属于本轮物理连接代次，才开始交接。交接时先按 recoverable 关闭通知注册表，让会话脱离旧 attachment，再用同一换代待办重建 services、遥测、订阅和注册表会话。**切换会中断一次**：UI 侧订阅/流按既有可恢复语义重建，依赖目标 Host 为事实源。新连接失败时保留仍活的旧连接；如果旧连接已因目标端 `superseded` 而关闭，则立即回到 §7.3.1 退避重连，不能把已关闭连接保留为 online。探测或建连的迟到结果若属于旧连接代次，丢弃，不更新当前延迟、失败计数或连接状态。
+  5. **僵死判定**：当前承载**连续 2 轮实际探测失败**即视为僵死，不再等空闲窗口，直接 dispose 当前连接走 §7.3.1 的退避重连瀑布（下一次建连自然从 LAN 重新开始）。计数只属于当前物理连接代次；断开、重连或切换成功后清零。决策只在本轮当前承载的探测结果确实失败时累计僵死证据；当前承载本轮未被测量（当前 P2P 占着协商槽）时，调用方残留的计数也不能判它僵死。当前在 P2P 上时不重新协商，**不能靠周期探测判定该 P2P 连接僵死**：任何承载上当前连接的活性都由 §7.3.1「会话活性」的会话心跳证明，DataChannel 半开时没有 `close` 事件，不能只依赖它（2026-12-29）。没有 P2P 历史 RTT 不构成失败。
+  6. 探测错误只是测量结果，**不进入**永久错误判定；多窗口下每个窗口 Host 各自探测（同设备最多 N 窗口 × 3 次 / 5 分钟探测帧）。一次探测轮次只由当前连接 owner 承载；轮次开始时捕获物理连接代次，完成时再次核对，旧代次迟到回调不提交结果。决策逻辑是纯函数 [transportPolicy.ts](../../packages/desktop/src/shared/paired-devices/transportPolicy.ts)，探测与切换在 [pairedDeviceConnection.ts](../../packages/desktop/src/host/pairedDeviceConnection.ts)（`probePairedDeviceTransport`、`connectPairedDevice({ transport })`）与 Host 配对分支（§7.3.1）。
 - **局域网地址是候选，不是事实（2026-12-20，一期）**。局域网地址会变，任何一侧都不得把「配对那一刻记下的地址」当成事实。候选有三个来源：配对码（初值）、局域网发现（§7.1，桌面与手机都接入）、**地址通告**（本次新增：目标端在已认证的手机会话里告知自己的当前可达地址）。规则四条，桌面与手机共同遵守：
   1. 候选是否可用只由握手证明——沿用下一条「1.5 秒内收到对端握手」。地址本身不被信任：冒充者过不了握手中的对端公钥校验，验签失败不换路。
   2. 控制端按最近排序逐个试 LAN 候选；LAN 不可用后尝试 P2P，协商与 ICE 使用固定 5 秒 budget，超时、UDP 不可用或对端不支持即关闭候选承载。
@@ -474,6 +474,12 @@ A.main（配对/入站）     A.host ── stream ── B.main
 - 重连期间条目保持 `recovering`：对端项目的读取会得到「离线」而不是「不存在」，UI 显示「正在连接」而不是空列表。
 - 退避上限 30 s；没有重试次数上限（对端可能关机很久），但每次重试前检查连接是否已被释放。
 - **周期探测的定时器与物理连接同一所有者**（2026-12-27，§4「周期探测与切换」）：由 Host 配对分支持有，连接在线时每 5 分钟探测一次，handle 释放时清理；同一时刻只跑一轮（探测进行中跳过），切换进行中或退避重连进行中不切换。被切换顶掉的旧连接按连接代次忽略其 `onClose`；换代替办（services / 遥测 / 订阅 / 注册表会话替换）由重连与切换共用同一个函数，避免两处漂移。transport 投影（§7.1）在新连接接通时按既有路径更新，切换后图标随之变化。
+- **会话活性由当前会话自己证明（2026-12-29）**：连接在线期间，控制端 Host 在 `connectPairedDevice` 建好的**已认证会话**上每 10 s 调一次轻量 RPC（`system.info`，只返回 homedir / platform）做心跳，单次 15 s 内**没有任何回包**才计一次失活；成功回包、RPC 错误回包都说明对端会话仍在处理请求，不计。**连续 2 次**失活即 `socket.destroy()`，走与物理断线完全相同的 close 处理：`client.dispose()` 拒绝所有挂起 RPC、释放配对 WSL 投影、`onClose` 进入退避重连瀑布（上面的事件顺序不变）。连接关闭即停止心跳；判定只触发一次。规则与依据：
+  - **为什么周期探测不能代替**：当前连接在 P2P 上时占着对端唯一的协商槽，探测不能实测自己（§4 第 2 条），只能把它按「可用」处理；若当前 DataChannel 半开（对端换网、NAT 映射失效、对端进程消失），`readyState` 一直是 open，**没有任何 close / error 事件**，周期探测与物理 close 两条路都发现不了。
+  - **为什么是会话内 RPC 而不是 wire 级 ping**：已认证会话的帧协议只认 `hello` / `control` / `data` / `probe`，新增 ping 帧会被旧对端当作非法帧断连（`paired-device.session.expectedFrame`），两端必须同时升级；`system.info` 是会话内已有、桌面控制端 attachment（完整服务面）可调的通道，对旧对端无需任何协议变化。旧对端没有该通道时回快速错误，按「有回包」处理，不会误断。
+  - **为什么不误杀健康连接**：心跳帧与业务 RPC 共用发送队列，大传输时会被堵在队尾。P2P 用户态队列上限 8 MiB + SCTP 512 KiB，中继无上限；单次 15 s 按「8.5 MiB 积压在 ≥ 570 KiB/s 的链路上能排空」取，且要**连续两次**（≥ 50 s）才销毁，慢链路上的大传输不会被误断；代价是静默失活最长约 50 s 后才被发现，期间经该连接的 RPC 仍会挂起，随后由 `client.dispose()` 以连接销毁错误结束。
+  - **日志**：每次超时记 `paired device session heartbeat timeout { deviceId, transport, consecutiveTimeouts }`，销毁记 `paired device session unresponsive, reconnecting`（scope `paired-device-session`）；目标端成功回包的 `rpc:call system.info OK` 降为 debug（与心跳同数量级），失败仍是 warn。
+  - **入站侧不在范围内**：目标端（acceptor）的入站 attachment 不做心跳；对端换网后本机残留的入站 attachment 要等控制端重连时被 `superseded` 或进程重启。
 - **首次连接失败同样重试**（4.0.7 真机缺陷）：启动时对端恰好不在线（关机 / 正在更新），首连只试一次就失败；注册表把条目标成 `failed`，而 `resolveEntry` 只排除 `disconnected`，之后每次 `connectHost` 都复用这个已失败的条目，**再也不发起网络连接**。修复：配对分支的首连也进同一个退避循环，连接 promise 在接通前保持 pending（调用方都没有超时；注册表条目停在 `connecting`，UI 显示「正在连接」）。连接被释放（signal 中止）时立即停止重试并抛出，等待中的定时器由 `dispose()` 取消，不留悬挂的 promise。
 - **永久错误不重试**（4.0.8 真机缺陷）：退避重试只对「瞬时」失败有意义（对端离线、网络抖动、握手超时）。`connectPairedDevice` 的四类失败无论重试多少次结果都不变：目标设备不在配对目录（`paired-device.notPaired`）、目标串非法（`paired-device.target.invalid`）、目标就是本机自己（`paired-device.selfTarget`）、中继明确拒绝（`paired-device.relay.NOT_PAIRED` / `.REVOKED`）。首连循环遇到它们必须立即抛出，不进退避循环——否则一条残留条目会让 Host 以 30 s 间隔永久重试（4.0.8 真机：本机目录里有一条指向自己的条目，`notPaired` 每 30 s 重试一次直到进程退出）。
 - **永久错误清单的三次扩充**（2026-12-20，方案 §8.4 D1）：`PERMANENT_CONNECT_ERROR_PATTERNS` 在四类之外补入 ① `paired-device.handshake.productMismatch` 与 `paired-device.handshake.badSignature`——只在**本端**校验对端 hello 失败时出现（对端先回了 hello 的方向）；② 前缀 `paired-device.handshake.rejected.`——目标端经拒绝帧回传的七类原因（§4「握手拒绝回传原因」），整体重试结果恒定。②是在 ①之后发现的：仅补 ①对最常见的方向（发起端主动连桌面目标端）不起作用，因为那一侧的目标端此前根本不回传原因。
@@ -586,6 +592,17 @@ hello 已接收但连接尚未返回给 owner 的阶段，流仍可能关闭（�
 
 
 ## 8. 验证状态
+
+### 2026-12-29：连接代次、探测证据归属与已认证会话心跳（修复，待真机复验）
+
+- **现象（4.2.10-a.5 真机）**：① ROG-9 → Mac 每 5 分钟记 `p2p=48 transport stuck`，随即 `project.host-offline`，不断自断重连；Mac 日志里 21:04 / 21:09 / 21:14 / 21:19 四轮 `p2p` 均为 48。② Mac 回家后连公司 ROG-9 能列出项目但打不开；Android 连 Mac 后首页与项目信息加载不出来。③ Mac↔550w（Linux）的 P2P 连接 19:19:18 切到 P2P 后再无任何入站数据，21:14:26 手机触发配对 WSL 投影时 xingyuan（4 ms）与 ROG-9（1.9 ms）都回了快照，唯独 550w 没有任何 `readDirectory` 记录；`pairedWsl.project` 对所有在线对端 `Promise.allSettled`，一条不回包就让手机首页、侧栏与 `connectHost` 关键路径上的 `readDirectory({ includePairedWsl })` 永久挂起。
+- **根因 1（切换 / 探测）**：`host/index.ts` 配对分支在当前 P2P 没有缓存 RTT 时另建连接探测，把候选连接的失败算进当前连接的失败次数并直接销毁当前连接，计数还跨重连保留；有缓存时反复使用同一个历史 RTT（`p2p=48` 数小时不变，证明当前 P2P 从未被实测）。切换时若旧连接先关闭会跳过状态更新，新连接随后失败时可能跳过恢复。
+- **根因 2（活性）**：当前 P2P 占着对端唯一的协商槽，周期探测不能实测自己，只能按「可用」处理；DataChannel 半开时没有 close / error 事件，于是静默失活的连接永远被当作在线。此前文档把「P2P 真断开由 `close` 触发重连」当作已知边界，真机证明这条边界正是首页挂死的直接原因。
+- **修复 1**：连接代次只在握手成功后提交（`closedBeforeCommit`），候选探测不再计入当前连接，当前 P2P 由 `includeUnmeasuredCurrentP2p` 补成「可用、延迟未知」候选，僵死只看当前承载本轮实测失败，计数随成功 commit 清零；切换由当前连接 owner 串行，旧连接先关时仍只启动一次恢复（§4 第 2、4、5 条已按实现改写）。
+- **修复 2**：`pairedDeviceConnection.ts` 新增 `createPairedSessionHeartbeat`，在已认证会话上每 10 s 调 `system.info`，单次 15 s 无回包计一次失活，连续 2 次 `socket.destroy()` 走既有 close 处理与退避重连（§7.3.1「会话活性由当前会话自己证明」）；`rpcLogLevel.ts` 把 `system.info OK` 降为 debug。不改 wire 协议，两端可分别升级。
+- **测试**：[pairedDeviceTransportPolicy.test.ts](../../packages/desktop/test/pairedDeviceTransportPolicy.test.ts) 新增 2 条（当前 P2P 无测量按可用参与选路、不判僵死；已有测量 / 非 P2P 不补候选）；新增 [pairedDeviceSessionHeartbeat.test.ts](../../packages/desktop/test/pairedDeviceSessionHeartbeat.test.ts)（5 条：连续两次超时只触发一次并停止、任意回包清零计数、快速错误回包不计失活、同步抛错按有回包、stop 后不再发起），已登记 `scripts/engineering-test-files.json`。配对设备相关 8 个测试文件 44 条全过。
+- **过程中推翻的方案**：曾给 `paired-wsl/index.ts` 的快照读取加「父连接关闭即结束」的修复并配测试，核对 `ChannelClient.dispose()` 后确认 socket close 时已会 reject 所有在途 RPC，生产路径上 pending 不会悬挂——测试场景（只 release 不 dispose client）不代表生产路径，已整体回退，不保留误导性代码。
+- **未验**：修复包尚未在真机运行。需两端安装后验证：Mac + ROG-9 跨多个 5 分钟周期探测不再 `transport stuck` 自断、Mac（家）打开 ROG-9 项目、Android 首页加载；日志关注 `paired device session heartbeat timeout` / `unresponsive, reconnecting` 之后是否接 `reconnect`，以及慢链路上大文件传输期间是否出现误断（timeout 日志里 `consecutiveTimeouts` 应止于 1）。
 
 ### 2026-12-28：公网 P2P 打洞不通的网络根因与 STUN 端口改 3480（生产已部署）
 

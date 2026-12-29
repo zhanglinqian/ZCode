@@ -8,6 +8,7 @@ import {
   type MessagePortPayload,
 } from "@zcode/rpc";
 import { RemoteServiceAccess } from "@zcode/client";
+import { createServiceLogger } from "@zcode/services/node";
 import {
   SERVER_REMOTE_PROTOCOL_VERSION,
   ZCODE_COMPATIBILITY_MANIFEST,
@@ -218,6 +219,100 @@ async function settleWithin<T>(
   }
 }
 
+/** 会话失活属于生产可用事件，与 rpc:call 同一出口落盘，便于按设备 id 对照重连日志。 */
+const pairedSessionLogger = createServiceLogger("paired-device-session");
+
+/** 会话心跳间隔与单次回包时限（docs/paired-devices §7.3.1「会话活性」）。 */
+export const PAIRED_SESSION_HEARTBEAT_INTERVAL_MS = 10_000;
+export const PAIRED_SESSION_HEARTBEAT_TIMEOUT_MS = 15_000;
+/** 连续超时达到该次数才销毁连接；单次超时可能只是慢链路上的排队。 */
+export const PAIRED_SESSION_HEARTBEAT_FAILURES = 2;
+
+export interface PairedSessionHeartbeatOptions {
+  /** 在已认证会话上发一次轻量 RPC；成功与错误回包都证明对端会话仍在处理请求。 */
+  call: () => Promise<unknown>;
+  /** 连续超时达到 failures 次：只触发一次，此后心跳停止，由调用方销毁连接。 */
+  onUnresponsive: () => void;
+  /** 每次超时（含触发 onUnresponsive 的那次）回调累计的连续超时次数。 */
+  onTimeout?: (consecutiveTimeouts: number) => void;
+  intervalMs?: number;
+  timeoutMs?: number;
+  failures?: number;
+}
+
+/**
+ * 已认证会话的心跳：活性证据只来自当前会话自身。
+ *
+ * 根因（2026-12-29 真机）：Mac↔550w 的 P2P DataChannel 在对端换网后静默失活，readyState 一直是
+ * open，没有任何 close/error 事件；周期探测又因为「当前 P2P 占着对端唯一的协商槽」不能实测自己，
+ * 于是这条连接永远被当作在线，经它发出的 readDirectory 永不回包，手机首页与侧栏一起挂死。
+ * 修复依据：已认证会话的帧协议只认 hello/control/data/probe，新增 wire 级 ping 会被旧对端当作
+ * 非法帧断连，所以复用会话内已有的轻量 RPC（system.info，只返回 homedir/platform）做心跳。
+ * 任何回包（成功或 RPC 错误）都说明对端会话活着，只有超时无回包才累计失活证据；连续两次即销毁
+ * 连接，交给既有 onClose 重连瀑布，挂起的 RPC 由 client.dispose 拒绝而解除。
+ * 心跳帧与业务 RPC 共用发送队列，会被大队列挡住：P2P 用户态队列上限 8 MiB + SCTP 512 KiB，中继
+ * 无上限。单次时限 15 s 按「8.5 MiB 积压在 ≥ 570 KiB/s 的链路上能排空」取，且要连续两次超时，
+ * 慢链路上的大传输不会被误杀；连续两次仍无回包即视为会话失活。
+ */
+export function createPairedSessionHeartbeat(options: PairedSessionHeartbeatOptions) {
+  const intervalMs = options.intervalMs ?? PAIRED_SESSION_HEARTBEAT_INTERVAL_MS;
+  const timeoutMs = options.timeoutMs ?? PAIRED_SESSION_HEARTBEAT_TIMEOUT_MS;
+  const failures = options.failures ?? PAIRED_SESSION_HEARTBEAT_FAILURES;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  let consecutive = 0;
+
+  const schedule = (): void => {
+    timer = setTimeout(() => void tick(), intervalMs);
+    timer.unref?.();
+  };
+
+  /** 只有时限内没有任何回包才返回 false；call 同步抛错也按有回包处理。 */
+  const probe = async (): Promise<boolean> => {
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<false>((resolve) => {
+      deadline = setTimeout(() => resolve(false), timeoutMs);
+      deadline.unref?.();
+    });
+    const responded = Promise.resolve().then(options.call).then(
+      () => true,
+      () => true,
+    );
+    try {
+      return await Promise.race([responded, expired]);
+    } finally {
+      clearTimeout(deadline);
+    }
+  };
+
+  const tick = async (): Promise<void> => {
+    timer = undefined;
+    if (stopped) return;
+    const responded = await probe();
+    if (stopped) return;
+    consecutive = responded ? 0 : consecutive + 1;
+    if (!responded) options.onTimeout?.(consecutive);
+    if (consecutive >= failures) {
+      stopped = true;
+      options.onUnresponsive();
+      return;
+    }
+    schedule();
+  };
+
+  return {
+    start(): void {
+      if (stopped || timer) return;
+      schedule();
+    },
+    stop(): void {
+      stopped = true;
+      clearTimeout(timer);
+      timer = undefined;
+    },
+  };
+}
+
 /**
  * 会话之上的传输帧。对端是桌面 Host 的 MessagePort：RPC 消息本身带边界，
  * 这里只区分「RPC 字节」与 MessagePort 的流控控制对象，不解析 RPC 内容。
@@ -295,6 +390,7 @@ export async function connectPairedDevice(
   // 对会话层完全相同。返回即代表握手完成且 RPC 通道已就绪。
   const openSession = async (
     socket: ByteStream,
+    transport: PairedDeviceTransport,
   ): Promise<ServerRemoteConnection> => {
     socket.setNoDelay();
     const own = createDeviceSessionHandshake({
@@ -467,6 +563,26 @@ export async function connectPairedDevice(
     const services = new RemoteServiceAccess(client);
     const release = registerPairedTransport(services, client);
     socket.once("close", release);
+    // 会话失活由当前会话自己的回包证明（见 createPairedSessionHeartbeat）；destroy 触发上面的
+    // close 处理：client.dispose 拒绝挂起 RPC、释放投影、onClose 进入既有重连瀑布。
+    const heartbeat = createPairedSessionHeartbeat({
+      call: () => services.systemService.info(),
+      onTimeout: (consecutiveTimeouts) =>
+        pairedSessionLogger.warn(undefined, "paired device session heartbeat timeout", {
+          deviceId: paired.deviceId,
+          transport,
+          consecutiveTimeouts,
+        }),
+      onUnresponsive: () => {
+        pairedSessionLogger.warn(undefined, "paired device session unresponsive, reconnecting", {
+          deviceId: paired.deviceId,
+          transport,
+        });
+        socket.destroy();
+      },
+    });
+    socket.once("close", heartbeat.stop);
+    heartbeat.start();
     return {
       serverInfo,
       services,
@@ -503,7 +619,7 @@ export async function connectPairedDevice(
     if (lan) {
       try {
         return withTransport(
-          await settleWithin(openSession(lan), LAN_HANDSHAKE_TIMEOUT_MS, () => lan?.destroy()),
+          await settleWithin(openSession(lan, "lan"), LAN_HANDSHAKE_TIMEOUT_MS, () => lan?.destroy()),
           "lan",
         );
       } catch (error) {
@@ -534,7 +650,7 @@ export async function connectPairedDevice(
         peer.publicKey,
         options.signal,
       );
-      const remote = await openSession(connection.stream);
+      const remote = await openSession(connection.stream, "p2p");
       connection.markAuthenticated();
       return withTransport(remote, "p2p");
     } catch (error) {
@@ -548,7 +664,10 @@ export async function connectPairedDevice(
   const relay = await getHostRelayClient().catch(() => undefined);
   // 中继未配置：沿用已有失败优先级，把 LAN 原因留给调用方；没有 LAN 错误时返回 P2P 原因。
   if (!relay) throw lanError ?? p2pError ?? new Error("paired-device.relay.notConfigured");
-  return withTransport(await openSession(await relay.openStream(paired.deviceId)), "relay");
+  return withTransport(
+    await openSession(await relay.openStream(paired.deviceId), "relay"),
+    "relay",
+  );
 }
 
 export interface PairedDeviceTransportProbeResult {
@@ -603,7 +722,7 @@ export async function probePairedDeviceTransport(
     return fail(error);
   }
   try {
-    const measured = await measureProbeRtt(stream);
+    const measured = await measureProbeRtt(stream, PROBE_TIMEOUT_MS, options.signal);
     return measured.ok
       ? { transport, ok: true, rttMs: measured.rttMs }
       : fail(new Error(measured.error));
@@ -618,6 +737,7 @@ type ProbeMeasurement = { ok: true; rttMs: number } | { ok: false; error: string
 export async function measureProbeRtt(
   stream: ByteStream,
   timeoutMs: number = PROBE_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<ProbeMeasurement> {
   return new Promise((resolve) => {
     const nonce = randomUUID();
@@ -626,6 +746,7 @@ export async function measureProbeRtt(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       // 根因：曾把 stream.off 取成独立函数再调用，丢失 this 后在 Readable 内部访问
       // this._readableState 抛 TypeError；resolve 执行不到且 settled 已置位，Promise 永不落定，
       // 调用方 transportProbeInFlight 永远为 true。ByteStream.off 的形参只按 data 事件声明，
@@ -655,6 +776,9 @@ export async function measureProbeRtt(
     };
     const onError = (error: Error): void => finish({ ok: false, error: error.message });
     const onClose = (): void => finish({ ok: false, error: "paired-device.probe.closed" });
+    function onAbort(): void {
+      finish({ ok: false, error: "paired-device.probe.aborted" });
+    }
     const timer = setTimeout(
       () => finish({ ok: false, error: "paired-device.probe.timeout" }),
       timeoutMs,
@@ -663,6 +787,12 @@ export async function measureProbeRtt(
     stream.on("data", onData);
     stream.on("error", onError);
     stream.on("close", onClose);
+    // Host 释放连接时立即结束测量并由 probe 的 finally 关闭流，不等 3 秒测量 deadline。
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
     stream.setNoDelay();
     const started = performance.now();
     try {
