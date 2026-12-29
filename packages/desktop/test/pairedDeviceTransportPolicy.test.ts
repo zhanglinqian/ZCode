@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   chooseDesiredTransport,
+  includeUnmeasuredCurrentP2p,
   PAIRED_DEVICE_TRANSPORT_PRIORITY,
   TRANSPORT_STUCK_PROBE_FAILURES,
   TRANSPORT_SWITCH_LATENCY_MARGIN_MS,
@@ -135,5 +136,28 @@ describe("期望承载：优先级为主，延迟做门槛", () => {
         currentConsecutiveFailures: TRANSPORT_STUCK_PROBE_FAILURES,
       }),
     ).toEqual({ desired: "lan", stuck: true });
+  });
+
+  it("当前 P2P 没有历史测量：按可用且延迟未知参与选路，不算失败也不触发切换", () => {
+    // 缺陷原因（2026-12-29 真机）：当前 P2P 无历史 RTT 时曾另开协商探测，协商被拒即记为当前
+    // 承载探测失败，连续两轮就销毁仍健康的业务连接，每 5 分钟重连一次。
+    const measured = [probe("lan", undefined, false), probe("relay", 48)];
+    const probes = includeUnmeasuredCurrentP2p("p2p", measured);
+    expect(probes).toEqual([...measured, { transport: "p2p", ok: true }]);
+    expect(
+      chooseDesiredTransport({
+        current: "p2p",
+        probes,
+        currentConsecutiveFailures: TRANSPORT_STUCK_PROBE_FAILURES * 4,
+      }),
+    ).toEqual({ desired: "p2p", stuck: false });
+  });
+
+  it("已有 P2P 测量或当前不在 P2P 时不补候选", () => {
+    const measured = [probe("p2p", 50), probe("relay", 48)];
+    expect(includeUnmeasuredCurrentP2p("p2p", measured)).toBe(measured);
+    expect(includeUnmeasuredCurrentP2p("relay", [probe("relay", 48)])).toEqual([
+      probe("relay", 48),
+    ]);
   });
 });

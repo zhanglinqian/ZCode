@@ -11,6 +11,9 @@ export function resolveRpcLogLevel(message: string, ...args: unknown[]): RpcLogL
   if (message.startsWith("[rpc:call] zcode-agent.backgroundBashOutputV4 OK (")) return "debug";
   // 语音输入每 100ms 发送一个音频块，成功日志与音频流同数量级；失败及 start/finish/cancel 仍保留。
   if (message.startsWith("[rpc:call] voice-input.sendAudio OK (")) return "debug";
+  // 配对会话心跳每 10 s 经每条已认证连接调一次 system.info（pairedDeviceConnection），成功只说明
+  // 对端有回包；连续超时由 paired-device-session 记 warn，这里的成功日志与心跳同数量级，降为 debug。
+  if (message.startsWith("[rpc:call] system.info OK (")) return "debug";
 
   // workspace 首次绑定时，provider registry 会在 runtime identity 查询之后同步；
   // 这个明确带错误码的失败是启动握手状态，不是服务降级，避免每个 workspace 都留下一条 warn。

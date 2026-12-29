@@ -224,6 +224,7 @@ import {
 } from "@zcode/shared/paired-devices";
 import {
   chooseDesiredTransport,
+  includeUnmeasuredCurrentP2p,
   PAIRED_DEVICE_TRANSPORT_PRIORITY,
   TRANSPORT_PROBE_INTERVAL_MS,
 } from "../shared/paired-devices/index.js";
@@ -2194,14 +2195,14 @@ async function createWindowRemoteConnectionHandle(params: {
         let reconnectInFlight: Promise<void> | undefined;
         // 当前这条物理连接是否可用。sourceClosed 只表示终态（显式释放/取消），不复用于重连。
         let pairedConnected = false;
-        // 连接代次：每次 attachPairedConnection 递增。传输切换时旧连接会被目标端 superseded 或被
-        // 本地 dispose，它的 onClose 必须按代次忽略，否则会触发一次多余的退避重连。
-        const supersededPairedGenerations = new Set<number>();
+        // 每次连接尝试分配唯一代次；只有握手成功后才提交为 active 代次。
         let pairedConnectionGeneration = 0;
         let transportSwitchInFlight: Promise<void> | undefined;
+        let transportSwitchPreviousGeneration: number | undefined;
+        let transportSwitchPreviousClosed = false;
         let transportProbeInFlight = false;
         let currentTransportProbeFailures = 0;
-        let lastP2pProbe: PairedDeviceTransportProbeResult | undefined;
+        let activePairedConnectionGeneration = 0;
 
         // 订阅对端的项目变化广播。它绑定在当前连接的 broadcastService 上，连接换代后必须
         // 重新订阅，否则对端项目变化不再刷新侧栏（Source 的 broadcast 是 Manager 级的，无此问题）。
@@ -2226,12 +2227,17 @@ async function createWindowRemoteConnectionHandle(params: {
           transport?: PairedDeviceTransport,
         ): Promise<HostRemoteConnection> => {
           const generation = ++pairedConnectionGeneration;
+          let closedBeforeCommit = false;
           const connected = await connectPairedDevice(pairedTarget, {
             signal: params.signal,
             transport,
             onClose: () => {
-              // 被传输切换顶掉的旧连接：新连接已接管状态，这里什么都不做。
-              if (supersededPairedGenerations.delete(generation)) return;
+              // 迟到的旧连接 close 不能清除新代次的承载投影或启动第二条恢复链。
+              // 新候选连接在 attach 尚未提交时若已关闭，记下来让 attach 拒绝发布死连接。
+              if (generation !== activePairedConnectionGeneration) {
+                closedBeforeCommit = true;
+                return;
+              }
               pairedConnectionTransport.delete(remoteProjectHostIdForTarget(pairedTarget, undefined));
               pairedConnected = false;
               projectSubscription?.dispose();
@@ -2243,17 +2249,29 @@ async function createWindowRemoteConnectionHandle(params: {
                 notifyClose({ exitCode: null, signal: null, recoverable: false });
                 return;
               }
-              // 可恢复的断开：注册表据此把条目置于「恢复中」并等待 onDidReconnect。
+              // 交接期间旧连接可能先被目标端 superseded。先报告真实断开，但让切换 owner
+              // 决定新连接失败后的唯一恢复路径，避免并行启动 reconnect 和 transport switch。
               notifyClose({ exitCode: null, signal: null, recoverable: true });
+              if (
+                transportSwitchInFlight &&
+                generation === transportSwitchPreviousGeneration
+              ) {
+                transportSwitchPreviousClosed = true;
+                return;
+              }
               reconnectInFlight ??= runPairedReconnect().finally(() => {
                 reconnectInFlight = undefined;
               });
             },
           });
-          if (disposed || params.signal.aborted) {
+          if (disposed || params.signal.aborted || closedBeforeCommit) {
             await connected.dispose();
-            throw new Error("远程连接已取消");
+            throw new Error(
+              closedBeforeCommit ? "paired-device.stream.closed" : "远程连接已取消",
+            );
           }
+          activePairedConnectionGeneration = generation;
+          currentTransportProbeFailures = 0;
           pairedConnected = true;
           // 承载只挂在当前这条物理连接上：断开即清除，重连成功后按新连接重记。
           if (connected.transport)
@@ -2384,30 +2402,31 @@ async function createWindowRemoteConnectionHandle(params: {
           if (transportProbeInFlight || disposed || params.signal.aborted || !pairedConnected)
             return;
           transportProbeInFlight = true;
+          const probeGeneration = activePairedConnectionGeneration;
           try {
             const hostId = remoteProjectHostIdForTarget(pairedTarget, undefined);
             const current = pairedConnectionTransport.get(hostId);
-            const probes: PairedDeviceTransportProbeResult[] = [];
+            let probes: PairedDeviceTransportProbeResult[] = [];
             for (const transport of PAIRED_DEVICE_TRANSPORT_PRIORITY) {
-              // 当前就在 P2P 上时不重新协商（每个对端同时只允许一个协商），沿用上一轮测得的延迟。
-              if (transport === "p2p" && current === "p2p" && lastP2pProbe?.ok) {
-                probes.push(lastP2pProbe);
-                continue;
-              }
+              // 当前 P2P 连接占用唯一协商槽，不另开协商；策略会把它保留为延迟未知候选。
+              if (transport === "p2p" && current === "p2p") continue;
               probes.push(
                 await probePairedDeviceTransport(pairedTarget, transport, {
                   signal: params.signal,
                 }),
               );
             }
-            if (disposed || params.signal.aborted) return;
+            if (
+              disposed ||
+              params.signal.aborted ||
+              probeGeneration !== activePairedConnectionGeneration
+            ) return;
+            probes = [...includeUnmeasuredCurrentP2p(current, probes)];
             const currentProbe = current
               ? probes.find((probe) => probe.transport === current)
               : undefined;
             currentTransportProbeFailures =
               currentProbe && !currentProbe.ok ? currentTransportProbeFailures + 1 : 0;
-            const p2pProbe = probes.find((probe) => probe.transport === "p2p");
-            if (p2pProbe?.ok) lastP2pProbe = p2pProbe;
             const decision = chooseDesiredTransport({
               current,
               probes,
@@ -2416,6 +2435,7 @@ async function createWindowRemoteConnectionHandle(params: {
             logger.info("paired device transport probe", {
               target: pairedDevice.deviceId,
               current,
+              generation: probeGeneration,
               probes: probes.map(
                 (probe) =>
                   probe.error === "paired-device.lan.noEndpoint"
@@ -2428,13 +2448,14 @@ async function createWindowRemoteConnectionHandle(params: {
               logger.warn("paired device transport stuck, reconnecting", {
                 target: pairedDevice.deviceId,
                 transport: current,
+                generation: probeGeneration,
               });
               // 走正常的 onClose 路径：注册表置于恢复中，退避循环重跑完整瀑布。
               connection?.dispose();
               return;
             }
             if (decision.desired && decision.desired !== current)
-              await switchPairedTransport(decision.desired);
+              await switchPairedTransport(decision.desired, probeGeneration);
           } catch (error) {
             logger.warn("paired device transport probe failed", {
               target: pairedDevice.deviceId,
@@ -2445,8 +2466,16 @@ async function createWindowRemoteConnectionHandle(params: {
           }
         };
 
-        const switchPairedTransport = async (desired: PairedDeviceTransport): Promise<void> => {
-          if (transportSwitchInFlight || reconnectInFlight || !pairedConnected) return;
+        const switchPairedTransport = async (
+          desired: PairedDeviceTransport,
+          expectedGeneration: number,
+        ): Promise<void> => {
+          if (
+            transportSwitchInFlight ||
+            reconnectInFlight ||
+            !pairedConnected ||
+            expectedGeneration !== activePairedConnectionGeneration
+          ) return;
           if (activeV4SessionCount + legacyRuntimeTaskCount > 0) {
             logger.info("paired device transport switch deferred: tasks running", {
               target: pairedDevice.deviceId,
@@ -2454,11 +2483,11 @@ async function createWindowRemoteConnectionHandle(params: {
             });
             return;
           }
+          transportSwitchPreviousGeneration = activePairedConnectionGeneration;
           transportSwitchInFlight = (async () => {
-            // 先建新连接、后断旧连接：目标端收到新连接的 hello 会自动 superseded 旧连接；
-            // 旧连接的 onClose 按代次忽略，不会触发退避重连。
-            const previousGeneration = pairedConnectionGeneration;
-            supersededPairedGenerations.add(previousGeneration);
+            // 先试建新连接。旧连接可能被目标端先 superseded；其 onClose 在切换 owner 内记为
+            // 真实离线，不启动并行重连。新连接失败时按 pairedConnected 决定保留旧连接或恢复。
+            transportSwitchPreviousClosed = false;
             const previous = connection;
             let next: HostRemoteConnection;
             try {
@@ -2469,9 +2498,8 @@ async function createWindowRemoteConnectionHandle(params: {
                 desired,
                 error: error instanceof Error ? error.message : String(error),
               });
-              // 旧连接仍活着：恢复它之后的真实断开处理。旧连接已被目标端顶掉（onClose 已按代次
-              // 忽略）则 pairedConnected 为 false，这里回到退避重连。
-              supersededPairedGenerations.delete(previousGeneration);
+              transportSwitchPreviousGeneration = undefined;
+              transportSwitchPreviousClosed = false;
               if (!pairedConnected) {
                 reconnectInFlight ??= runPairedReconnect().finally(() => {
                   reconnectInFlight = undefined;
@@ -2479,14 +2507,22 @@ async function createWindowRemoteConnectionHandle(params: {
               }
               return;
             }
-            // 修复原因（2026-12-29 真机）：此前只替换 connection/services 并通知 reconnectListeners，
-            // 但旧连接 onClose 被 superseded 忽略，注册表条目与会话仍停在 online（没有进入 recovering），
-            // handleConnectionReconnected 只会替换 disconnected 会话，于是已打开的 attachment 继续绑定
-            // 旧 services（旧 ChannelClient）——旧连接在本次切换末尾 dispose 后，这些会话所有 RPC 报
-            // 「ChannelClient is disposed」。切换本就按「可恢复断连 + 换代」语义中断一次（README §4 第 4 条），
-            // 因此先把旧连接按 recoverable 关闭通知注册表，让会话进入 disconnected、脱离旧 attachment，
-            // 再交给换代替办按新连接重建 logical session 与 attachment。
-            notifyClose({ exitCode: null, signal: null, recoverable: true });
+            if (!pairedConnected) {
+              // 新连接也在交接期间关闭；连接层已报告 recoverable，切换 owner 只启动一次恢复。
+              transportSwitchPreviousGeneration = undefined;
+              transportSwitchPreviousClosed = false;
+              await next.dispose();
+              reconnectInFlight ??= runPairedReconnect().finally(() => {
+                reconnectInFlight = undefined;
+              });
+              return;
+            }
+            // 新连接已提交为 active generation，旧连接迟到的 close 会被代次校验丢弃。
+            // 若旧连接在连接尝试期间已经关闭，onClose 已通知注册表，不能重复报告。
+            if (!transportSwitchPreviousClosed)
+              notifyClose({ exitCode: null, signal: null, recoverable: true });
+            transportSwitchPreviousGeneration = undefined;
+            transportSwitchPreviousClosed = false;
             connection = next;
             applyPairedConnectionGeneration();
             await previous?.dispose();

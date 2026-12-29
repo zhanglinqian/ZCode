@@ -17,6 +17,7 @@ export {
 export { createFrameDecoder, encodeFrame } from "./frameCodec.js";
 export {
   chooseDesiredTransport,
+  includeUnmeasuredCurrentP2p,
   PAIRED_DEVICE_TRANSPORT_PRIORITY,
   TRANSPORT_PROBE_INTERVAL_MS,
   TRANSPORT_STUCK_PROBE_FAILURES,
