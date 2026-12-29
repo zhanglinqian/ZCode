@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm, unlink } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -112,6 +112,52 @@ describe("Node tool artifact store", () => {
       });
       const plainStat = await store.statToolResultArtifact!({ uri: plain.uri });
       expect(plainStat.dataUrlPayloadBytes).toBeUndefined();
+    } finally {
+      await rm(rootDir, { force: true, recursive: true });
+    }
+  });
+
+  it("stores raw upload bytes and atomically materializes the original filename extension", async () => {
+    const rootDir = await mkdtemp(join(tmpdir(), "zcode-tool-artifacts-"));
+    const store = createNodeToolArtifactStore({
+      imageCacheRootDir: join(rootDir, "image-cache"),
+      pdfCacheRootDir: join(rootDir, "pdf-cache"),
+      rootDir,
+      videoCacheRootDir: join(rootDir, "video-cache"),
+    });
+    const sessionId = createSessionId("paired-raw");
+    const sourcePath = join(rootDir, "staged.docx.part");
+    const bytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0xff, 0x10]);
+
+    try {
+      await writeFile(sourcePath, bytes);
+      const artifact = await store.writeToolResultBinaryArtifactFromFile!({
+        contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        extension: ".docx",
+        path: sourcePath,
+        retention: "session",
+        sessionId,
+        toolCallId: createToolCallId("paired-upload"),
+        toolName: "prompt-attachment:upload",
+        totalBytes: bytes.byteLength,
+      });
+      await expect(store.readToolResultBinaryArtifact!({ uri: artifact.uri })).resolves.toMatchObject({
+        bytes: new Uint8Array(bytes),
+        contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      });
+      await expect(store.statToolResultArtifact!({ uri: artifact.uri })).resolves.toMatchObject({
+        rawBytes: bytes.byteLength,
+      });
+      const materialized = await store.ensureMediaAttachmentPath!({
+        fileName: "quarterly-report.docx",
+        mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        uri: artifact.uri,
+      });
+      expect(materialized.status).toBe("ready");
+      if (materialized.status === "ready") {
+        expect(materialized.path.endsWith(".docx")).toBe(true);
+        await expect(readFile(materialized.path)).resolves.toEqual(bytes);
+      }
     } finally {
       await rm(rootDir, { force: true, recursive: true });
     }
@@ -244,12 +290,12 @@ describe("Node tool artifact store", () => {
       expect(Array.from(read.bytes)).toEqual(Array.from(xlsxLikeBytes));
       expect(read.uri).toBe(written.uri);
       expect(read.path).toBe(written.path);
-      // 文件名推断只是兜底：办公扩展名给 octet-stream，绝不再给 application/json。
-      expect(read.contentType).toBe("application/octet-stream");
+      // 原始 artifact 在文件名元数据内保留写入 MIME，不依赖通用扩展名兜底。
+      expect(read.contentType).toBe("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
 
       // 对照：文本读回在同一文件上的确会损坏（这是二进制读回存在的理由）。
       const text = await store.readToolResultArtifact({ uri: written.uri });
-      expect(text.contentType).toBe("application/octet-stream");
+      expect(text.contentType).toBe("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
       expect(text.content).toBe(Buffer.from(xlsxLikeBytes).toString("base64"));
 
       // 同一会话目录下不存在的 artifactId：定位失败要报「not found」，不是裸 ENOENT。

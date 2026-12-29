@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { registerImageComposerTarget } from "@/image-preview-editor/index.js";
 import { toast } from "@/components/ui/toast.js";
 import { nanoid } from "nanoid";
-import type { AttachmentRef } from "@zcode/shared/zcode-protocol-v4";
+import { PROTOCOL_V4_LIMITS, type AttachmentRef } from "@zcode/shared/zcode-protocol-v4";
 import { isPairedDeviceWorkspaceIdentity } from "@zcode/shared/paired-devices";
 import { WORKSPACE_FILE_DRAG_MIME } from "@/lib/workspaceFileDrag.js";
 import {
@@ -14,6 +14,7 @@ import {
   UnreadableAttachmentError,
   createChatComposerAttachment,
   createChatComposerPathAttachment,
+  createPathAttachmentBlob,
   createClipboardTextAttachmentFilenameForDate,
   createClipboardTextPathComposerAttachment,
   formatAttachmentSize,
@@ -284,6 +285,15 @@ function isRemoteAttachmentTarget(
  * 数据面是控制端读文件字节，经配对转发通道的 attachmentPut 上传给对端 Agent 物化
  * ——与本地工作区的字节上传同构，只是 transport 指向对端。
  */
+async function calculateAttachmentChecksum(blob: Blob): Promise<string> {
+  if (!globalThis.crypto?.subtle) throw new Error("fault.attachment.checksumUnavailable");
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+  const hex = [...new Uint8Array(digest)]
+    .map((value) => value.toString(16).padStart(2, "0"))
+    .join("");
+  return `sha256:${hex}`;
+}
+
 function isPairedByteUploadTarget(
   target: Pick<UploadTarget, "remoteSessionId" | "workspaceIdentity">,
 ) {
@@ -480,6 +490,79 @@ export function useComposerAttachments(
           return;
         }
 
+        if (isPairedByteUploadTarget(target)) {
+          let file: Blob | undefined = item.file;
+          let checksum: string | undefined;
+          if (item.localPath && !item.file) {
+            const authorized = await platform.authorizeAttachmentFile?.(item.localPath);
+            if (!authorized) throw new Error("fault.attachment.fileSourceUnsupported");
+            if (authorized.totalBytes > PROTOCOL_V4_LIMITS.pairedComposerAttachmentMaxBytes) {
+              throw new Error("proto.payloadTooLarge");
+            }
+            file = createPathAttachmentBlob(
+              item.localPath,
+              authorized.totalBytes,
+              async ({ path, offset, length }) => {
+                const result = await platform.readAttachmentFile?.({ path, offset, length });
+                if (!result || result.totalBytes !== authorized.totalBytes || result.bytes.byteLength !== length) {
+                  throw new Error("fault.attachment.readSourceChanged");
+                }
+                return result.bytes;
+              },
+            );
+            checksum = authorized.checksum;
+          }
+          if (file && !checksum) {
+            checksum = await calculateAttachmentChecksum(file);
+          }
+          if (!file || !checksum) {
+            throw new UnreadableAttachmentError({
+              reason: "missingContent",
+              filename: item.filename,
+            });
+          }
+          const uploaded = await target.attachmentPut(
+            {
+              sessionId: target.sessionId,
+              fileName: item.filename,
+              mime: item.mimeType,
+              purpose: "paired-composer",
+              blob: file,
+              checksum,
+            },
+            {
+              signal: controller.signal,
+              onProgress(progress) {
+                if (controllersRef.current.get(controllerKey) !== controller) return;
+                updateItem(targetScopeKey, attachmentId, (current) => ({
+                  ...current,
+                  uploadStatus: progress.phase === "committing" ? "committing" : "uploading",
+                  uploadProgress: Math.max(
+                    current.uploadProgress,
+                    progressPercent(progress.uploadedBytes, progress.totalBytes),
+                  ),
+                }));
+              },
+            },
+          );
+          if (controllersRef.current.get(controllerKey) !== controller) return;
+          finishWithReady(
+            targetScopeKey,
+            attachmentId,
+            {
+              ref: uploaded.ref,
+              fileName: item.filename,
+              mime: item.mimeType,
+              bytes: file.size,
+              ...(item.sourceKind
+                ? { sourceKind: item.sourceKind, messageCount: item.messageCount }
+                : {}),
+            },
+            false,
+          );
+          return;
+        }
+
         const serialized = await serializeChatComposerAttachment(item);
         const ref = await uploadComposerAttachment(
           target.attachmentPut,
@@ -518,7 +601,16 @@ export function useComposerAttachments(
         if (!current) return;
         // 结构化超限错误在 UI 层按 locale 格式化（与 chatAttachments 序列化边界约定一致）。
         const message =
-          error instanceof OversizedInlineVideoAttachmentError
+          error instanceof Error && error.message === "proto.payloadTooLarge"
+            ? intl.formatMessage(
+                { id: "chat.attachments.maxFileSize" },
+                {
+                  sizeMb: Math.floor(
+                    PROTOCOL_V4_LIMITS.pairedComposerAttachmentMaxBytes / (1024 * 1024),
+                  ),
+                },
+              )
+            : error instanceof OversizedInlineVideoAttachmentError
             ? intl.formatMessage(
                 { id: "chat.attachments.oversizedInlineVideo" },
                 {
@@ -585,7 +677,7 @@ export function useComposerAttachments(
         pumpQueueRef.current();
       }
     },
-    [enqueueUpload, finishWithReady, intl, updateItem],
+    [enqueueUpload, finishWithReady, intl, platform, updateItem],
   );
 
   const pumpQueue = useCallback(() => {
@@ -603,7 +695,11 @@ export function useComposerAttachments(
       }
       const target = targetsRef.current.get(entry.scopeKey);
       const waitingForRemoteSession = Boolean(
-        target && item.localPath && isRemoteAttachmentTarget(target) && !target.remoteSessionId,
+        target &&
+          item.localPath &&
+          isRemoteAttachmentTarget(target) &&
+          !isPairedByteUploadTarget(target) &&
+          !target.remoteSessionId,
       );
       if (!target?.sessionId || waitingForRemoteSession) {
         updateItem(entry.scopeKey, entry.attachmentId, (current) => ({
@@ -798,7 +894,7 @@ export function useComposerAttachments(
   );
 
   const addAttachmentFiles = useCallback(
-    (selectedFiles: File[], fromPicker = false): string[] => {
+    (selectedFiles: File[]): string[] => {
       return addPreparedAttachments(
         selectedFiles.map((file) => {
           let localPath: string | undefined;
@@ -809,13 +905,7 @@ export function useComposerAttachments(
             // Electron 32+ 的 File 需要经 preload webUtils 解析；失败时仍可走 Web bytes。
             logger.warn("[v4-composer-attachments] 解析附件本地路径失败", error);
           }
-          const attachment = createChatComposerAttachment(file, localPath);
-          if (fromPicker && localPath && !attachment.mimeType.startsWith("image/")) {
-            // Bug 原因：共享入口剥离非图片 File 会让拖入视频/PDF 丢失预览；仅选择器走原路径附件。
-            revokeChatComposerAttachment(attachment);
-            return createChatComposerPathAttachment(localPath);
-          }
-          return attachment;
+          return createChatComposerAttachment(file, localPath);
         }),
       );
     },
@@ -864,7 +954,7 @@ export function useComposerAttachments(
     (event: React.ChangeEvent<HTMLInputElement>) => {
       const files = Array.from(event.currentTarget.files ?? []);
       event.currentTarget.value = "";
-      addAttachmentFiles(files, true);
+      addAttachmentFiles(files);
     },
     [addAttachmentFiles],
   );

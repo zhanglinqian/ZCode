@@ -1107,6 +1107,7 @@ export const v4AttachmentBeginParamsSchema = z
     connectionId: z.string().min(1),
     uploadId: v4AttachmentUploadIdSchema,
     sessionId: z.string().min(1),
+    purpose: z.literal("paired-composer").optional(),
     fileName: z
       .string()
       .min(1)
@@ -1117,12 +1118,40 @@ export const v4AttachmentBeginParamsSchema = z
       .min(3)
       .max(255)
       .regex(/^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*$/),
-    totalBytes: z.number().int().min(0).max(PROTOCOL_V4_LIMITS.attachmentMaxBytes),
-    totalChunks: z.number().int().min(0).max(PROTOCOL_V4_LIMITS.attachmentUploadMaxChunks),
+    totalBytes: z.number().int().min(0).max(PROTOCOL_V4_LIMITS.pairedComposerAttachmentMaxBytes),
+    totalChunks: z.number().int().min(0).max(PROTOCOL_V4_LIMITS.pairedComposerAttachmentUploadMaxChunks),
     checksum: v4AttachmentChecksumSchema,
   })
   .strict()
   .superRefine((value, context) => {
+    const maxBytes =
+      value.purpose === "paired-composer"
+        ? PROTOCOL_V4_LIMITS.pairedComposerAttachmentMaxBytes
+        : PROTOCOL_V4_LIMITS.attachmentMaxBytes;
+    const maxChunks =
+      value.purpose === "paired-composer"
+        ? PROTOCOL_V4_LIMITS.pairedComposerAttachmentUploadMaxChunks
+        : PROTOCOL_V4_LIMITS.attachmentUploadMaxChunks;
+    if (value.totalBytes > maxBytes) {
+      context.addIssue({
+        code: "too_big",
+        maximum: maxBytes,
+        origin: "number",
+        inclusive: true,
+        message: "attachment upload exceeds purpose byte limit",
+        path: ["totalBytes"],
+      });
+    }
+    if (value.totalChunks > maxChunks) {
+      context.addIssue({
+        code: "too_big",
+        maximum: maxChunks,
+        origin: "number",
+        inclusive: true,
+        message: "attachment upload exceeds purpose chunk limit",
+        path: ["totalChunks"],
+      });
+    }
     if ((value.totalBytes === 0) !== (value.totalChunks === 0)) {
       context.addIssue({
         code: "custom",

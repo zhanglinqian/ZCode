@@ -11,7 +11,6 @@ import type {
   ConversationTopicFrame,
   TopicFrameDeliveryKind,
   SubscribeParams,
-  V4AttachmentPutParams,
   V4AttachmentPutResult,
   V4ConversationFileChangesParams,
   V4ConversationFileChangesResult,
@@ -43,7 +42,10 @@ import type {
   V4ConversationResyncResult,
   V4ConversationSubscribeResult,
 } from "@zcode/shared/zcode-protocol-v4";
-import type { AttachmentUploadOptions } from "@/v4/attachmentUploadTransaction.js";
+import type {
+  AttachmentUploadInput,
+  AttachmentUploadOptions,
+} from "@/v4/attachmentUploadTransaction.js";
 
 /**
  * 一条 host 连接上的 v4 conversation 传输面。
@@ -129,7 +131,7 @@ export interface ConversationTransport {
   ): Promise<V4ConversationFileRewindPreviewResult>;
   /** UI 高层附件上传；production wire 为 begin/chunk/commit/abort。 */
   attachmentPut(
-    params: V4AttachmentPutParams,
+    params: AttachmentUploadInput,
     options?: AttachmentUploadOptions,
   ): Promise<V4AttachmentPutResult>;
   /** 已发送 image/video 高层读取；Desktop 本地视频可返回已授权 URL，其余循环小块。 */

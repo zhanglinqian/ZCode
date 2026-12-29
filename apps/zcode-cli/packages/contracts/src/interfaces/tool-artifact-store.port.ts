@@ -31,6 +31,19 @@ export interface ToolBinaryArtifactWriteRequest {
   trace?: TraceContext;
 }
 
+export interface ToolBinaryArtifactFileWriteRequest {
+  sessionId: SessionId;
+  turnId?: TurnId;
+  toolCallId: ToolCallId | string;
+  toolName: string;
+  path: string;
+  totalBytes: number;
+  contentType: string;
+  extension?: string;
+  retention?: ToolArtifactRetention;
+  trace?: TraceContext;
+}
+
 export interface ToolArtifactWriteResult {
   id: string;
   uri: string;
@@ -107,6 +120,8 @@ export interface ToolArtifactStatResult {
    * 上传附件按 data URL 文本落盘，`bytes` 是文本长度（约为原文件的 4/3），不是附件字节数。
    */
   dataUrlPayloadBytes?: number;
+  /** 原始二进制 artifact 的字节数；与 dataUrlPayloadBytes 互斥。 */
+  rawBytes?: number;
 }
 
 export interface ImageAttachmentPathPrimeRequest {
@@ -124,6 +139,7 @@ export interface MediaAttachmentPathPrimeRequest {
 export interface MediaAttachmentPathEnsureRequest {
   uri: string;
   mediaType: string;
+  fileName?: string;
 }
 
 export type MediaAttachmentPathResult =
@@ -137,6 +153,10 @@ export interface ToolArtifactStorePort {
   ): Promise<ToolArtifactWriteResult>;
   writeToolResultBinaryArtifact?(
     request: ToolBinaryArtifactWriteRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<ToolArtifactWriteResult>;
+  writeToolResultBinaryArtifactFromFile?(
+    request: ToolBinaryArtifactFileWriteRequest,
     options?: { signal?: AbortSignal },
   ): Promise<ToolArtifactWriteResult>;
   readToolResultArtifact(

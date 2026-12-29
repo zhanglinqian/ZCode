@@ -208,7 +208,7 @@ describe("session persistence", () => {
     }
   });
 
-  it("primes image and cold-rebuilds image and video paths from durable artifacts", async () => {
+  it("writes raw uploaded files and primes image/video paths from durable artifacts", async () => {
     const tempRoot = await mkdtemp(join(tmpdir(), "zcode-prompt-image-cache-"));
     const artifactRootDir = join(tempRoot, "artifacts");
     const imageCacheRootDir = join(tempRoot, "image-cache");
@@ -242,9 +242,33 @@ describe("session persistence", () => {
         fileName: "clip.mp4",
         mime: "video/mp4",
       });
+      const officeBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0xff]);
+      const stagingPath = join(tempRoot, "quarterly-report.docx.part");
+      await writeFile(stagingPath, officeBytes);
+      const officeAttachment = await app.writePromptAttachmentFromFile!({
+        fileName: "quarterly-report.docx",
+        mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        path: stagingPath,
+        totalBytes: officeBytes.byteLength,
+      });
 
       expect(imageAttachment.ref).toMatch(/^zcode-artifact:\/\//u);
       expect(videoAttachment.ref).toMatch(/^zcode-artifact:\/\//u);
+      expect(officeAttachment.ref).toMatch(/^zcode-artifact:\/\//u);
+      await expect(
+        app.readPromptAttachment({
+          ref: officeAttachment.ref,
+          mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          maxBytes: officeBytes.byteLength,
+        }),
+      ).resolves.toMatchObject({ bytes: new Uint8Array(officeBytes) });
+      const officePath = await artifactStore.ensureMediaAttachmentPath!({
+        fileName: "quarterly-report.docx",
+        mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        uri: officeAttachment.ref,
+      });
+      if (officePath.status !== "ready") throw new Error("expected materialized Office file path");
+      await expect(readFile(officePath.path)).resolves.toEqual(officeBytes);
       await vi.waitFor(() => expect(primeSpy).toHaveBeenCalledTimes(2));
       expect(primeSpy).toHaveBeenNthCalledWith(1, {
         bytes,

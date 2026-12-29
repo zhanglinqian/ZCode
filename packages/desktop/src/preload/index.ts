@@ -493,6 +493,10 @@ contextBridge.exposeInMainWorld("zcode", {
   /** 长文本粘贴落盘为真正的本地附件，避免正文和 prompt payload 被撑大 */
   createTempTextAttachment: (payload: CreateTempTextAttachmentRequest) =>
     ipcRenderer.invoke(PlatformChannels.CreateTempTextAttachment, payload),
+  readAttachmentFile: (payload: import("@zcode/shared").ReadAttachmentFileRequest) =>
+    ipcRenderer.invoke(PlatformChannels.ReadAttachmentFile, payload),
+  authorizeAttachmentFile: (path: string) =>
+    ipcRenderer.invoke(PlatformChannels.AuthorizeAttachmentFile, path),
   /** dwf 产物「作为文件打开」：把某一版的字节落成本机副本 */
   materializeWorkflowArtifactFile: (payload: MaterializeWorkflowArtifactFileRequest) =>
     ipcRenderer.invoke(PlatformChannels.MaterializeWorkflowArtifactFile, payload),

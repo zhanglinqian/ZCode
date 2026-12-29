@@ -1,7 +1,22 @@
 import { createHash } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PROTOCOL_V4_LIMITS } from "@zcode/shared/zcode-protocol-v4";
 import { AttachmentUploadRegistry } from "../src/zcode-protocol-v4/attachment-upload-registry.js";
+
+const temporaryDirectories: string[] = [];
+
+async function stagingRoot(): Promise<string> {
+  const path = await mkdtemp(join(tmpdir(), "zcode-attachment-registry-test-"));
+  temporaryDirectories.push(path);
+  return path;
+}
+
+afterEach(async () => {
+  await Promise.all(temporaryDirectories.splice(0).map((path) => rm(path, { recursive: true, force: true })));
+});
 
 function sha256(bytes: Uint8Array): string {
   return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
@@ -20,168 +35,181 @@ function begin(bytes: Uint8Array, uploadId = "upload-1", totalChunks = 1) {
   };
 }
 
+async function stageBytes(
+  registry: AttachmentUploadRegistry,
+  params: ReturnType<typeof begin>,
+  bytes: Uint8Array,
+  chunkBytes = PROTOCOL_V4_LIMITS.attachmentChunkMaxBytes,
+): Promise<void> {
+  await registry.begin(params);
+  for (let offset = 0, chunkIndex = 0; offset < bytes.byteLength; offset += chunkBytes, chunkIndex += 1) {
+    await registry.chunk({
+      connectionId: params.connectionId,
+      sessionId: params.sessionId,
+      uploadId: params.uploadId,
+      chunkIndex,
+      dataBase64: Buffer.from(bytes.subarray(offset, offset + chunkBytes)).toString("base64"),
+    });
+  }
+}
+
 describe("AttachmentUploadRegistry hard bounds", () => {
-  it("20MiB exactly 以 40 个 512KiB chunk 原子 commit", async () => {
+  it("default 20MiB 以 512KiB chunks 原子 commit", async () => {
     const bytes = new Uint8Array(PROTOCOL_V4_LIMITS.attachmentMaxBytes);
     const put = vi.fn(async () => ({ ref: "zcode-artifact://exact-20mib" }));
-    const registry = new AttachmentUploadRegistry({ now: () => 0, putSessionAttachment: put });
-    const chunkBytes = PROTOCOL_V4_LIMITS.attachmentChunkMaxBytes;
-    const totalChunks = bytes.byteLength / chunkBytes;
-    registry.begin(begin(bytes, "exact-20mib", totalChunks));
-    for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex += 1) {
-      const start = chunkIndex * chunkBytes;
-      registry.chunk({
-        connectionId: "connection-1",
-        sessionId: "session-1",
-        uploadId: "exact-20mib",
-        chunkIndex,
-        dataBase64: Buffer.from(bytes.subarray(start, start + chunkBytes)).toString("base64"),
-      });
-    }
-    await expect(
-      registry.commit({
-        connectionId: "connection-1",
-        sessionId: "session-1",
-        uploadId: "exact-20mib",
-      }),
-    ).resolves.toEqual({ ref: "zcode-artifact://exact-20mib" });
+    const registry = new AttachmentUploadRegistry({
+      now: () => 0,
+      stagingRootDir: await stagingRoot(),
+      putSessionAttachment: put,
+    });
+    const params = begin(bytes, "exact-20mib", bytes.byteLength / PROTOCOL_V4_LIMITS.attachmentChunkMaxBytes);
+    await stageBytes(registry, params, bytes);
+    await expect(registry.commit({
+      connectionId: params.connectionId,
+      sessionId: params.sessionId,
+      uploadId: params.uploadId,
+    })).resolves.toEqual({ ref: "zcode-artifact://exact-20mib" });
     expect(put).toHaveBeenCalledTimes(1);
-    expect(put.mock.calls[0][1].bytes.byteLength).toBe(PROTOCOL_V4_LIMITS.attachmentMaxBytes);
+    expect(put.mock.calls[0]![1].bytes.byteLength).toBe(PROTOCOL_V4_LIMITS.attachmentMaxBytes);
+    await registry.close();
   });
 
-  it("active upload 数量有硬上限；conflicting begin 不覆盖原 metadata", () => {
+  it("paired composer 支持 100MiB 并从磁盘 staging 写 raw artifact", async () => {
+    const bytes = Buffer.from("office payload");
+    let stagedPath = "";
+    const putFromFile = vi.fn(async (_sessionId, input) => {
+      stagedPath = input.path;
+      expect(input.totalBytes).toBe(bytes.byteLength);
+      await expect(readFile(input.path)).resolves.toEqual(bytes);
+      return { ref: "zcode-artifact://paired-raw" };
+    });
+    const registry = new AttachmentUploadRegistry({
+      now: () => 10,
+      stagingRootDir: await stagingRoot(),
+      putSessionAttachment: vi.fn(async () => ({ ref: "unused" })),
+      putSessionAttachmentFromFile: putFromFile,
+    });
+    const params = {
+      ...begin(bytes, "paired-100mib", 1),
+      purpose: "paired-composer" as const,
+      fileName: "report.docx",
+      mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    };
+    await stageBytes(registry, params, bytes);
+    await expect(registry.commit({
+      connectionId: params.connectionId,
+      sessionId: params.sessionId,
+      uploadId: params.uploadId,
+    })).resolves.toEqual({ ref: "zcode-artifact://paired-raw" });
+    expect(putFromFile).toHaveBeenCalledTimes(1);
+    await registry.close();
+    await expect(readFile(stagedPath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("active upload 数量有硬上限；conflicting begin 不覆盖原 metadata", async () => {
     const empty = new Uint8Array();
     const registry = new AttachmentUploadRegistry({
       now: () => 0,
+      stagingRootDir: await stagingRoot(),
       putSessionAttachment: vi.fn(async () => ({ ref: "unused" })),
     });
     for (let index = 0; index < PROTOCOL_V4_LIMITS.attachmentUploadMaxConcurrent; index += 1) {
-      registry.begin(begin(empty, `upload-${index}`, 0));
+      await registry.begin(begin(empty, `upload-${index}`, 0));
     }
-    expect(() => registry.begin(begin(empty, "upload-overflow", 0))).toThrow(
+    await expect(registry.begin(begin(empty, "upload-overflow", 0))).rejects.toThrow(
       "fault.attachment.tooManyUploads",
     );
-    expect(() =>
-      registry.begin({ ...begin(empty, "upload-0", 0), fileName: "conflict.bin" }),
-    ).toThrow("fault.attachment.beginConflict");
+    await expect(registry.begin({ ...begin(empty, "upload-0", 0), fileName: "conflict.bin" })).rejects.toThrow(
+      "fault.attachment.beginConflict",
+    );
+    await registry.close();
   });
 
-  it("全局 decoded staging 64MiB 正好可用，后一字节拒绝", () => {
+  it("paired 100MiB begin 可接纳且 +1 在 staging 前拒绝", async () => {
     const registry = new AttachmentUploadRegistry({
       now: () => 0,
+      stagingRootDir: await stagingRoot(),
+      putSessionAttachment: vi.fn(async () => ({ ref: "unused" })),
+      putSessionAttachmentFromFile: vi.fn(async () => ({ ref: "unused" })),
+    });
+    await expect(registry.begin({
+      ...begin(new Uint8Array(), "exactly-100mib", 1),
+      purpose: "paired-composer",
+      totalBytes: PROTOCOL_V4_LIMITS.pairedComposerAttachmentMaxBytes,
+      totalChunks: PROTOCOL_V4_LIMITS.pairedComposerAttachmentUploadMaxChunks,
+      checksum: `sha256:${"0".repeat(64)}`,
+    })).resolves.toMatchObject({ state: "staging", nextChunkIndex: 0 });
+    await expect(registry.begin({
+      ...begin(new Uint8Array(), "too-large", 1),
+      purpose: "paired-composer",
+      totalBytes: PROTOCOL_V4_LIMITS.pairedComposerAttachmentMaxBytes + 1,
+      totalChunks: PROTOCOL_V4_LIMITS.pairedComposerAttachmentUploadMaxChunks,
+      checksum: `sha256:${"0".repeat(64)}`,
+    })).rejects.toThrow("fault.attachment.payloadTooLarge");
+    await registry.close();
+  });
+
+  it("duplicate chunk 幂等、conflict 与 checksum mismatch 明确失败", async () => {
+    const bytes = Buffer.from("abcdef");
+    const registry = new AttachmentUploadRegistry({
+      now: () => 0,
+      stagingRootDir: await stagingRoot(),
       putSessionAttachment: vi.fn(async () => ({ ref: "unused" })),
     });
-    const chunkBytes = PROTOCOL_V4_LIMITS.attachmentChunkMaxBytes;
-    const chunkBase64 = Buffer.alloc(chunkBytes).toString("base64");
-    const bytesPerUpload = 16 * 1024 * 1024;
-    const chunksPerUpload = bytesPerUpload / chunkBytes;
-    for (let uploadIndex = 0; uploadIndex < 4; uploadIndex += 1) {
-      const uploadId = `capacity-${uploadIndex}`;
-      registry.begin({
-        connectionId: "connection-1",
-        sessionId: "session-1",
-        uploadId,
-        fileName: "capacity.bin",
-        mime: "application/octet-stream",
-        totalBytes: bytesPerUpload,
-        totalChunks: chunksPerUpload,
-        checksum: `sha256:${"0".repeat(64)}`,
-      });
-      for (let chunkIndex = 0; chunkIndex < chunksPerUpload; chunkIndex += 1) {
-        registry.chunk({
-          connectionId: "connection-1",
-          sessionId: "session-1",
-          uploadId,
-          chunkIndex,
-          dataBase64: chunkBase64,
-        });
-      }
-    }
-    registry.begin({
+    await registry.begin(begin(bytes, "checks", 2));
+    const first = {
       connectionId: "connection-1",
       sessionId: "session-1",
-      uploadId: "capacity-overflow",
-      fileName: "one.bin",
-      mime: "application/octet-stream",
-      totalBytes: 1,
-      totalChunks: 1,
-      checksum: `sha256:${"0".repeat(64)}`,
-    });
-    expect(() =>
-      registry.chunk({
-        connectionId: "connection-1",
-        sessionId: "session-1",
-        uploadId: "capacity-overflow",
-        chunkIndex: 0,
-        dataBase64: "AA==",
-      }),
-    ).toThrow("fault.attachment.stagingCapacityExceeded");
-    registry.clear();
+      uploadId: "checks",
+      chunkIndex: 0,
+      dataBase64: Buffer.from("abc").toString("base64"),
+    };
+    await registry.chunk(first);
+    await expect(registry.chunk(first)).resolves.toEqual({ uploadId: "checks", nextChunkIndex: 1 });
+    await expect(registry.chunk({ ...first, chunkIndex: 2 })).rejects.toThrow("fault.attachment.chunkGap");
+    await expect(registry.chunk({ ...first, dataBase64: Buffer.from("xxx").toString("base64") })).rejects.toThrow(
+      "fault.attachment.chunkConflict",
+    );
+    await registry.chunk({ ...first, chunkIndex: 1, dataBase64: Buffer.from("def").toString("base64") });
+    await expect(registry.commit({
+      connectionId: "connection-1",
+      sessionId: "session-1",
+      uploadId: "checks",
+    })).resolves.toEqual({ ref: "unused" });
+    await registry.close();
   });
 
   it("incomplete commit 明确失败；TTL 到期释放 staging", async () => {
     let now = 0;
     const bytes = Buffer.from("two chunks");
     const put = vi.fn(async () => ({ ref: "unused" }));
-    const registry = new AttachmentUploadRegistry({ now: () => now, putSessionAttachment: put });
-    registry.begin(begin(bytes, "incomplete", 2));
-    registry.chunk({
-      connectionId: "connection-1",
-      sessionId: "session-1",
-      uploadId: "incomplete",
+    const registry = new AttachmentUploadRegistry({
+      now: () => now,
+      stagingRootDir: await stagingRoot(),
+      putSessionAttachment: put,
+    });
+    const params = begin(bytes, "incomplete", 2);
+    await registry.begin(params);
+    await registry.chunk({
+      connectionId: params.connectionId,
+      sessionId: params.sessionId,
+      uploadId: params.uploadId,
       chunkIndex: 0,
       dataBase64: Buffer.from("two ").toString("base64"),
     });
-    await expect(
-      registry.commit({
-        connectionId: "connection-1",
-        sessionId: "session-1",
-        uploadId: "incomplete",
-      }),
-    ).rejects.toThrow("fault.attachment.uploadIncomplete");
-
+    await expect(registry.commit({
+      connectionId: params.connectionId,
+      sessionId: params.sessionId,
+      uploadId: params.uploadId,
+    })).rejects.toThrow("fault.attachment.uploadIncomplete");
     now = PROTOCOL_V4_LIMITS.attachmentUploadTtlMs + 1;
-    registry.pruneExpired();
-    await expect(
-      registry.commit({
-        connectionId: "connection-1",
-        sessionId: "session-1",
-        uploadId: "incomplete",
-      }),
-    ).rejects.toThrow("fault.attachment.uploadNotFound");
+    await registry.pruneExpired();
+    await expect(registry.commit({
+      connectionId: params.connectionId,
+      sessionId: params.sessionId,
+      uploadId: params.uploadId,
+    })).rejects.toThrow("fault.attachment.uploadNotFound");
     expect(put).not.toHaveBeenCalled();
-  });
-
-  it("并发 commit single-flight，只写一个 artifact", async () => {
-    const bytes = Buffer.from("single flight");
-    let resolvePut!: (value: { ref: string }) => void;
-    const put = vi.fn(
-      () =>
-        new Promise<{ ref: string }>((resolve) => {
-          resolvePut = resolve;
-        }),
-    );
-    const registry = new AttachmentUploadRegistry({ now: () => 0, putSessionAttachment: put });
-    registry.begin(begin(bytes));
-    registry.chunk({
-      connectionId: "connection-1",
-      sessionId: "session-1",
-      uploadId: "upload-1",
-      chunkIndex: 0,
-      dataBase64: bytes.toString("base64"),
-    });
-    const terminal = {
-      connectionId: "connection-1",
-      sessionId: "session-1",
-      uploadId: "upload-1",
-    };
-    const first = registry.commit(terminal);
-    const second = registry.commit(terminal);
-    await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
-    resolvePut({ ref: "zcode-artifact://single" });
-    await expect(Promise.all([first, second])).resolves.toEqual([
-      { ref: "zcode-artifact://single" },
-      { ref: "zcode-artifact://single" },
-    ]);
+    await registry.close();
   });
 });

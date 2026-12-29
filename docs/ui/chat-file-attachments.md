@@ -31,15 +31,20 @@ Renderer 以 `workspaceKey + composer scope` 保存上传状态；`workspaceKey`
 ## 传输路由
 
 ```text
-本地 desktop localPath ----------------------------> ready（零拷贝）
+本地 desktop localPath --------------------------------> ready（零拷贝）
 SSH/WSL/Docker localPath -> host transfer -> remote stage -> ready
-Web/inline bytes --------> V4 begin/chunk/commit ---------> ready
+paired composer File / authorized path source
+  -> 384 KiB chunks -> target CLI disk stage -> session artifact -> agent-readable path
+Web/inline bytes ----------> existing V4 transaction --------------------> ready
 ```
 
 - 本地 desktop 真实路径不伪造上传进度。
-- Web/inline 使用现有 V4 chunk transaction，wire schema 不变；高层 put 提供进度和取消。
+- 配对 composer 的所有类型均按字节传到目标 CLI，单件最大 100 MiB；不把控制端路径作为 ready ref。文件选择器保留 `File`，系统打开路径通过 Desktop Main 的受限附件读取接口分块读取。
+- 配对上传按 384 KiB decoded chunks；每个 Channel/NDJSON envelope 仍不超过 1 MiB。目标 CLI 磁盘 staging 聚合上限 256 MiB，commit 后生成目标 session artifact URI。
+- Agent 收到普通文件 artifact URI 后在目标 session 内物化为带安全扩展名的可读路径；大媒体也通过文件路径引用，避免超出模型 inline budget。20 MiB 外的 bot/topic/workflow 事务保持既有限额。
+- Web/inline 使用既有 V4 transaction，普通用途仍为 20 MiB；高层 put 提供进度、取消和 SHA-256 校验。
 - SSH/WSL/Docker 由桌面 host 把 host-local path 传到 remote runtime 可读的暂存路径，不允许把桌面路径直接交给远程 Agent。
-- relay 和 desktop main 只透传 RPC，不保存附件草稿、进度、queue 或 session 业务状态。
+- relay 和 desktop main 只转发传输请求，不保存附件草稿、进度、queue 或目标端 session artifact。
 
 ## 粘贴图片的派生路径
 
@@ -85,8 +90,7 @@ local/staged path 或 V4 upload bytes
      引用路径须以 .pdf 结尾（Read 只按后缀进 PDF 分支）；不是时不发引用文字，PDF 照常整份发送
 ```
 
-- Web/inline PDF 沿用 V4 20MiB、512KiB chunk 和现有 upload transaction；Desktop local/staged
-  PDF 不在 renderer 内联 base64，由 Agent 在 admission 时有界读取。
+- 普通 Web/inline 与 Desktop local/staged PDF 继续遵守既有 20MiB 媒体边界；配对 composer PDF 可通过 100MiB paired upload purpose 保存到目标 session artifact。超过 PDF inline 预算时只给 Agent 目标端文件路径引用，由 Read 按页读取，不把整份 PDF 放进模型请求。
 - artifact 是附件事实来源；`part.data` 不保存 base64 或 cache path，`pdf-cache` 是可重建派生文件，
   不进入 transcript、snapshot 或 replayable event。
 - 当前 live turn 可复用 runtime 可访问的 local/staged path；冷恢复、历史消息和模型切换必须按
@@ -116,8 +120,8 @@ cache/path；受支持 MIME 的真实 IO 或 durable artifact 故障仍在 provi
 ## UI
 
 - 图片沿用紧凑缩略图，中央覆盖圆形进度环和百分比。
-- 桌面附件按钮通过现有文件输入取得 `File` 以显示图片草稿缩略图；`getPathForFile` 同时保留本地路径，发送继续使用原路径路由，不把图片字节放入 RPC。选择器中的本地非图片附件继续只保留路径，此优化不得用于拖拽、粘贴或程序化加入的附件。
-- 拖入、粘贴或程序化加入的 `File` 保留 `objectUrl`，即使桌面端解析出本地路径，也不能因此丢弃视频和 PDF 的 Composer 预览；发送仍优先使用本地路径引用。
+- 桌面附件按钮通过现有文件输入取得 `File` 以显示图片草稿缩略图；`getPathForFile` 同时保留本地路径。本地 workspace 和 SSH/Source 继续按原路径路由，配对 composer 则保留 File 字节并通过目标 CLI artifact 上传。
+- 拖入、粘贴或程序化加入的 `File` 保留 `objectUrl`，即使桌面端解析出本地路径，也不能因此丢弃视频和 PDF 的 Composer 预览；配对发送使用字节上传，本地/SSH/Source 仍使用既有路径/暂存路由。
 - 附件 MIME 默认取浏览器给的 `File.type`，为空时按扩展名推断。例外：TypeScript 源码扩展名
   `.ts` / `.mts` / `.cts` 与 MPEG-TS 视频同名，Chromium 会按系统类型表给出 `video/mp2t` 等 `video/*`。
   这三个扩展名遇到 `video/*` 时丢弃浏览器类型、按扩展名推断（与 `.tsx` 相同，按文件/代码附件显示与发送），
@@ -221,9 +225,7 @@ row.attachments
     只剩文件名。Agent 解析读取位置时只把绝对路径当原始位置，其余沿用已授权的 live row ref。
   - 桌面本地附件是零拷贝路径引用，预览读的是磁盘上的当前内容，不是发送时的快照，与已发送
     PDF、视频的现状一致（2026-11-23 程翯确认）。
-  - 输入框附件：有本机路径时（桌面文件选择器加入的非图片文件只有路径、没有 `File`）一律按本机路径读取，
-    不把 `File` 当内容；路径来自本机文件选择器，远程工作区下也用本机 host（base services）读取。
-    没有路径时把 `File`（编辑态 session-owned 媒体则是 Blob URL 取回的 `Blob`）放进 tab；
+  - 输入框附件：本地/SSH/Source 按现有本机路径与远端暂存语义读取；配对 composer 保留 `File`，系统打开路径经受限 Desktop platform source 读取后上传目标 session artifact。编辑态 session-owned 媒体则是 Blob URL 取回的 `Blob`；这些来源都放进 tab；
     tab 自己创建并 revoke objectUrl，与输入框附件的 objectUrl 生命周期无关；发送或删除附件
     不影响已打开的 tab。编辑态 Desktop 本地视频的预览地址是已授权的 `zcode-media:` URL，
     输入框不会 revoke 它，直接交给 tab，不把大视频整份读进内存。

@@ -2305,6 +2305,16 @@ export function createConversationV4Gateway(
       }
       return record.app.writePromptAttachment(input);
     },
+    putSessionAttachmentFromFile: async (sessionId, input) => {
+      const record = context.sessions.get(sessionId);
+      if (!record) {
+        throw new Error(`fault.attachment.sessionNotFound: ${sessionId}`);
+      }
+      if (!record.app.writePromptAttachmentFromFile) {
+        throw new Error("fault.attachment.fileStoreUnsupported");
+      }
+      return record.app.writePromptAttachmentFromFile(input);
+    },
     readBackgroundBashOutput: (sessionId, workId) =>
       readBackgroundBashOutputFromOwner(context, sessionId, workId),
     readSessionAttachment: async (sessionId, input) => {

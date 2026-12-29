@@ -1,7 +1,8 @@
 // Storage adapters - EventStore, ArtifactStore, MemoryStore implementations
 
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { copyFile, mkdir, open, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import type {
@@ -10,6 +11,7 @@ import type {
   MediaAttachmentPathEnsureRequest,
   MediaAttachmentPathResult,
   ToolBinaryArtifactWriteRequest,
+  ToolBinaryArtifactFileWriteRequest,
   ToolArtifactRangeReadRequest,
   ToolArtifactRangeReadResult,
   ToolArtifactStorePort,
@@ -146,6 +148,60 @@ export class NodeToolArtifactStore implements ToolArtifactStorePort {
     };
   }
 
+  async writeToolResultBinaryArtifactFromFile(
+    request: ToolBinaryArtifactFileWriteRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<ToolArtifactWriteResult> {
+    if (options?.signal?.aborted) {
+      throw options.signal.reason instanceof Error
+        ? options.signal.reason
+        : new Error("Tool binary artifact write cancelled");
+    }
+    if (!Number.isSafeInteger(request.totalBytes) || request.totalBytes < 0) {
+      throw new Error(`Tool binary artifact size is invalid: ${request.totalBytes}`);
+    }
+
+    const sourceStat = await stat(request.path);
+    if (!sourceStat.isFile() || sourceStat.size !== request.totalBytes) {
+      throw new Error("Tool binary artifact source does not match the committed size");
+    }
+    const artifactId = `tool-result-${randomUUID()}`;
+    const extension = normalizeArtifactExtension(
+      request.extension ?? extensionForBinaryContentType(request.contentType),
+    );
+    const sessionDir = join(this.rootDir, sanitizePathSegment(request.sessionId));
+    const mimeHex = Buffer.from(request.contentType, "utf8").toString("hex");
+    const fileName = `${sanitizePathSegment(String(request.toolCallId))}-${artifactId}.raw-${mimeHex}${extension}`;
+    const path = join(sessionDir, fileName);
+    const temporaryPath = join(sessionDir, `${artifactId}.tmp-${randomUUID()}`);
+
+    maybeThrowStorageFsFault({ operation: "mkdir", path: sessionDir });
+    await mkdir(sessionDir, { recursive: true });
+    try {
+      maybeThrowStorageFsFault({ operation: "writeFile", path: temporaryPath });
+      await copyFile(request.path, temporaryPath);
+      options?.signal?.throwIfAborted();
+      const copiedStat = await stat(temporaryPath);
+      if (!copiedStat.isFile() || copiedStat.size !== request.totalBytes) {
+        throw new Error("Tool binary artifact copy does not match the committed size");
+      }
+      maybeThrowStorageFsFault({ operation: "rename", path });
+      await rename(temporaryPath, path);
+    } catch (error) {
+      await unlink(temporaryPath).catch(() => undefined);
+      throw error;
+    }
+
+    return {
+      id: artifactId,
+      uri: `zcode-artifact://${encodeURIComponent(request.sessionId)}/${encodeURIComponent(artifactId)}`,
+      path,
+      bytes: request.totalBytes,
+      contentType: request.contentType,
+      createdAt: new Date(),
+    };
+  }
+
   async readToolResultArtifact(
     request: ToolArtifactReadRequest,
     options?: { signal?: AbortSignal },
@@ -190,7 +246,9 @@ export class NodeToolArtifactStore implements ToolArtifactStorePort {
    * 定位 artifact 文件但不读取内容。uri → 会话目录里含 artifactId 的那个文件。
    * 整体读回与分块读共用这一份寻址，避免两处各判一次归属。
    */
-  private async locateArtifactFile(uri: string): Promise<{ path: string; contentType: string }> {
+  private async locateArtifactFile(
+    uri: string,
+  ): Promise<{ path: string; contentType: string; rawFile: boolean }> {
     const { artifactId, sessionId } = parseArtifactUri(uri);
     const sessionDir = join(this.rootDir, sanitizePathSegment(sessionId));
     const entries = await readdir(sessionDir);
@@ -198,7 +256,11 @@ export class NodeToolArtifactStore implements ToolArtifactStorePort {
     if (!fileName) {
       throw new Error(`Tool artifact not found: ${uri}`);
     }
-    return { path: join(sessionDir, fileName), contentType: contentTypeForFileName(fileName) };
+    return {
+      path: join(sessionDir, fileName),
+      contentType: contentTypeForFileName(fileName),
+      rawFile: /\.raw-[0-9a-f]+(?:\.[a-z0-9]+)?$/iu.test(fileName),
+    };
   }
 
   /** 整体读回：定位后把文件全部读入。分块读走 locateArtifactFile + readToolResultArtifactRange。 */
@@ -277,21 +339,19 @@ export class NodeToolArtifactStore implements ToolArtifactStorePort {
         ? options.signal.reason
         : new Error("Tool artifact stat cancelled");
     }
-    const { artifactId, sessionId } = parseArtifactUri(request.uri);
-    const sessionDir = join(this.rootDir, sanitizePathSegment(sessionId));
-    const entries = await readdir(sessionDir);
-    const fileName = entries.find((entry) => entry.includes(artifactId));
-    if (!fileName) throw new Error(`Tool artifact not found: ${request.uri}`);
-    const path = join(sessionDir, fileName);
-    const artifactStat = await stat(path);
-    const dataUrlPayloadBytes = await readDataUrlPayloadBytes(path, artifactStat.size);
+    const artifactFile = await this.locateArtifactFile(request.uri);
+    const artifactStat = await stat(artifactFile.path);
+    const dataUrlPayloadBytes = artifactFile.rawFile
+      ? undefined
+      : await readDataUrlPayloadBytes(artifactFile.path, artifactStat.size);
     return {
       uri: request.uri,
       bytes: artifactStat.size,
-      contentType: contentTypeForFileName(fileName),
-      path,
+      contentType: artifactFile.contentType,
+      path: artifactFile.path,
       mtimeMs: artifactStat.mtimeMs,
       ...(dataUrlPayloadBytes === undefined ? {} : { dataUrlPayloadBytes }),
+      ...(artifactFile.rawFile ? { rawBytes: artifactStat.size } : {}),
     };
   }
 
@@ -319,8 +379,17 @@ export class NodeToolArtifactStore implements ToolArtifactStorePort {
         this.videoCacheRootDir,
         request.uri,
         request.mediaType,
+        request.fileName,
       );
       if (!requestedPath) return { status: "unsupported" };
+      const artifactFile = await this.locateArtifactFile(request.uri);
+      if (artifactFile.rawFile) {
+        return this.writeDerivedMediaAttachmentFromFile(
+          request.uri,
+          artifactFile.path,
+          requestedPath,
+        );
+      }
       const artifact = await this.readToolResultArtifact({ uri: request.uri });
       const decoded = decodeMediaDataUrlArtifact(
         artifact.content,
@@ -332,6 +401,40 @@ export class NodeToolArtifactStore implements ToolArtifactStorePort {
       }
       return this.writeDerivedMediaAttachment(request.uri, decoded.mediaType, decoded.bytes);
     });
+  }
+
+  private async writeDerivedMediaAttachmentFromFile(
+    uri: string,
+    sourcePath: string,
+    path: string,
+  ): Promise<MediaAttachmentPathResult> {
+    const sourceStat = await stat(sourcePath);
+    if (!sourceStat.isFile()) throw new Error(`Media attachment artifact is not a file: ${uri}`);
+    if (await isRegularFile(path)) {
+      const [sourceHash, cacheHash] = await Promise.all([
+        hashFile(sourcePath),
+        hashFile(path),
+      ]);
+      if (sourceHash === cacheHash) return { status: "ready", path };
+    }
+
+    const temporaryPath = `${path}.tmp-${randomUUID()}`;
+    maybeThrowStorageFsFault({ operation: "mkdir", path: dirname(path) });
+    await mkdir(dirname(path), { recursive: true });
+    try {
+      maybeThrowStorageFsFault({ operation: "writeFile", path: temporaryPath });
+      await copyFile(sourcePath, temporaryPath);
+      const copiedStat = await stat(temporaryPath);
+      if (!copiedStat.isFile() || copiedStat.size !== sourceStat.size) {
+        throw new Error(`Media attachment copy is incomplete: ${uri}`);
+      }
+      maybeThrowStorageFsFault({ operation: "rename", path });
+      await rename(temporaryPath, path);
+    } catch (error) {
+      await unlink(temporaryPath).catch(() => undefined);
+      throw error;
+    }
+    return { status: "ready", path };
   }
 
   private runMediaAttachmentPathFlight(
@@ -438,6 +541,13 @@ function normalizeArtifactExtension(extension: string): string {
 }
 
 function contentTypeForFileName(fileName: string): string {
+  const rawMime = /\.raw-([0-9a-f]+)(?:\.[a-z0-9]+)?$/iu.exec(fileName)?.[1];
+  if (rawMime && rawMime.length % 2 === 0) {
+    const contentType = Buffer.from(rawMime, "hex").toString("utf8");
+    if (/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*(?:;[ -~]*)?$/iu.test(contentType)) {
+      return contentType;
+    }
+  }
   const lower = fileName.toLowerCase();
   if (lower.endsWith(".txt")) return "text/plain";
   if (lower.endsWith(".md")) return "text/markdown";
@@ -446,6 +556,12 @@ function contentTypeForFileName(fileName: string): string {
   if (lower.endsWith(".gif")) return "image/gif";
   if (lower.endsWith(".webp")) return "image/webp";
   if (lower.endsWith(".pdf")) return "application/pdf";
+  if (lower.endsWith(".docx")) return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  if (lower.endsWith(".xlsx")) return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  if (lower.endsWith(".pptx")) return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+  if (lower.endsWith(".doc")) return "application/msword";
+  if (lower.endsWith(".xls")) return "application/vnd.ms-excel";
+  if (lower.endsWith(".ppt")) return "application/vnd.ms-powerpoint";
   if (lower.endsWith(".bin")) return "application/octet-stream";
   // dwf 产物按原扩展名落盘（`extension` 入参），推断表补齐它们。文本类给 text/*
   // （utf8 读回正确），办公文件与 svg 之外的未知二进制一律 octet-stream——**绝不**再让一个
@@ -482,10 +598,11 @@ function derivedMediaAttachmentPath(
   videoCacheRootDir: string,
   uri: string,
   mediaType: string,
+  fileName?: string,
 ): string | undefined {
   const { sessionId } = parseArtifactUri(uri);
   const kind = mediaKindForContentType(mediaType);
-  const extension = extensionForDerivedMediaContentType(mediaType);
+  const extension = extensionForFileName(fileName) ?? extensionForDerivedMediaContentType(mediaType);
   if (!kind || !extension) return undefined;
   const cacheRootDir =
     kind === "image" ? imageCacheRootDir : kind === "video" ? videoCacheRootDir : kind === "pdf" ? pdfCacheRootDir : join(dirname(pdfCacheRootDir), "attachment-cache");
@@ -567,6 +684,18 @@ function decodeMediaDataUrlArtifact(
     throw new Error(`Media attachment artifact is empty: ${uri}`);
   }
   return { bytes, mediaType: mediaType! };
+}
+
+function extensionForFileName(fileName: string | undefined): string | undefined {
+  if (!fileName) return undefined;
+  const match = /\.([a-z0-9]{1,12})$/iu.exec(fileName);
+  return match ? `.${match[1]!.toLowerCase()}` : undefined;
+}
+
+async function hashFile(path: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
 }
 
 async function isRegularFile(path: string): Promise<boolean> {

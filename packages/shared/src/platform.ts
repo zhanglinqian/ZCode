@@ -332,6 +332,17 @@ export interface CreateTempTextAttachmentResult {
   sizeBytes: number;
 }
 
+export interface ReadAttachmentFileRequest {
+  path: string;
+  offset: number;
+  length: number;
+}
+
+export interface ReadAttachmentFileResult {
+  bytes: Uint8Array;
+  totalBytes: number;
+}
+
 /**
  * dwf 产物「作为文件打开」：把某一版产物的字节落成宿主本机上的一份副本
  * （docs/dynamic-workflow/authoring.md「How the user sees them」）。
@@ -961,6 +972,10 @@ export interface IPlatformService {
   createTempTextAttachment?(
     payload: CreateTempTextAttachmentRequest,
   ): Promise<CreateTempTextAttachmentResult>;
+
+  /** 仅读取用户明确交给 composer 的一个文件区间；Desktop Main 校验 regular file 与读取预算。 */
+  readAttachmentFile?(payload: ReadAttachmentFileRequest): Promise<ReadAttachmentFileResult>;
+  authorizeAttachmentFile?(path: string): Promise<{ totalBytes: number; checksum: string }>;
 
   /**
    * 把 dwf 产物某一版的字节写成宿主本机上的一份副本（只在路径为空时写），返回其路径。

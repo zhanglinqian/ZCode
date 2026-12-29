@@ -104,6 +104,58 @@ describe("prompt attachment provider content order", () => {
     });
   });
 
+  it("materializes a large uploaded Office file as an Agent-readable path without reading the whole file", async () => {
+    const artifactUri = "zcode-artifact://paired-office/report";
+    const materializedPath = "/tmp/zcode-attachment-cache/session/report.docx";
+    const ensureMediaAttachmentPath = vi.fn(async () => ({
+      path: materializedPath,
+      status: "ready" as const,
+    }));
+    const fileSystemPort = {
+      stat: vi.fn(async () => ({
+        path: materializedPath,
+        kind: "file" as const,
+        mtimeMs: 1,
+        sizeBytes: 80 * 1024 * 1024,
+      })),
+      readBinaryFile: vi.fn(),
+      readTextFile: vi.fn(),
+    } as unknown as FileSystemPort;
+
+    const [resolved] = await resolveTurnAttachments(
+      [{
+        content: artifactUri,
+        filename: "report.docx",
+        mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        path: "report.docx",
+        sizeBytes: 80 * 1024 * 1024,
+        type: "file",
+      }],
+      {
+        artifactStore: { ensureMediaAttachmentPath } as never,
+        fileSystemPort,
+        traceContext: { traceId: "trace_paired_office" },
+        workingDirectory: "/tmp/project",
+      },
+    );
+
+    expect(ensureMediaAttachmentPath).toHaveBeenCalledWith({
+      fileName: "report.docx",
+      mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      uri: artifactUri,
+    });
+    expect(fileSystemPort.readBinaryFile).not.toHaveBeenCalled();
+    expect(resolved.contentBlock).toMatchObject({
+      type: "text",
+      text: expect.stringContaining(materializedPath),
+    });
+    expect(resolved.source).toMatchObject({ type: "file", path: materializedPath });
+    expect(resolved.metadata).toMatchObject({
+      recoverability: "metadata_only",
+      storageKind: "local_ref",
+    });
+  });
+
   it("rejects an invalid inline PDF before artifact persistence", async () => {
     const writeToolResultArtifact = vi.fn();
     const [resolved] = await resolveTurnAttachments(

@@ -83,6 +83,8 @@ export const PROTOCOL_V4_LIMITS = {
   idempotencyTablePerSession: 512,
   conversationQueryTimeoutMs: 10_000,
   attachmentMaxBytes: 20 * 1024 * 1024,
+  // 配对 composer 以专用 upload purpose 承载完整附件；其它 upload caller 仍使用 attachmentMaxBytes。
+  pairedComposerAttachmentMaxBytes: 100 * 1024 * 1024,
   attachmentChunkMaxBytes: 512 * 1024,
   attachmentPreviewMaxBytes: VIDEO_INPUT_MAX_BYTES,
   // share 选择阶段的 metadata-only stat 曾复用 attachmentPreviewMaxBytes
@@ -94,8 +96,10 @@ export const PROTOCOL_V4_LIMITS = {
   attachmentReadCacheMaxBytes: VIDEO_INPUT_MAX_BYTES,
   attachmentReadCacheTtlMs: 30_000,
   attachmentUploadMaxChunks: 64,
+  pairedComposerAttachmentUploadMaxChunks: 267,
   attachmentUploadMaxConcurrent: 16,
   attachmentUploadMaxStagedBytes: 64 * 1024 * 1024,
+  pairedComposerAttachmentUploadMaxStagedBytes: 256 * 1024 * 1024,
   attachmentUploadTtlMs: 5 * 60_000,
   attachmentUnreferencedTtlMs: 24 * 60 * 60 * 1000,
 } as const;

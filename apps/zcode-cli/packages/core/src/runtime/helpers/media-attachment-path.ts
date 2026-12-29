@@ -93,6 +93,7 @@ async function resolveMediaAttachmentPath(
     // inline 的派生 path 不是会话事实，即使输入中意外残留旧 path，
     // 也必须通过 durable artifact URI 重新检查，缺失时由 store 重建。
     const result = await artifactStore.ensureMediaAttachmentPath({
+      ...(block.type === "file" && block.name ? { fileName: block.name } : {}),
       mediaType: source.mimeType ?? block.mediaType,
       uri,
     });

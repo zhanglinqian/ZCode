@@ -386,29 +386,30 @@ raw adapter SAT/DRN
 
 ### 8.1 附件上传不是 logical frame 分片
 
-附件 bytes 走独立业务事务，不能把 20 MiB `dataBase64` 塞进一次 Channel/NDJSON request 后再指望
+附件 bytes 走独立业务事务，不能把完整附件 payload 塞进一次 Channel/NDJSON request 后再指望
 mobile raw adapter 二次分片：那只能约束 relay outer，不能约束 host→CLI NDJSON。
 
 ```text
-UI high-level put(bytes)
-  -> attachment/begin
+Composer File / authorized path source
+  -> paired composer attachment/begin
   -> attachment/chunk x N       decoded <= 512 KiB / physical request <= 1 MiB
   -> attachment/commit
-  -> artifact ref
+  -> target session raw artifact ref
 ```
 
-- UI transport 的默认片长为 384 KiB（可被 3 整除，除末片外 base64 无 padding），给 workspace、
+- UI transport 的片长为 384 KiB（可被 3 整除，除末片外 base64 无 padding），给 workspace、
   Channel method/header 和 trusted carrier 留足 envelope 空间；协议硬上限仍是 512 KiB decoded。
 - renderer→host Channel request 与 host→CLI NDJSON request 都按实际参数计量；任一超过 1 MiB 立即
   `proto.frameTooLarge`，不能把 oversized request 交给下层 relay 再拆。
-- CLI staging 只持 decoded bytes，受 `20 MiB/upload`、active upload 数量和全局 staged bytes 三个硬限额；
-  duplicate chunk 只保留 digest/既有 bytes，不重复计账。
-- trusted `connectionId` 参与 upload key。`closed` 清该 connection，`disposeSession` 清该 session，
-  TTL 清过期 transaction，CLI restart 由进程内存自然清空；这些清理都不生成 artifact。
-- commit 校验完整 chunk count、totalBytes 与 SHA-256 后一次性写 session artifact；artifact 内容保持
-  既有 provider 可读的 data-URL 形态，但该 base64 只在 CLI 内存/存储边界产生，不再经过 RPC。成功
-  结果保留为 idempotency tombstone，commit ACK 丢失重试返回同 ref，不重复落盘。
-- abort 幂等；上传失败由 composer 调用栈向上抛出，已提交 command 尚未发生，因此文本和附件必须保留。
+- 上传用途省略时沿用既有 `20 MiB/upload`、64 chunks 边界；paired composer 明确标记 purpose，单件
+  上限 100 MiB、最多 267 个 UI chunks。其它 bot/topic/workflow 上传仍受既有 20 MiB caller boundary。
+- CLI staging 落目标端磁盘而非保留所有 decoded chunks 在内存；聚合 staging 上限 256 MiB，连接/会话
+  owner + purpose + uploadId 形成事务 key。duplicate chunk 只允许与已有片逐字节相同且不重复计账。
+- `closed` 清该 connection，`disposeSession` 清该 session，TTL 清过期 transaction，CLI 启动时回收
+  上次崩溃遗留的 staging 文件；这些清理都不生成 artifact。
+- commit 校验完整 chunk count、totalBytes 与 SHA-256 后，原子写入目标 session 的原始字节 artifact；
+  idempotency tombstone 使 commit ACK 丢失重试返回同 ref。历史 data-URL artifact 仍保持可读。
+- abort 幂等；上传失败由 composer 调用栈向上抛出，已提交 command 尚未发生，因此正文和附件必须保留。
 
 RPC 的 ACK、心跳与短断重放只负责探测和换管道：同一条卡死 TCP/ws 上不原地重发；新 socket 上用同 msgId 重放未 ACK physical frame，对端去重。长断或宽限窗越界仍回到 subscribe/resync。
 
