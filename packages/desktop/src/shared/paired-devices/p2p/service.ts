@@ -22,7 +22,9 @@ import type { RTCDataChannel, RTCPeerConnection } from "werift";
 const NEGOTIATION_TIMEOUT_MS = 5_000;
 const SIGNAL_TTL_MS = 10_000;
 const MAX_SDP_BYTES = 64 * 1024;
-const MAX_CANDIDATES_PER_DESCRIPTION = 8;
+// 真实多网卡会同时产生 LAN、VPN、虚拟交换机与 srflx candidates；8 项会把合法 SDP 整体拒掉。
+// 保留所有 ICE 输出至 128 项，仍受 SDP 字节上限和固定协商 deadline 约束。
+const MAX_CANDIDATES_PER_DESCRIPTION = 128;
 
 type NegotiationMessage = PairedDeviceP2pSignalMessage;
 
@@ -83,16 +85,16 @@ function signalPayload(message: NegotiationMessage): PairedDeviceP2pOutboundSign
   };
 }
 
-function validateDescription(value: unknown, expectedType: "offer" | "answer"): { type: "offer" | "answer"; sdp: string } {
+export function validateP2PDescription(value: unknown, expectedType: "offer" | "answer"): { type: "offer" | "answer"; sdp: string } {
   if (typeof value !== "object" || value === null) throw terminalError("paired-device.p2p.sdpMalformed");
   const description = value as { type?: unknown; sdp?: unknown };
-  if (description.type !== expectedType || typeof description.sdp !== "string" ||
-      Buffer.byteLength(description.sdp, "utf8") > MAX_SDP_BYTES) {
+  if (description.type !== expectedType || typeof description.sdp !== "string")
     throw terminalError("paired-device.p2p.sdpMalformed");
-  }
+  if (Buffer.byteLength(description.sdp, "utf8") > MAX_SDP_BYTES)
+    throw connectivityError("paired-device.p2p.sdpTooLarge");
   const candidateCount = description.sdp.match(/^a=candidate:/gm)?.length ?? 0;
   if (candidateCount > MAX_CANDIDATES_PER_DESCRIPTION)
-    throw terminalError("paired-device.p2p.candidateLimitExceeded");
+    throw connectivityError("paired-device.p2p.candidateLimitExceeded");
   return { type: expectedType, sdp: description.sdp };
 }
 
@@ -108,7 +110,7 @@ function parseEncryptedDescription(
   } catch {
     throw terminalError("paired-device.p2p.signalAuthenticationFailed");
   }
-  return validateDescription(value, expectedType);
+  return validateP2PDescription(value, expectedType);
 }
 
 export function createPairedDeviceP2pService(
@@ -362,7 +364,7 @@ export function createPairedDeviceP2pService(
     await pc.setLocalDescription(offer);
     if (state.closed) return;
     const localDescription = pc.localDescription;
-    const description = validateDescription(localDescription, "offer");
+    const description = validateP2PDescription(localDescription, "offer");
     const encryptedOffer = state.cipher!.seal("data", Buffer.from(JSON.stringify(description), "utf8"));
     await sendSignal(state, "data", encryptedOffer.sequence, encryptedOffer.payload);
 
@@ -410,7 +412,7 @@ export function createPairedDeviceP2pService(
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
     if (state.closed) return;
-    const description = validateDescription(pc.localDescription, "answer");
+    const description = validateP2PDescription(pc.localDescription, "answer");
     const encryptedAnswer = state.cipher!.seal("data", Buffer.from(JSON.stringify(description), "utf8"));
     await sendSignal(state, "data", encryptedAnswer.sequence, encryptedAnswer.payload);
     const channel = await waitForDataChannel(state);

@@ -4,6 +4,7 @@ import { p2pSignalSigningPayload } from "@zcode/shared/paired-devices";
 import {
   createPairedDeviceP2pService,
   createSelfHostedStunUrl,
+  PairedDeviceP2pError,
   pairedDeviceP2p,
   type PairedDeviceP2pByteStream,
   type PairedDeviceP2pConnection,
@@ -11,6 +12,7 @@ import {
   type PairedDeviceP2pService,
 } from "../src/shared/paired-devices/p2p/index.js";
 import type { PairedDeviceId } from "@zcode/shared/paired-devices";
+import { validateP2PDescription } from "../src/shared/paired-devices/p2p/service.js";
 import type { RTCDataChannel } from "werift";
 
 function createSignalCiphers() {
@@ -108,6 +110,48 @@ describe("paired-device P2P adapters", () => {
     expect(createSelfHostedStunUrl("wss://[2001:db8::1]:443/paired-relay/v1/ws")).toBe("stun:[2001:db8::1]:3480");
     expect(createSelfHostedStunUrl("http://relay.example/paired-relay/v1/ws")).toBeUndefined();
     expect(createSelfHostedStunUrl("not a url")).toBeUndefined();
+  });
+
+  it("keeps multi-interface SDP within the candidate budget and treats budget exhaustion as retryable", () => {
+    const makeSdp = (candidateCount: number) => [
+      "v=0",
+      "o=- 1 1 IN IP4 0.0.0.0",
+      "s=-",
+      "t=0 0",
+      ...Array.from({ length: candidateCount }, (_, index) =>
+        `a=candidate:${index + 1} 1 udp 2122260223 192.0.2.${index + 1} ${40000 + index} typ host`),
+    ].join("\r\n");
+
+    for (const candidateCount of [9, 64, 128]) {
+      const sdp = makeSdp(candidateCount);
+      expect(validateP2PDescription({ type: "offer", sdp }, "offer").sdp).toBe(sdp);
+    }
+    expect(validateP2PDescription({ type: "offer", sdp: "x".repeat(64 * 1024) }, "offer").sdp)
+      .toHaveLength(64 * 1024);
+
+    for (const [value, expectedMessage] of [
+      [{ type: "offer", sdp: makeSdp(129) }, "paired-device.p2p.candidateLimitExceeded"],
+      [{ type: "offer", sdp: `v=0\r\n${"x".repeat(64 * 1024)}` }, "paired-device.p2p.sdpTooLarge"],
+    ] as const) {
+      let error: unknown;
+      try {
+        validateP2PDescription(value, "offer");
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toBeInstanceOf(PairedDeviceP2pError);
+      expect((error as PairedDeviceP2pError).message).toBe(expectedMessage);
+      expect((error as PairedDeviceP2pError).terminal).toBe(false);
+    }
+
+    let malformedError: unknown;
+    try {
+      validateP2PDescription({ type: "answer", sdp: makeSdp(0) }, "offer");
+    } catch (caught) {
+      malformedError = caught;
+    }
+    expect(malformedError).toBeInstanceOf(PairedDeviceP2pError);
+    expect((malformedError as PairedDeviceP2pError).terminal).toBe(true);
   });
 
   it("negotiates a signed P2P DataChannel and exposes ordered bytes on both peers", async () => {

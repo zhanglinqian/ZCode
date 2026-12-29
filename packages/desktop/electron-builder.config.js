@@ -1127,6 +1127,11 @@ export default {
       NSBluetoothAlwaysUsageDescription: `${desktopProductIdentity.productName} needs Bluetooth access to list nearby devices when a website you open in the embedded browser requests one.`,
       // 语音输入（docs/chat/composer-voice-input.md）：缺失该 key 时 askForMediaAccess 直接失败。
       NSMicrophoneUsageDescription: `${desktopProductIdentity.productName} needs microphone access to turn your speech into text when you use voice input.`,
+      // macOS 15+「本地网络」隐私权限（docs/paired-devices §7.1）：缺失该 key 时系统不弹授权、
+      // 默认拒绝同子网直连（connect 立即 EHOSTUNREACH，表现为「No route to host」），
+      // 配对设备 LAN 直连与 mDNS 发现会静默失效并回落 P2P。NSBonjourServices 同步声明广播的服务类型。
+      NSLocalNetworkUsageDescription: `${desktopProductIdentity.productName} needs local network access to discover and connect to your paired devices over the local network.`,
+      NSBonjourServices: ["_fenjue-paired._tcp", "_zcode-paired._tcp"],
     },
     // 预签名脚本走的是原生 codesign，要求完整的 "Developer ID Application: ..." 身份串；
     // 但 electron-builder 的 mac.identity 在 26.x 下会拒绝带此前缀的名字。

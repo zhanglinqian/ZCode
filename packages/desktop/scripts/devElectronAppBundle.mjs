@@ -7,7 +7,7 @@ export const DEV_ELECTRON_PROTOCOL_SCHEME = "zcode";
 export const DEV_ELECTRON_APP_NAME = "ZCode Dev";
 export const DEV_ELECTRON_APP_BUNDLE_ID = "dev.zcode.app.development";
 // 副本布局版本，见 prepareDevElectronAppBundle 中的指纹说明。
-export const DEV_ELECTRON_BUNDLE_FORMAT = 3;
+export const DEV_ELECTRON_BUNDLE_FORMAT = 4;
 const execFileAsync = promisify(execFile);
 
 async function signDevElectronApp(appPath) {
@@ -57,11 +57,28 @@ function appendProtocolDeclaration(plist) {
  * raw Electron 的 Info.plist 没有 CFBundleURLTypes，系统只能把 zcode 交给
  * com.github.Electron；这里仅修改启动副本，避免污染 node_modules 中的 Electron。
  */
+/**
+ * macOS 15+ 本地网络隐私权限：raw Electron 的 Info.plist 没有 NSLocalNetworkUsageDescription，
+ * 系统不弹授权并默认拒绝同子网直连（connect 立即 EHOSTUNREACH），配对设备 LAN 直连与
+ * mDNS 发现在 dev runtime 下会静默失效。与 electron-builder 的 mac.extendInfo 保持一致。
+ */
+export function appendLocalNetworkDeclaration(plist) {
+  if (plist.includes("<key>NSLocalNetworkUsageDescription</key>")) {
+    return plist;
+  }
+  const closingDictIndex = plist.lastIndexOf("</dict>");
+  if (closingDictIndex < 0) {
+    throw new Error("Dev Electron Info.plist is missing its root dict");
+  }
+  const declaration = `\n\t<key>NSLocalNetworkUsageDescription</key>\n\t<string>${DEV_ELECTRON_APP_NAME} needs local network access to discover and connect to your paired devices over the local network.</string>\n\t<key>NSBonjourServices</key>\n\t<array>\n\t\t<string>_fenjue-paired._tcp</string>\n\t\t<string>_zcode-paired._tcp</string>\n\t</array>\n`;
+  return `${plist.slice(0, closingDictIndex)}${declaration}${plist.slice(closingDictIndex)}`;
+}
+
 export function patchDevElectronInfoPlist(plist) {
   let patched = replacePlistString(plist, "CFBundleDisplayName", DEV_ELECTRON_APP_NAME);
   patched = replacePlistString(patched, "CFBundleIdentifier", DEV_ELECTRON_APP_BUNDLE_ID);
   patched = replacePlistString(patched, "CFBundleName", DEV_ELECTRON_APP_NAME);
-  return appendProtocolDeclaration(patched);
+  return appendLocalNetworkDeclaration(appendProtocolDeclaration(patched));
 }
 
 export function resolveDevElectronAppBundlePath({ runtimeRoot, electronVersion, arch }) {

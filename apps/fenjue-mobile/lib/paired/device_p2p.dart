@@ -12,7 +12,9 @@ import 'relay_transport.dart';
 
 const _p2pTimeout = Duration(seconds: 5);
 const _signalTtlMs = 10000;
-const _maxCandidates = 8;
+// 多网卡环境会产生多条 LAN/VPN/虚拟交换机与 srflx candidates；8 项会误拒合法协商。
+// 保留所有 ICE 输出至 128 项，仍受 SDP 字节上限和固定协商 deadline 约束。
+const _maxCandidates = 128;
 const _maxSdpBytes = 64 * 1024;
 const _ed25519SpkiPrefix = [48, 42, 48, 5, 6, 3, 43, 101, 112, 3, 33, 0];
 
@@ -451,12 +453,17 @@ class _DeviceP2PAttempt {
       );
     }
     final sdp = value['sdp'] as String;
-    if (utf8.encode(sdp).length > _maxSdpBytes ||
-        RegExp(r'^a=candidate:', multiLine: true).allMatches(sdp).length >
-            _maxCandidates) {
+    if (utf8.encode(sdp).length > _maxSdpBytes) {
+      throw const DeviceP2PException(
+        'paired-device.p2p.sdpTooLarge',
+        terminal: false,
+      );
+    }
+    if (RegExp(r'^a=candidate:', multiLine: true).allMatches(sdp).length >
+        _maxCandidates) {
       throw const DeviceP2PException(
         'paired-device.p2p.candidateLimitExceeded',
-        terminal: true,
+        terminal: false,
       );
     }
     return sdp;
@@ -489,10 +496,18 @@ class _DeviceP2PAttempt {
       throw const FormatException('paired-device.p2p.sdpMissing');
     }
     final sdp = local.sdp!;
-    if (utf8.encode(sdp).length > _maxSdpBytes ||
-        RegExp(r'^a=candidate:', multiLine: true).allMatches(sdp).length >
-            _maxCandidates) {
-      throw const FormatException('paired-device.p2p.candidateLimitExceeded');
+    if (utf8.encode(sdp).length > _maxSdpBytes) {
+      throw const DeviceP2PException(
+        'paired-device.p2p.sdpTooLarge',
+        terminal: false,
+      );
+    }
+    if (RegExp(r'^a=candidate:', multiLine: true).allMatches(sdp).length >
+        _maxCandidates) {
+      throw const DeviceP2PException(
+        'paired-device.p2p.candidateLimitExceeded',
+        terminal: false,
+      );
     }
     return local;
   }

@@ -2476,6 +2476,14 @@ async function createWindowRemoteConnectionHandle(params: {
               }
               return;
             }
+            // 修复原因（2026-12-29 真机）：此前只替换 connection/services 并通知 reconnectListeners，
+            // 但旧连接 onClose 被 superseded 忽略，注册表条目与会话仍停在 online（没有进入 recovering），
+            // handleConnectionReconnected 只会替换 disconnected 会话，于是已打开的 attachment 继续绑定
+            // 旧 services（旧 ChannelClient）——旧连接在本次切换末尾 dispose 后，这些会话所有 RPC 报
+            // 「ChannelClient is disposed」。切换本就按「可恢复断连 + 换代」语义中断一次（README §4 第 4 条），
+            // 因此先把旧连接按 recoverable 关闭通知注册表，让会话进入 disconnected、脱离旧 attachment，
+            // 再交给换代替办按新连接重建 logical session 与 attachment。
+            notifyClose({ exitCode: null, signal: null, recoverable: true });
             connection = next;
             applyPairedConnectionGeneration();
             await previous?.dispose();

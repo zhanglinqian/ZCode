@@ -41,6 +41,11 @@ describe("dev Electron app bundle", () => {
     expect(patched).toContain("<key>CFBundleURLTypes</key>");
     expect(patched).toContain(`<string>${DEV_ELECTRON_PROTOCOL_SCHEME}</string>`);
     expect((patched.match(/<key>CFBundleURLTypes<\/key>/gu) ?? []).length).toBe(1);
+    // macOS 15+ 本地网络权限：缺失声明时系统不弹授权、同子网直连被静默拒绝。
+    expect(patched).toContain("<key>NSLocalNetworkUsageDescription</key>");
+    expect(patched).toContain("<string>_zcode-paired._tcp</string>");
+    expect((patched.match(/<key>NSBonjourServices<\/key>/gu) ?? []).length).toBe(1);
+    expect(patchDevElectronInfoPlist(patched)).toBe(patched);
   });
 
   it("makes the macOS dev launcher use the prepared bundle executable", async () => {
