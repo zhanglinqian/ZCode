@@ -8,16 +8,15 @@
 // - textContent（无路径文本，web 回退面）→ 编码后同走 put；
 // - 三者皆无（元信息-only）→ 丢弃并告警（无内容可发，不伪造引用）。
 import type { ZCodePromptAttachment } from "@zcode/shared";
-import type {
-  AttachmentRef,
-  V4AttachmentPutParams,
-  V4AttachmentPutResult,
-} from "@zcode/shared/zcode-protocol-v4";
+import type { AttachmentRef, V4AttachmentPutResult } from "@zcode/shared/zcode-protocol-v4";
 import { logger } from "@/logger.js";
-import type { AttachmentUploadOptions } from "@/v4/attachmentUploadTransaction.js";
+import type {
+  AttachmentUploadInput,
+  AttachmentUploadOptions,
+} from "@/v4/attachmentUploadTransaction.js";
 
 export type AttachmentPutFn = (
-  params: V4AttachmentPutParams,
+  params: AttachmentUploadInput,
   options?: AttachmentUploadOptions,
 ) => Promise<V4AttachmentPutResult>;
 

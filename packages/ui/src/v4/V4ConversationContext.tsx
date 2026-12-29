@@ -10,7 +10,6 @@ import {
 import type {
   CommandAck,
   CommandEnvelope,
-  V4AttachmentPutParams,
   V4AttachmentPutResult,
   V4ConversationFileChangesParams,
   V4ConversationFileChangesResult,
@@ -48,7 +47,10 @@ import type { ConversationAttachmentReadParams, ConversationTransport } from "@/
 import type { PaneWorkspaceScope } from "@/v4/paneLayoutStore.js";
 import { SessionDataLayer } from "@/v4/sessionDataLayer.js";
 import { acquireWorkspaceConnection } from "@/v4/workspaceConnectionRegistry.js";
-import type { AttachmentUploadOptions } from "@/v4/attachmentUploadTransaction.js";
+import type {
+  AttachmentUploadInput,
+  AttachmentUploadOptions,
+} from "@/v4/attachmentUploadTransaction.js";
 import { ConversationTelemetryPaneAttachment } from "@/v4/telemetry/ConversationTelemetryAttachment.js";
 
 export interface V4ConversationContextValue {
@@ -100,7 +102,7 @@ export interface V4ConversationContextValue {
   ): Promise<V4ConversationWorkflowRunNodeResultResult>;
   /** UI 高层 put 语义；transport 内部只走 begin/chunk/commit/abort。 */
   attachmentPut(
-    params: V4AttachmentPutParams,
+    params: AttachmentUploadInput,
     options?: AttachmentUploadOptions,
   ): Promise<V4AttachmentPutResult>;
   attachmentRead(
@@ -208,7 +210,7 @@ function ReadyV4ConversationProvider({
       workflowRunNodeResult: (params: V4ConversationWorkflowRunNodeResultParams) =>
         transport.workflowRunNodeResult(params),
       workflowRuns: (params: V4ConversationWorkflowRunsParams) => transport.workflowRuns(params),
-      attachmentPut: (params: V4AttachmentPutParams, options?: AttachmentUploadOptions) =>
+      attachmentPut: (params: AttachmentUploadInput, options?: AttachmentUploadOptions) =>
         transport.attachmentPut(params, options),
       attachmentRead: (params) => transport.attachmentRead(params),
       attachmentReadRange: (params) => transport.attachmentReadRange(params),
@@ -406,7 +408,7 @@ function ReadyV4PaneConversationProvider({
           lease.transport.workflowRunNodeResult(params),
         workflowRuns: (params: V4ConversationWorkflowRunsParams) =>
           lease.transport.workflowRuns(params),
-        attachmentPut: (params: V4AttachmentPutParams, options?: AttachmentUploadOptions) =>
+        attachmentPut: (params: AttachmentUploadInput, options?: AttachmentUploadOptions) =>
           lease.transport.attachmentPut(params, options),
         attachmentRead: (params) => lease.transport.attachmentRead(params),
         attachmentReadRange: (params) => lease.transport.attachmentReadRange(params),

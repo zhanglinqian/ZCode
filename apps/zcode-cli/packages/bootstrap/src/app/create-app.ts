@@ -1459,6 +1459,27 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
         artifactStore.readToolResultArtifact({ uri, trace: traceContext }),
       // wire/staging 全程是 decoded chunk；只有完整 checksum commit 后才在
       // CLI 进程内恢复既有 data-URL artifact 形态，保持 provider 读取链兼容。
+      writePromptAttachmentFromFile: async (input) => {
+        const writeFromFile = artifactStore.writeToolResultBinaryArtifactFromFile;
+        if (!writeFromFile) throw new Error("fault.attachment.fileStoreUnsupported");
+        const extension = /\.([a-z0-9]{1,12})$/iu.exec(input.fileName)?.[1];
+        const artifact = await writeFromFile.call(
+          artifactStore,
+          {
+            contentType: input.mime,
+            extension,
+            path: input.path,
+            retention: "session",
+            sessionId,
+            toolCallId: `prompt-attachment-upload-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+            toolName: "prompt-attachment:upload",
+            totalBytes: input.totalBytes,
+            trace: traceContext,
+          },
+          { signal: undefined },
+        );
+        return { ref: artifact.uri };
+      },
       writePromptAttachment: async (input) => {
         const artifact = await artifactStore.writeToolResultArtifact({
           content: `data:${input.mime};base64,${Buffer.from(input.bytes).toString("base64")}`,
@@ -1490,6 +1511,22 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
         // 读取必须留在 session runtime 内：artifact 走 session store，路径走当前
         // FileSystemPort，SSH/WSL/Docker 才会命中正确的远端文件系统。
         if (ref.startsWith("zcode-artifact://")) {
+          const artifactStat = await artifactStore.statToolResultArtifact?.({
+            uri: ref,
+            trace: traceContext,
+          });
+          if (artifactStat?.rawBytes !== undefined) {
+            if (artifactStat.rawBytes > input.maxBytes) {
+              throw new Error("fault.attachment.payloadTooLarge");
+            }
+            const readBinary = artifactStore.readToolResultBinaryArtifact;
+            if (!readBinary) throw new Error("fault.attachment.binaryReadUnsupported");
+            const artifact = await readBinary.call(artifactStore, {
+              uri: ref,
+              trace: traceContext,
+            });
+            return { bytes: artifact.bytes, mediaType };
+          }
           const artifact = await artifactStore.readToolResultArtifact({
             uri: ref,
             trace: traceContext,
@@ -1516,12 +1553,13 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
           // 根因：此前直接返回 artifact 文件大小（data URL 文本长度，约为原图的 4/3）和文件自身的
           // contentType（text/plain）。Share 预检拿它和行里记录的原始字节数比较，所有经 artifact
           // 保存的附件都被误判为「在分享前发生变化」而跳过，接近上限的附件还会被误判为超限。
-          // 上传附件一律按 data URL 落盘；不是 data URL 时与读取路径一样按无效 artifact 处理。
-          if (result.dataUrlPayloadBytes === undefined) {
+          // 兼容旧 data URL artifact；新 paired raw artifact 直接返回原始字节数。
+          const totalBytes = result.dataUrlPayloadBytes ?? result.rawBytes;
+          if (totalBytes === undefined) {
             throw new Error("fault.attachment.previewArtifactInvalid");
           }
           return {
-            totalBytes: result.dataUrlPayloadBytes,
+            totalBytes,
             mediaType,
             ...(result.mtimeMs === undefined ? {} : { mtimeMs: result.mtimeMs }),
           };

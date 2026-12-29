@@ -131,11 +131,25 @@ sequenceDiagram
 - 额度缓存键带上对端作用域：同一渲染进程里本机与对端的额度快照不共用落盘缓存与共享请求。
 - 对端的 API Key 不出对端：控制端只拿对端 Host 算好的结果（现有通道已拒绝凭据读取）。
 
-### 3.7.1 对端工作区的附件上传走字节通道（2026-12-08，未发版）
+### 3.7.1 对端工作区的附件上传走字节通道（2026-12-29 修订，未发版）
 
-对端工作区（`remote:server:paired-device-*`）的 composer 附件**不走 `transferService.stage`**，改走控制端读文件字节 → 经配对转发通道 `attachmentPut` 上传 → 对端 Agent 物化——与本地上传同构，只是 transport 指向对端（`useComposerAttachments.isPairedByteUploadTarget`）。
+对端工作区（`remote:server:paired-device-*`）的 composer 附件**不走 `transferService.stage`**。控制端必须读取用户授权的附件内容，经配对转发通道分块上传到目标 CLI session artifact；消息引用只能使用目标端返回的 artifact URI，绝不能把控制端 `localPath` 作为对端可读引用。适用图片、视频、PDF、普通文本、Office 与任意二进制 MIME，不按附件类别走路径直传。
 
-原因：配对 attachment（被访问端 scope）暴露的 `IPromptAttachmentTransferService` 是被访问端本机的零拷贝实现，`stage` 只会返回 `staged:false` + 控制端 localPath，对端读不到该路径，必然报「远端附件未完成物化，已阻止发送本地路径」。真物化能力（Source 那种 SFTP/upload backend）配对通道没有，字节上传是语义正确且数据面现成的路径。SSH / Source 工作区不受影响（仍走 stage）。
+单件上限为 **100 MiB**。上传遵循 1 MiB 物理请求上限，默认 decoded chunk 384 KiB；目标 CLI 以磁盘 staging 接收，检查会话/连接归属、分片顺序、总字节及 SHA-256 后才写入原始字节 artifact。全进程 staging 上限 256 MiB、上传事务 TTL 5 分钟；abort、过期、连接/会话关闭和进程重启都清理未提交 staging。超过 100 MiB、控制端无法读取、目标不支持此上传用途或校验失败时，附件进入明确失败态并阻止发送，保留正文/草稿；不得回退成看似 ready 的控制端路径。
+
+CLI 保留 artifact URI 作为 session 事实。普通文件和超过媒体 inline 预算的附件在目标端物化为 session 管理的文件路径，按原文件名安全保留扩展名，Agent 通过现有文件工具读取。小型图片/PDF/视频按既有媒体能力投影；大媒体只提供可读文件引用，不承诺每种模型原生解析，也不把大文件整体放进模型请求。历史 data-URL artifact 与现有 session-owned ref 继续可读。
+
+```text
+Composer File / 用户打开文件的受限 source
+  → paired composer begin/chunk/commit（每个物理 envelope ≤1 MiB）
+  → 目标 CLI 磁盘 staging（≤256 MiB，总量；单件 ≤100 MiB）
+  → 校验并写 session 原始 artifact
+  → AttachmentRef(zcode-artifact://...)
+  → CLI/core 物化目标端文件路径
+  → Agent 文件工具读取
+```
+
+原因：配对 attachment（被访问端 scope）暴露的 `IPromptAttachmentTransferService` 是被访问端本机零拷贝实现，`stage` 不会跨设备搬运字节；其返回的控制端路径在对端文件系统没有意义。已有 20 MiB/64-chunk V4 上传事务及 CLI 内存 staging 也不足以安全承担 100 MiB，因此 paired composer 使用独立上传用途与磁盘 staging。20 MiB 原边界继续约束 bot/topic/workflow 等非 composer 上传。SSH / Source 工作区不受影响（仍走 stage）。
 
 ## 4. 连接时序
 

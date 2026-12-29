@@ -3626,6 +3626,7 @@ app.whenReady().then(async () => {
     updateDataBaseDir: updateDataBaseDirForWindow,
     logger,
     confirmExecutableFileOpen,
+    isAttachmentPathAuthorized: localMediaPreviewPathRegistry.isAuthorized,
     // CDP-on-guest pivot：renderer `<webview>` dom-ready 上报 guest webContentsId → attach。
     attachBrowserGuest: (key, webContentsId, options) => {
       const result = browserGuestManager.attachGuest(

@@ -611,6 +611,7 @@ export interface ZCodeAgentCommandsQueryParams extends ZCodeAgentWorkspaceTarget
 /** UI 不携带 connectionId；connection scope 以 trusted carrier 注入 wire identity。 */
 export interface ZCodeAgentAttachmentBeginParams extends ZCodeAgentSessionTarget {
   uploadId: string;
+  purpose?: "paired-composer";
   fileName: string;
   mime: string;
   totalBytes: number;

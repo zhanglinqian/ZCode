@@ -423,6 +423,13 @@ export interface ZCodeApp {
     mime: string;
     bytes: Uint8Array;
   }): Promise<{ ref: string }>;
+  /** 配对 composer 已校验 staging 文件后，直接复制原始字节到 session artifact。 */
+  writePromptAttachmentFromFile?(input: {
+    fileName: string;
+    mime: string;
+    path: string;
+    totalBytes: number;
+  }): Promise<{ ref: string }>;
   /** 已发送 image/video 预览：在拥有 session 的 runtime 内读取 artifact 或实际路径。 */
   readPromptAttachment(input: {
     ref: string;

@@ -7372,6 +7372,7 @@ export function createZCodeAgentService(
         connectionId: trusted.connectionId,
         uploadId: params.uploadId,
         sessionId: params.sessionId,
+        ...(params.purpose ? { purpose: params.purpose } : {}),
         fileName: params.fileName,
         mime: params.mime,
         totalBytes: params.totalBytes,

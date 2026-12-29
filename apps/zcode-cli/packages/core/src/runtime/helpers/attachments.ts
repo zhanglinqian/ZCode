@@ -1,5 +1,9 @@
 import { basename, resolvePath } from "../deps.js";
-import { READ_DEFAULT_MAX_LINES, READ_MAX_FILE_SIZE_BYTES } from "@zcode/contracts";
+import {
+  READ_DEFAULT_MAX_LINES,
+  READ_MAX_FILE_SIZE_BYTES,
+  VIDEO_INPUT_MAX_BYTES,
+} from "@zcode/contracts";
 import type {
   FilePartSource,
   FileSystemPort,
@@ -9,9 +13,11 @@ import type {
   TurnState,
 } from "../deps.js";
 import { readTextFileForModel } from "../../tool/handlers/read-text.js";
+import { INLINE_MEDIA_ATTACHMENT_MAX_BYTES } from "../types.js";
 import type { ResolvedTurnAttachment } from "../types.js";
 import { readInlineAttachmentContent } from "./attachment-artifacts.js";
 import { parseDataUrlHeader } from "./attachment-data-url.js";
+import { PDF_INPUT_MAX_BYTES } from "./attachment-pdf.js";
 import {
   resolveInlineMediaAttachment,
   resolveOriginalFileAttachment,
@@ -144,6 +150,36 @@ async function resolveTurnAttachment(
           : "deferred_clipboard_text",
     });
   }
+  const artifactUri = attachment.content?.startsWith("zcode-artifact://")
+    ? attachment.content
+    : undefined;
+  if (artifactUri && shouldMaterializeArtifactPath(attachment)) {
+    const ensurePath = options.artifactStore?.ensureMediaAttachmentPath;
+    if (!ensurePath) throw new Error("Attachment artifact path materialization unavailable");
+    const mediaType =
+      attachment.mimeType ??
+      (attachment.type === "pdf"
+        ? "application/pdf"
+        : attachment.type === "image"
+          ? "image/*"
+          : attachment.type === "video"
+            ? "video/*"
+            : inferAttachmentMimeFromPath(attachment.filename ?? attachment.path ?? ""));
+    const materialized = await ensurePath.call(options.artifactStore, {
+      fileName: attachment.filename,
+      mediaType,
+      uri: artifactUri,
+    });
+    if (materialized.status !== "ready" || !materialized.path.trim()) {
+      throw new Error(`Attachment artifact path is unsupported: ${attachment.filename ?? artifactUri}`);
+    }
+    return resolveTurnAttachment(
+      { ...attachment, content: undefined, path: materialized.path },
+      index,
+      options,
+    );
+  }
+
   if (attachment.content) {
     if (attachment.type === "pdf" && !isDataOrArtifactUrl(attachment.content)) {
       // PDF 曾沿用普通 file 的 inline 文本分支，损坏或伪造的正文会被 UTF-8
@@ -182,9 +218,9 @@ async function resolveTurnAttachment(
         fileSystemPort,
       });
     }
-    if (!isTextLikePath(attachment.path)) {
-      return resolveOriginalFileAttachment(attachment, index, { ...options, fileSystemPort });
-    }
+    // 普通路径附件沿用同一个 resolver：文本按预算读取，二进制只交付 path reference。
+    // 之前非文本路径走 resolveOriginalFileAttachment 会整份读入并套 20MiB inline 上限，
+    // 使已上传并物化的 20–100MiB paired 文件仍无法交给 Agent 工具。
     return await resolveLocalFileAttachment(attachment, {
       ...options,
       fileSystemPort,
@@ -193,6 +229,17 @@ async function resolveTurnAttachment(
 
   const placeholder = attachment.path ?? `attachment-${index + 1}`;
   return resolvedPlaceholderAttachment(attachment, placeholder, "attachment_read_failed");
+}
+
+function shouldMaterializeArtifactPath(attachment: TurnAttachment): boolean {
+  if (attachment.type === "file") return true;
+  if (attachment.type === "image") {
+    return (attachment.sizeBytes ?? 0) > INLINE_MEDIA_ATTACHMENT_MAX_BYTES;
+  }
+  if (attachment.type === "video") {
+    return (attachment.sizeBytes ?? 0) > VIDEO_INPUT_MAX_BYTES;
+  }
+  return attachment.type === "pdf" && (attachment.sizeBytes ?? 0) > PDF_INPUT_MAX_BYTES;
 }
 
 async function resolvedInlineAttachment(

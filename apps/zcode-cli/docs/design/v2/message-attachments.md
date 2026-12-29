@@ -61,6 +61,8 @@ video path 与 image 一样不持久化；冷恢复时从 durable artifact 重�
 `zcode-artifact://` URI 的 inline video 或带真实 path 的 local-file video 参与投影，不支持的 MIME
 保持原 base64/capability 链路且不生成 path。本次不新增缓存清理、迁移或其他媒体类型语义。
 
+Status update as of 2026-12-29: paired Desktop composer attachment interoperability now supports all current attachment MIME types up to 100 MiB in code. The target CLI keeps uploaded raw bytes as a session artifact, maps ordinary file artifacts to session-managed paths readable by Agent file tools, and treats media above inline budgets as path references. The default V4 upload purpose remains 20 MiB; paired composer uses its own 100 MiB purpose, disk staging quota and cleanup. CLI contract/storage regressions pass; paired-device E2E and Mac↔ROG-9 runtime verification remain pending.
+
 Status update as of 2026-08-19: video 输入已作为独立 modality 接入当前主线。CLI、V4
 `AttachmentRef`、composer inline upload 与 Read 均可生成 provider-neutral video block；模型 catalog
 能力与 provider wire 能力分别门控，不支持时 strip。模型能力由 Active Model 的

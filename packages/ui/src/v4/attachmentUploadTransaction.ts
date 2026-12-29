@@ -40,6 +40,17 @@ export interface AttachmentUploadOptions {
   onProgress?: (progress: AttachmentUploadProgress) => void;
 }
 
+export type AttachmentUploadInput =
+  | V4AttachmentPutParams
+  | {
+      sessionId: string;
+      fileName: string;
+      mime: string;
+      purpose: "paired-composer";
+      blob: Blob;
+      checksum: string;
+    };
+
 function throwIfAborted(signal?: AbortSignal): void {
   if (!signal?.aborted) return;
   const error = new Error("Attachment upload canceled");
@@ -122,26 +133,37 @@ function assertAttachmentChannelRequest(method: string, params: unknown): void {
 export async function uploadAttachmentTransaction(
   agent: AttachmentUploadAgent,
   workspace: AttachmentUploadWorkspace,
-  input: V4AttachmentPutParams,
+  input: AttachmentUploadInput,
   options: AttachmentUploadOptions = {},
 ): Promise<V4AttachmentPutResult> {
   throwIfAborted(options.signal);
-  const decodedBytes = decodedBase64ByteLength(input.dataBase64);
-  if (decodedBytes > PROTOCOL_V4_LIMITS.attachmentMaxBytes) {
-    throw new Error("proto.payloadTooLarge");
+  const blob = "blob" in input ? input.blob : undefined;
+  let bytes: Uint8Array | undefined;
+  if (!blob) {
+    if (!("dataBase64" in input)) throw new Error("proto.invalidAttachmentInput");
+    bytes = decodeBase64(input.dataBase64);
   }
-  const bytes = decodeBase64(input.dataBase64);
-  if (bytes.byteLength !== decodedBytes) throw new Error("proto.invalidBase64");
+  const totalBytes = blob?.size ?? bytes!.byteLength;
+  const maxBytes = blob
+    ? PROTOCOL_V4_LIMITS.pairedComposerAttachmentMaxBytes
+    : PROTOCOL_V4_LIMITS.attachmentMaxBytes;
+  if (totalBytes > maxBytes) throw new Error("proto.payloadTooLarge");
+  if (bytes && "dataBase64" in input && bytes.byteLength !== decodedBase64ByteLength(input.dataBase64)) {
+    throw new Error("proto.invalidBase64");
+  }
+
   const uploadId = createUploadId();
   const common = { ...workspace, sessionId: input.sessionId, uploadId };
-  const totalChunks = Math.ceil(bytes.byteLength / ATTACHMENT_UPLOAD_CHUNK_BYTES);
+  const totalChunks = Math.ceil(totalBytes / ATTACHMENT_UPLOAD_CHUNK_BYTES);
+  const contentChecksum = blob && "checksum" in input ? input.checksum : await checksum(bytes!);
   const beginParams: ZCodeAgentAttachmentBeginParams = {
     ...common,
+    ...(blob ? { purpose: "paired-composer" as const } : {}),
     fileName: input.fileName,
     mime: input.mime,
-    totalBytes: bytes.byteLength,
+    totalBytes,
     totalChunks,
-    checksum: await checksum(bytes),
+    checksum: contentChecksum,
   };
   assertAttachmentChannelRequest("attachmentBeginV4", beginParams);
 
@@ -151,11 +173,7 @@ export async function uploadAttachmentTransaction(
     const begin = await agent.attachmentBeginV4(beginParams);
     began = true;
     if (begin.state === "committed") {
-      options.onProgress?.({
-        phase: "committing",
-        uploadedBytes: bytes.byteLength,
-        totalBytes: bytes.byteLength,
-      });
+      options.onProgress?.({ phase: "committing", uploadedBytes: totalBytes, totalBytes });
       return { ref: begin.ref };
     }
     if (begin.nextChunkIndex > totalChunks) {
@@ -163,39 +181,30 @@ export async function uploadAttachmentTransaction(
     }
     options.onProgress?.({
       phase: "uploading",
-      uploadedBytes: Math.min(
-        begin.nextChunkIndex * ATTACHMENT_UPLOAD_CHUNK_BYTES,
-        bytes.byteLength,
-      ),
-      totalBytes: bytes.byteLength,
+      uploadedBytes: Math.min(begin.nextChunkIndex * ATTACHMENT_UPLOAD_CHUNK_BYTES, totalBytes),
+      totalBytes,
     });
     for (let chunkIndex = begin.nextChunkIndex; chunkIndex < totalChunks; chunkIndex += 1) {
       throwIfAborted(options.signal);
       const start = chunkIndex * ATTACHMENT_UPLOAD_CHUNK_BYTES;
+      const end = Math.min(start + ATTACHMENT_UPLOAD_CHUNK_BYTES, totalBytes);
+      const chunkBytes = blob
+        ? new Uint8Array(await blob.slice(start, end).arrayBuffer())
+        : bytes!.subarray(start, end);
       const chunkParams: ZCodeAgentAttachmentChunkParams = {
         ...common,
         chunkIndex,
-        dataBase64: encodeBase64(
-          bytes.subarray(start, Math.min(start + ATTACHMENT_UPLOAD_CHUNK_BYTES, bytes.length)),
-        ),
+        dataBase64: encodeBase64(chunkBytes),
       };
       assertAttachmentChannelRequest("attachmentChunkV4", chunkParams);
       const result = await agent.attachmentChunkV4(chunkParams);
       if (result.nextChunkIndex !== chunkIndex + 1) {
         throw new Error("fault.attachment.invalidServerProgress");
       }
-      options.onProgress?.({
-        phase: "uploading",
-        uploadedBytes: Math.min((chunkIndex + 1) * ATTACHMENT_UPLOAD_CHUNK_BYTES, bytes.byteLength),
-        totalBytes: bytes.byteLength,
-      });
+      options.onProgress?.({ phase: "uploading", uploadedBytes: end, totalBytes });
     }
     throwIfAborted(options.signal);
-    options.onProgress?.({
-      phase: "committing",
-      uploadedBytes: bytes.byteLength,
-      totalBytes: bytes.byteLength,
-    });
+    options.onProgress?.({ phase: "committing", uploadedBytes: totalBytes, totalBytes });
     const terminal = common satisfies ZCodeAgentAttachmentTerminalParams;
     assertAttachmentChannelRequest("attachmentCommitV4", terminal);
     return await agent.attachmentCommitV4(terminal);

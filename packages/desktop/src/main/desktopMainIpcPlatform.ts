@@ -2,6 +2,9 @@ import { decorateRequestSecurityLogArgs } from "./request-security-edition/index
 /* eslint-disable max-lines -- 桌面平台 IPC 集中装配，拆散会让权限边界更难审计；行数随平台能力增长。 */
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme } from "electron";
 import { isAbsolute } from "node:path";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { open, realpath, stat } from "node:fs/promises";
 import { readZCodeStdioTapDevState } from "@zcode/services/node";
 import {
   DesktopCommandIds,
@@ -22,7 +25,9 @@ import {
   type OpenInEditorOptions,
   type SaveCliMcpToUserDirectoryRequest,
   type CreateTempTextAttachmentRequest,
+  type ReadAttachmentFileRequest,
   type MaterializeWorkflowArtifactFileRequest,
+  type ReadAttachmentFileResult,
   type UpdateStatePayload,
   type WebRemoteControlWorkspaceTarget,
   type WindowControlsOverlayReadyPayload,
@@ -88,6 +93,7 @@ export function registerPlatformIpcHandlers(options: {
   updateDataBaseDir: (win: BrowserWindow, dataBaseDir: string | undefined) => Promise<void>;
   /** 系统关联应用打开可执行类文件前的用户确认（见 file-open-apps/executableOpenGuard）。 */
   confirmExecutableFileOpen: ConfirmExecutableFileOpen;
+  isAttachmentPathAuthorized: (path: string) => boolean;
   /** 保存 Agent 回复语言并推送给各窗口 Host；写盘失败时抛出。 */
   applyReplyLanguage: (language: string) => Promise<void>;
   resolveSystemLocale: () => Locale;
@@ -193,6 +199,55 @@ export function registerPlatformIpcHandlers(options: {
     PlatformChannels.CreateTempTextAttachment,
     async (_event, payload: CreateTempTextAttachmentRequest) => {
       return createTempTextAttachment(payload);
+    },
+  );
+
+  ipcMain.handle(PlatformChannels.AuthorizeAttachmentFile, async (_event, path: string) => {
+    if (typeof path !== "string" || !isAbsolute(path)) {
+      throw new Error("fault.attachment.readRequestInvalid");
+    }
+    const canonicalPath = await realpath(path);
+    if (!options.isAttachmentPathAuthorized(canonicalPath)) {
+      throw new Error("fault.attachment.readNotAuthorized");
+    }
+    const info = await stat(canonicalPath);
+    if (!info.isFile()) throw new Error("fault.attachment.readSourceInvalid");
+    const hash = createHash("sha256");
+    for await (const chunk of createReadStream(canonicalPath)) hash.update(chunk);
+    return { totalBytes: info.size, checksum: `sha256:${hash.digest("hex")}` };
+  });
+  ipcMain.handle(
+    PlatformChannels.ReadAttachmentFile,
+    async (_event, payload: ReadAttachmentFileRequest): Promise<ReadAttachmentFileResult> => {
+      if (
+        !payload ||
+        typeof payload.path !== "string" ||
+        !isAbsolute(payload.path) ||
+        !Number.isSafeInteger(payload.offset) ||
+        payload.offset < 0 ||
+        !Number.isSafeInteger(payload.length) ||
+        payload.length <= 0 ||
+        payload.length > 384 * 1024
+      ) {
+        throw new Error("fault.attachment.readRequestInvalid");
+      }
+      const canonicalPath = await realpath(payload.path);
+      if (!options.isAttachmentPathAuthorized(canonicalPath)) {
+        throw new Error("fault.attachment.readNotAuthorized");
+      }
+      const info = await stat(canonicalPath);
+      if (!info.isFile() || payload.offset + payload.length > info.size) {
+        throw new Error("fault.attachment.readSourceInvalid");
+      }
+      const handle = await open(canonicalPath, "r");
+      try {
+        const bytes = Buffer.alloc(payload.length);
+        const { bytesRead } = await handle.read(bytes, 0, bytes.length, payload.offset);
+        if (bytesRead !== bytes.length) throw new Error("fault.attachment.readSourceChanged");
+        return { bytes: new Uint8Array(bytes), totalBytes: info.size };
+      } finally {
+        await handle.close();
+      }
     },
   );
 

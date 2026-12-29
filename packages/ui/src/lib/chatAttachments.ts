@@ -330,6 +330,56 @@ export function revokeChatComposerAttachment(attachment: ChatComposerAttachment)
   }
 }
 
+export function createPathAttachmentBlob(
+  path: string,
+  totalBytes: number,
+  readRange: (input: { path: string; offset: number; length: number }) => Promise<Uint8Array>,
+): Blob {
+  return {
+    size: totalBytes,
+    type: "application/octet-stream",
+    slice(start = 0, end = totalBytes) {
+      const boundedStart = Math.max(0, Math.min(totalBytes, start));
+      const boundedEnd = Math.max(boundedStart, Math.min(totalBytes, end));
+      return {
+        size: boundedEnd - boundedStart,
+        type: "application/octet-stream",
+        async arrayBuffer() {
+          const bytes = await readRange({
+            path,
+            offset: boundedStart,
+            length: boundedEnd - boundedStart,
+          });
+          return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        },
+        async text() {
+          const bytes = await readRange({
+            path,
+            offset: boundedStart,
+            length: boundedEnd - boundedStart,
+          });
+          return new TextDecoder().decode(bytes);
+        },
+        stream() {
+          throw new Error("Path attachment Blob stream is unsupported");
+        },
+        slice: () => {
+          throw new Error("Nested path attachment Blob slices are unsupported");
+        },
+      } as unknown as Blob;
+    },
+    async arrayBuffer() {
+      throw new Error("Path attachment Blob requires ranged reads");
+    },
+    async text() {
+      throw new Error("Path attachment Blob requires ranged reads");
+    },
+    stream() {
+      throw new Error("Path attachment Blob requires ranged reads");
+    },
+  } as unknown as Blob;
+}
+
 export async function serializeChatComposerAttachment(
   attachment: ChatComposerAttachment,
 ): Promise<ZCodePromptAttachment> {

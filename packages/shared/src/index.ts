@@ -245,6 +245,8 @@ export type {
   FileApplicationTarget,
   CreateTempTextAttachmentRequest,
   CreateTempTextAttachmentResult,
+  ReadAttachmentFileRequest,
+  ReadAttachmentFileResult,
   MaterializeWorkflowArtifactFileRequest,
   MaterializeWorkflowArtifactFileResult,
   SaveFileRequest,

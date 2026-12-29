@@ -1478,10 +1478,11 @@ attachment/begin {
   connectionId: string;         // trusted host 注入，UI 不可选择
   uploadId: string;
   sessionId: string;
+  purpose?: "paired-composer"; // 省略时沿用既有附件事务边界
   fileName: string;
   mime: string;
-  totalBytes: number;           // 0..20 MiB
-  totalChunks: number;
+  totalBytes: number;           // 默认用途 0..20 MiB；paired-composer 0..100 MiB
+  totalChunks: number;          // 默认用途 <=64；paired-composer <=267（384 KiB UI chunks）
   checksum: `sha256:${string}`;
 } -> { uploadId: string; state: "staging"; nextChunkIndex: number }
    | { uploadId: string; state: "committed"; nextChunkIndex: number; ref: string }
@@ -1518,11 +1519,10 @@ renderer/mobile bytes
   -> sendText/createSession AttachmentRef
 ```
 
-事务 key 至少为 `(trusted connectionId, sessionId, uploadId)`。同 metadata 的 begin 重试返回当前
+事务 key 至少为 `(trusted connectionId, sessionId, purpose, uploadId)`。同 metadata 的 begin 重试返回当前
 `nextChunkIndex`/已提交 ref；冲突 metadata 拒绝。chunk 只接受 expected next index；相同 index +
 相同 bytes 是 no-op，冲突 duplicate 或 future gap 明确失败。commit 只在片数、总字节和 whole SHA-256
-全部吻合后原子写 artifact；ACK 丢失重试返回同一 ref。abort 幂等。active uploads、全局 staged bytes、
-TTL、connection close、session close 与 CLI restart 都有硬清理边界，半成品不进入 artifact store。
+全部吻合后原子写 artifact；ACK 丢失重试返回同一 ref。abort 幂等。默认用途在内存/既有限额内受 20 MiB、64 chunks、64 MiB staged boundary；`paired-composer` 用磁盘 staging，单件 100 MiB、至多 267 个 384 KiB chunks、全进程 256 MiB。TTL、connection close、session close 与 CLI restart 都有硬清理边界，半成品不进入 artifact store。
 
 UI 高层仍是“put attachment → ref”，但 production wire 不再存在承载完整 `dataBase64` 的
 `v4/attachment/put` fallback。上传失败不清 composer 文本/附件；CLI restart 后也不自动 replay bytes。
@@ -1682,7 +1682,7 @@ type ConversationTelemetryFact = ConversationTelemetryFactBase &
 | command 客户端 pending TTL                | 24h                                                                       | C-02                  |
 | 服务端内存幂等表                          | 每 session 512 条 LRU + transcript/marker/child/discarded 兜底            | §6.2/§7.3             |
 | query 超时                                | conversation 域 10s；workspace 部署类操作由该域自定义（G-14）             | §7                    |
-| attachment 单个上限 / 未引用 TTL          | 20 MiB / 24h                                                              | §6.5                  |
+| attachment 单个上限 / 未引用 TTL          | 默认 20 MiB；paired composer 100 MiB / 24h                                | §6.5                  |
 
 ---
 

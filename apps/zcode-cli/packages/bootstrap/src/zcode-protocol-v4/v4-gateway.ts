@@ -412,10 +412,15 @@ export interface V4GatewayHost {
     event: SessionEvent,
     snapshot: ConversationSnapshot,
   ): void;
-  /** 完整 chunk transaction commit 后一次性写 session artifact。 */
+  /** 完整默认事务 commit 后写 session artifact；默认用途保持 20 MiB。 */
   putSessionAttachment?(
     sessionId: string,
     input: { fileName: string; mime: string; bytes: Uint8Array },
+  ): Promise<{ ref: string }>;
+  /** paired composer 从已校验 staging 文件写 raw session artifact，不恢复整份 base64。 */
+  putSessionAttachmentFromFile?(
+    sessionId: string,
+    input: { fileName: string; mime: string; path: string; totalBytes: number },
   ): Promise<{ ref: string }>;
   /** 已发送 image/video/PDF 只读查询；gateway 完成 row/ref 授权后才允许进入宿主。 */
   readSessionAttachment?(
@@ -911,11 +916,18 @@ export class ConversationV4Gateway {
         }
         return this.host.putSessionAttachment(sessionId, input);
       },
+      putSessionAttachmentFromFile: async (sessionId, input) => {
+        if (!this.host.putSessionAttachmentFromFile) {
+          throw new Error("fault.attachment.fileStoreUnsupported");
+        }
+        return this.host.putSessionAttachmentFromFile(sessionId, input);
+      },
     });
-    this.attachmentPruneTimer = setInterval(
-      () => this.attachmentUploads.pruneExpired(),
-      Math.min(30_000, PROTOCOL_V4_LIMITS.attachmentUploadTtlMs),
-    );
+    this.attachmentPruneTimer = setInterval(() => {
+      void this.attachmentUploads
+        .pruneExpired()
+        .catch((error) => this.host.onError?.("v4.attachment.stagingPrune", error));
+    }, Math.min(30_000, PROTOCOL_V4_LIMITS.attachmentUploadTtlMs));
     (
       this.attachmentPruneTimer as ReturnType<typeof setInterval> & { unref?: () => void }
     ).unref?.();
@@ -3467,7 +3479,9 @@ export class ConversationV4Gateway {
     this.indexFanoutThrottle.clear();
     for (const timer of this.actualUsageTimers.values()) clearTimeout(timer);
     this.actualUsageTimers.clear();
-    this.attachmentUploads.clear();
+    void this.attachmentUploads
+      .close()
+      .catch((error) => this.host.onError?.("v4.attachment.stagingClose", error));
     this.binaryReadCache.clear();
     this.binaryReadCacheBytes = 0;
     for (const state of this.flushStates.values()) {

@@ -214,48 +214,42 @@ describe("attachment-refs 映射（AttachmentRef → TurnAttachment）", () => {
     ]);
   });
 
-  it("文本 artifact URI ref：读回并解码为 ≤64KiB 文本内容（旧 decodeTextProtocolAttachment 语义）", async () => {
+  it("普通文本 artifact URI ref 保留到 core，不在命令层解码", async () => {
     const rawApp = makeApp();
     const mapped = await mapAttachmentRefsToTurnAttachments(
       rawApp as unknown as V4SessionRecordView["app"],
       [{ ref: "zcode-artifact://a1", fileName: "paste.txt", mime: "text/plain", bytes: 11 }],
     );
-    expect(rawApp.readToolResultArtifact).toHaveBeenCalledWith("zcode-artifact://a1");
+    expect(rawApp.readToolResultArtifact).not.toHaveBeenCalled();
     expect(mapped?.[0]).toMatchObject({
-      content: "hello world",
+      content: "zcode-artifact://a1",
       path: "paste.txt",
       type: "file",
+      filename: "paste.txt",
+      mimeType: "text/plain",
     });
   });
 
-  it("超限/读取失败的非图片 artifact ref：降级为仅展示元信息（不让发送整体失败）", async () => {
+  it("普通大文件与读取失败候选都保留 durable ref，由 core 路径物化 fail closed", async () => {
     const rawApp = makeApp({
       readToolResultArtifact: vi.fn().mockRejectedValue(new Error("gone")),
     });
     const app = rawApp as unknown as V4SessionRecordView["app"];
-    const oversized = await mapAttachmentRefsToTurnAttachments(app, [
-      {
-        ref: "zcode-artifact://big",
-        fileName: "big.txt",
-        mime: "text/plain",
-        bytes: 65 * 1024,
-      },
-    ]);
-    expect(oversized?.[0]).toEqual({
-      type: "file",
-      filename: "big.txt",
-      mimeType: "text/plain",
-      sizeBytes: 65 * 1024,
-    });
-    const unreadable = await mapAttachmentRefsToTurnAttachments(app, [
-      { ref: "zcode-artifact://a1", fileName: "gone.txt", mime: "text/plain", bytes: 4 },
-    ]);
-    expect(unreadable?.[0]).toEqual({
-      type: "file",
-      filename: "gone.txt",
-      mimeType: "text/plain",
-      sizeBytes: 4,
-    });
+    for (const ref of [
+      { ref: "zcode-artifact://big", fileName: "big.docx", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", bytes: 65 * 1024 },
+      { ref: "zcode-artifact://gone", fileName: "gone.bin", mime: "application/octet-stream", bytes: 4 },
+    ]) {
+      const mapped = await mapAttachmentRefsToTurnAttachments(app, [ref]);
+      expect(mapped?.[0]).toMatchObject({
+        content: ref.ref,
+        path: ref.fileName,
+        type: "file",
+        filename: ref.fileName,
+        mimeType: ref.mime,
+        sizeBytes: ref.bytes,
+      });
+    }
+    expect(rawApp.readToolResultArtifact).not.toHaveBeenCalled();
   });
 
   it("空/缺省 → undefined；isUriAttachmentRef 区分 scheme:// 与本地路径（含 Windows 盘符）", async () => {
