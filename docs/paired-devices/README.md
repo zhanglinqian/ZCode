@@ -173,6 +173,8 @@ sequenceDiagram
   3. Relay 是唯一兜底：P2P 失败后只打开一次现有 relay byte stream；经 relay 连上后目标端会再通告一次地址，下一次连接仍先试 LAN。
   4. 刷新候选只改记录里的地址字段，不整条覆盖（桌面端 D3 的教训）。
   **地址通告的线格式**：`{ zcode_type: "paired-device-session-endpoints", endpoints: [{ host, port }] }`，定义在 [session.ts](../../packages/shared/src/paired-devices/session.ts) 的 `mobileDeviceSessionEndpointsSchema`（host 只允许 IPv4 字面量，最多 8 条）。只在已认证的 AEAD 数据通道内发送，与保活 ping/pong 同类，不进入 Host/Web 业务。目标端只向手机会话（v2）发送，桌面对桌面不发（桌面之间由 §7.1 的发现刷新）。旧版手机把它当普通数据帧转给内嵌网页，网页对非业务载荷静默丢弃；新版手机连旧桌面收不到通告，行为与之前相同。
+  **桌面地址刷新（2026-12-29）**。Main 只在配对目录写队列内更新仍匹配的设备地址。Host 每次初连、重连、探测和指定 LAN 切换时按 deviceId 重读记录，优先使用 `lanEndpoint`，缺失时才回看目标 URL。`relay:0` 只表示 URL 没有候选。没有候选和探测失败分开记录。验收时保持旧 URL 不变，补入或更换候选后下一轮须向新地址探测，空闲时经身份握手再切换。
+
   **实现落点（一期）**：目标端 [mobileSessionEndpoints.ts](../../packages/desktop/src/main/paired-devices/mobileSessionEndpoints.ts)（`inboundAcceptor` 在手机会话握手后调用；`peer attached` 日志带 `transport=lan|p2p|relay`）；手机端 `lan_candidates.dart`（候选表与合并规则）、`lan_dial.dart`（按序尝试与预算）、`session_page.dart`（拦截通告）、`device_store.dart`（`refreshLanCandidates`，只改地址字段）、`lan_discovery.dart` 与 Kotlin `LanDiscoveryChannel.kt`（手机端 mDNS 发现，规则见 §7.1「手机端发现」）。**桌面拨号侧未改**，仍只试发现刷新的那一个 `lanEndpoint`；候选遍历与总预算目前只有手机端实现。测试：桌面 `mobileSessionEndpoints.test.ts`、黄金样例 `sessionEndpoints` 段（TypeScript 与 Dart 合同测试各断言自己的一侧；Go 中继不读这一段）、手机 `lan_candidates_test.dart`。**真机端到端未验**（需要 Mac 与手机都装新版）：预期第一次 `transport=relay`、第二次 `transport=lan`。
 - **局域网「可用」的判据是对端握手，不是 TCP 连接成功**（2026-12-06）：Clash TUN 一类的本地虚拟网卡会就地应答连接请求，对端不可达时 `connect` 仍然成功，之后代理才关闭连接。所以 LAN TCP 建好后必须在 1.5 秒内收到对端 hello 才认定可用；此前关闭、出错或超时就销毁并进入 P2P 尝试。P2P 不可用时才进入 relay；中继也不可用时抛中继侧错误。握手完成后的断开仍按 §7.3 的退避重连处理。
 - **手机端（`apps/fenjue-mobile`）同一判据并按 LAN→P2P→relay 选择**：LAN 候选仍使用 1.5 秒握手判据与 3 秒总预算；候选失败后走 5 秒 P2P attempt，再走一次 relay。LAN/P2P 收到签名、身份、产品、role 或 `hello-reject` 错误均直接报错，不换路。局域网配对仍按原规则：申请发出后一个字节都没收到连接就断开，视为局域网不可达，回落中继配对；收到过字节之后的断开仍按配对失败处理。
@@ -364,6 +366,7 @@ A.main（配对/入站）     A.host ── stream ── B.main
 
 - 桌面端默认开启入站监听，固定端口 47310；端口被占用时自动换系统分配端口（配对码里带实际端口）。`ZCODE_PAIRED_DEVICES_INBOUND_PORT` 可覆盖。
 - 局域网发现（mDNS/DNS-SD，服务类型 `_zcode-paired._tcp`，依赖 `bonjour-service`）：广播本机直连端口并浏览同网段设备；同时用来刷新已配对设备的当前局域网地址（换网/换 IP 后直连仍可用）。组播被网络屏蔽时只是发现不到，不影响配对码与中继。桌面之间与手机端都接入同一服务类型，发现结果写入候选表（§4「局域网地址是候选」）。
+- 桌面按接口每分钟重建 Bonjour 浏览器并发起查询，覆盖首次丢包和仅 A 记录改变的场景。保留发布实例，关闭接口时停止浏览。发现列表优先新响应，连续两轮没有响应的旧候选退出发现列表，不撤销配对。
 - **macOS「本地网络」权限是 LAN 直连与发现的前提（2026-12-29）**：macOS 15+ 对同一子网（on-link）目的地实施本地网络隐私策略，未授权应用的 `connect` 立即 `EHOSTUNREACH`（表现为 `No route to host`），未连接 UDP 的 `sendTo` 不受拦，经网关/隧道的流量也不受拦——所以 LAN 探测恒为 `lan=x`、bonjour-service 收不到同网段设备，而 ICE 仍可经可路由候选或 srflx 建立 P2P，界面显示「P2P 直连」。打包产物通过 `electron-builder.config.js` 的 `mac.extendInfo` 声明 `NSLocalNetworkUsageDescription` 与 `NSBonjourServices`（`_fenjue-paired._tcp` / `_zcode-paired._tcp`）以触发系统授权弹窗；dev runtime 由 `devElectronAppBundle.mjs` 写入同一组 key。用户拒绝授权时行为与无权限一致（只影响 LAN 承载，不影响中继与 P2P），排查口径见 §8「同局域网显示 P2P」。
 - **macOS 打包与开发副本须隔离可执行文件身份**。在本机 macOS 26 上，`UserEventAgent` 按 PID 找到焚诀后，又按 Mach-O `LC_UUID` 把请求归给了官方 ZCode（见 §8）。`electron-builder.config.js` 的 `afterPack` 和 `devElectronAppBundle.mjs` 共用 `mach-o-executable-uuid.mjs`，对主程序和各 Electron Helper 按 `SHA-256(bundleId + ":" + 可执行文件相对路径)` 派生确定性 UUID，fat 文件逐 slice 更新。先签 Helper，再签主包，正式签名沿用原流程。验收时用 `dwarfdump --uuid` 对比各入口及官方安装，用 `codesign --verify --deep --strict` 验包。实际授权由系统和用户决定。
 

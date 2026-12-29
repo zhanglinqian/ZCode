@@ -170,27 +170,9 @@ export function createPairedDeviceService(
           }
           // 已配对设备出现在局域网里：更新它的直连地址，连接时优先直连。
           const found = pairedDeviceLanDiscovery?.list() ?? [];
+          if (!found.length) return;
           void pairedDeviceStore
-            .list()
-            .then((records) =>
-              Promise.all(
-                records.flatMap((record) => {
-                  const hit = found.find(
-                    (item) => item.deviceId === record.deviceId,
-                  );
-                  return hit &&
-                    (record.lanEndpoint?.host !== hit.host ||
-                      record.lanEndpoint?.port !== hit.port)
-                    ? [
-                        pairedDeviceStore.upsert({
-                          ...record,
-                          lanEndpoint: { host: hit.host, port: hit.port },
-                        }),
-                      ]
-                    : [];
-                }),
-              ),
-            )
+            .refreshLanEndpoints(found)
             .catch((error: unknown) =>
               deps.logger.warn("[paired-devices] lan endpoint refresh failed", error),
             );

@@ -20,7 +20,14 @@ const HOST_PREFIX = IS_FENJUE ? "fenjue" : "zcode";
 const PRODUCT_ID = IS_FENJUE ? "fenjue" : "zcode";
 const INTERFACE_REFRESH_MS = 5_000;
 type LanInterface = { address: string; netmask: string };
-type Candidate = { device: DiscoveredPairedDevice };
+const BROWSE_REFRESH_MS = 60_000;
+type Candidate = { device: DiscoveredPairedDevice; seenAt: number };
+type LanInstance = {
+  bonjour: Bonjour;
+  local: LanInterface;
+  browser?: ReturnType<Bonjour["find"]>;
+  refresh: () => void;
+};
 
 function ipv4Number(address: string): number {
   return address.split(".").reduce((value, octet) => (value << 8) | Number(octet), 0);
@@ -52,7 +59,7 @@ export function createLanDiscovery(deps: {
   identity: { deviceId: PairedDeviceId; displayName: string };
   logger: { info: (...args: unknown[]) => void; warn: (...args: unknown[]) => void };
 }): LanDiscovery {
-  const instances = new Map<string, { bonjour: Bonjour; local: LanInterface }>();
+  const instances = new Map<string, LanInstance>();
   const candidates = new Map<string, Candidate>();
   const listeners = new Set<() => void>();
   let port = 0;
@@ -62,7 +69,7 @@ export function createLanDiscovery(deps: {
   const list = (): DiscoveredPairedDevice[] => {
     const devices = new Map<string, DiscoveredPairedDevice>();
     const ordered = [...candidates.values()].sort((a, b) =>
-      a.device.host.localeCompare(b.device.host),
+      b.seenAt - a.seenAt || a.device.host.localeCompare(b.device.host),
     );
     for (const candidate of ordered) {
       if (!devices.has(candidate.device.deviceId))
@@ -85,6 +92,7 @@ export function createLanDiscovery(deps: {
     const instance = instances.get(address);
     if (!instance) return;
     instances.delete(address);
+    instance.browser?.stop();
     removeCandidates(address);
     try {
       instance.bonjour.unpublishAll(() => instance.bonjour.destroy());
@@ -103,7 +111,7 @@ export function createLanDiscovery(deps: {
     const bonjour = new Bonjour(options, (error: unknown) =>
       deps.logger.warn("[paired-devices][lan] interface unavailable", error),
     );
-    instances.set(local.address, { bonjour, local });
+
     const keyFor = (service: Service) => `${local.address}|${service.fqdn}`;
     const track = (service: Service) => {
       if (instances.get(local.address)?.bonjour !== bonjour) return;
@@ -119,6 +127,7 @@ export function createLanDiscovery(deps: {
           : addresses.find((address) => onSubnet(address, local));
       if (/^[0-9a-f]{32}$/.test(id) && id !== deps.identity.deviceId && host && service.port) {
         candidates.set(key, {
+          seenAt: Date.now(),
           device: {
             deviceId: id as PairedDeviceId,
             displayName: String(service.txt?.name ?? service.name),
@@ -129,16 +138,24 @@ export function createLanDiscovery(deps: {
       }
       emitChanged();
     };
-    const browser = bonjour.find({ type: SERVICE_TYPE });
-    // 根因：当前库没有 service/serviceChanged 事件，导致广播已收到但应用目录永远为空。
-    browser.on("up", track);
-    browser.on("srv-update", track);
-    browser.on("txt-update", track);
-    browser.on("down", (service) => {
-      if (instances.get(local.address)?.bonjour !== bonjour) return;
-      candidates.delete(keyFor(service));
-      emitChanged();
-    });
+    // Bonjour 只在启动时发起查询，同一服务仅 A 记录变化不会触发 srv-update。
+    // 重新浏览以恢复首次漏收和换 IP 的设备，保留发布实例及已有连接。
+    const refresh = () => {
+      const next = bonjour.find({ type: SERVICE_TYPE });
+      next.on("up", track);
+      next.on("srv-update", track);
+      next.on("txt-update", track);
+      next.on("down", (service) => {
+        if (instances.get(local.address)?.bonjour !== bonjour) return;
+        candidates.delete(keyFor(service));
+        emitChanged();
+      });
+      instance.browser?.stop();
+      instance.browser = next;
+    };
+    const instance: LanInstance = { bonjour, local, refresh };
+    instances.set(local.address, instance);
+    refresh();
     const suffix = createHash("sha256").update(local.address).digest("hex").slice(0, 8);
     bonjour.publish({
       name: `${deps.identity.displayName} (${deps.identity.deviceId.slice(0, 8)}-${suffix})`,
@@ -155,15 +172,25 @@ export function createLanDiscovery(deps: {
       },
     });
   };
+  let lastBrowse = 0;
   const reconcileInterfaces = () => {
+    const now = Date.now();
+    const refreshDue = now - lastBrowse >= BROWSE_REFRESH_MS;
+    if (refreshDue) {
+      lastBrowse = now;
+      for (const [key, candidate] of candidates) {
+        if (now - candidate.seenAt > 2 * BROWSE_REFRESH_MS) candidates.delete(key);
+      }
+    }
     const desired = new Map(availableInterfaces().map((local) => [local.address, local]));
     for (const [address, instance] of instances) {
       if (desired.get(address)?.netmask !== instance.local.netmask) closeInstance(address);
     }
     for (const local of desired.values()) {
-      if (instances.has(local.address)) continue;
+      const instance = instances.get(local.address);
       try {
-        startInterface(local);
+        if (!instance) startInterface(local);
+        else if (refreshDue) instance.refresh();
       } catch (error) {
         closeInstance(local.address);
         deps.logger.warn("[paired-devices][lan] interface start failed", error);
@@ -185,7 +212,7 @@ export function createLanDiscovery(deps: {
       stop();
       port = nextPort;
       reconcileInterfaces();
-      // 轮询只核对操作系统接口增删；不将未重复触发的 up 事件当作设备心跳。
+      // 复用接口轮询，避免为每张网卡另起探测定时器。
       interfaceTimer = setInterval(reconcileInterfaces, INTERFACE_REFRESH_MS);
       interfaceTimer.unref();
       deps.logger.info(

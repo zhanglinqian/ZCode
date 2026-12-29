@@ -216,6 +216,7 @@ import {
   connectPairedDevice,
   isPermanentPairedDeviceConnectError,
   probePairedDeviceTransport,
+  type PairedDeviceTransportProbeResult,
 } from "./pairedDeviceConnection.js";
 import {
   parsePairedDeviceServerTarget,
@@ -225,7 +226,6 @@ import {
   chooseDesiredTransport,
   PAIRED_DEVICE_TRANSPORT_PRIORITY,
   TRANSPORT_PROBE_INTERVAL_MS,
-  type PairedDeviceTransportProbeOutcome,
 } from "../shared/paired-devices/index.js";
 import {
   exposeWindowHostAttachmentServices,
@@ -2201,7 +2201,7 @@ async function createWindowRemoteConnectionHandle(params: {
         let transportSwitchInFlight: Promise<void> | undefined;
         let transportProbeInFlight = false;
         let currentTransportProbeFailures = 0;
-        let lastP2pProbe: PairedDeviceTransportProbeOutcome | undefined;
+        let lastP2pProbe: PairedDeviceTransportProbeResult | undefined;
 
         // 订阅对端的项目变化广播。它绑定在当前连接的 broadcastService 上，连接换代后必须
         // 重新订阅，否则对端项目变化不再刷新侧栏（Source 的 broadcast 是 Manager 级的，无此问题）。
@@ -2387,7 +2387,7 @@ async function createWindowRemoteConnectionHandle(params: {
           try {
             const hostId = remoteProjectHostIdForTarget(pairedTarget, undefined);
             const current = pairedConnectionTransport.get(hostId);
-            const probes: PairedDeviceTransportProbeOutcome[] = [];
+            const probes: PairedDeviceTransportProbeResult[] = [];
             for (const transport of PAIRED_DEVICE_TRANSPORT_PRIORITY) {
               // 当前就在 P2P 上时不重新协商（每个对端同时只允许一个协商），沿用上一轮测得的延迟。
               if (transport === "p2p" && current === "p2p" && lastP2pProbe?.ok) {
@@ -2417,7 +2417,10 @@ async function createWindowRemoteConnectionHandle(params: {
               target: pairedDevice.deviceId,
               current,
               probes: probes.map(
-                (probe) => `${probe.transport}=${probe.ok ? (probe.rttMs ?? "ok") : "x"}`,
+                (probe) =>
+                  probe.error === "paired-device.lan.noEndpoint"
+                    ? "lan=noEndpoint"
+                    : `${probe.transport}=${probe.ok ? (probe.rttMs ?? "ok") : "x"}`,
               ),
               desired: decision.desired,
             });
