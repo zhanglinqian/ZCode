@@ -24,6 +24,9 @@ export interface PairedDeviceStore {
   reload(): Promise<PairedDeviceRecord[]>;
   /** 同一 deviceId可更新展示字段，但公钥与角色一经批准不可变；改变授权须先撤销。 */
   upsert(record: PairedDeviceRecord): Promise<void>;
+  refreshLanEndpoints(
+    devices: readonly { deviceId: PairedDeviceId; host: string; port: number }[],
+  ): Promise<void>;
   remove(deviceId: PairedDeviceId): Promise<void>;
   /** 入站握手用的查表：未配对或已撤销返回 undefined。 */
   resolvePublicKey(
@@ -78,6 +81,7 @@ export function createIsolatedPairedDeviceStore(): PairedDeviceStore {
     const operation = writeChain.then(async () => {
       const current = await read();
       const next = change(current);
+      if (next === current) return;
       await credentials.updateMany({
         [RECORDS_CREDENTIAL_KEY]: JSON.stringify(next),
       });
@@ -105,6 +109,22 @@ export function createIsolatedPairedDeviceStore(): PairedDeviceStore {
           throw new Error("paired-device.identityChangeRequiresRevoke");
         }
         return [record, ...current.filter((item) => item.deviceId !== record.deviceId)];
+      }),
+    // 发现回调与撤销、改名可能交错。只在写队列里匹配现有配对，不能用旧快照 upsert。
+    refreshLanEndpoints: (devices) =>
+      mutate((current) => {
+        let changed = false;
+        const next = current.map((record) => {
+          const hit = devices.find((device) => device.deviceId === record.deviceId);
+          if (
+            !hit ||
+            (record.lanEndpoint?.host === hit.host && record.lanEndpoint.port === hit.port)
+          )
+            return record;
+          changed = true;
+          return { ...record, lanEndpoint: { host: hit.host, port: hit.port } };
+        });
+        return changed ? next : current;
       }),
     remove: (deviceId) =>
       mutate((current) => current.filter((item) => item.deviceId !== deviceId)),

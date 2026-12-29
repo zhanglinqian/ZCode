@@ -23,6 +23,7 @@ import {
   isDeviceSessionRejectedError,
   parsePairedDeviceServerTarget,
   type PairedDeviceId,
+  type PairedDeviceRecord,
   type PairedDeviceTransport,
 } from "@zcode/shared/paired-devices";
 import {
@@ -254,6 +255,14 @@ function withTransport(
   return { ...connection, transport };
 }
 
+// 主机 URL 是注册时的快照，可能一直是 relay:0。探测和建连都要优先使用本轮重读的配对地址。
+function resolveLanEndpoint(
+  target: { host: string; port: number },
+  peer: PairedDeviceRecord,
+) {
+  return peer.lanEndpoint ?? (target.host === "relay" ? undefined : target);
+}
+
 export async function connectPairedDevice(
   target: ServerConnectOptions,
   options: {
@@ -482,10 +491,12 @@ export async function connectPairedDevice(
   const only = options.transport;
   let lanError: unknown;
   options.signal?.throwIfAborted();
-  if (paired.host !== "relay" && (!only || only === "lan")) {
+  const endpoint = resolveLanEndpoint(paired, peer);
+  if (!endpoint && only === "lan") throw new Error("paired-device.lan.noEndpoint");
+  if (endpoint && (!only || only === "lan")) {
     let lan: Socket | undefined;
     try {
-      lan = await connectLan(paired.host, paired.port);
+      lan = await connectLan(endpoint.host, endpoint.port);
     } catch (error) {
       lanError = error;
     }
@@ -572,8 +583,9 @@ export async function probePairedDeviceTransport(
   let stream: ByteStream;
   try {
     if (transport === "lan") {
-      if (paired.host === "relay") return fail(new Error("paired-device.lan.noEndpoint"));
-      stream = await connectLan(paired.host, paired.port);
+      const endpoint = resolveLanEndpoint(paired, peer);
+      if (!endpoint) return fail(new Error("paired-device.lan.noEndpoint"));
+      stream = await connectLan(endpoint.host, endpoint.port);
     } else if (transport === "p2p") {
       const p2p = await getHostP2PService(await getOrCreateDeviceIdentity());
       const connection = await p2p.connect(
