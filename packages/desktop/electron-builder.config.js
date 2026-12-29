@@ -44,6 +44,7 @@ import {
   findMissingMacElectronLocales,
   resolveMacElectronFrameworkResourcesDir,
 } from "./scripts/mac-electron-locales.mjs";
+import { patchMacExecutableUuids } from "./scripts/mach-o-executable-uuid.mjs";
 import { verifyStagedKoffi } from "./scripts/koffi-package-assets.mjs";
 import {
   finalizePackagedWindowsCuaHelper,
@@ -857,6 +858,28 @@ export default {
     runTimedSync("afterPack:assertPackagedMacElectronLocales", () =>
       assertPackagedMacElectronLocales(context),
     );
+    if (context.electronPlatformName === "darwin") {
+      // 修复原因（2026-12-29 真机）：macOS 按可执行文件 LC_UUID 归因本地网络授权，Electron 桩的固定
+      // UUID 让焚诀与同机官方 ZCode 碰撞、被按 ZCode 身份判定而永不弹授权（docs/paired-devices §7.1）。
+      // afterPack 先于 electron-builder 的签名步骤，改写后 ad-hoc 重签，有证书时随后再签一层。
+      const appPath = join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
+      const patchedExecutables = await runTimedAsync("afterPack:patchMacExecutableUuids", () =>
+        patchMacExecutableUuids({
+          appPath,
+          productName: context.packager.appInfo.productFilename,
+          bundleId: context.packager.appInfo.id,
+          deepSign: !shouldEnableMacSigning,
+        }),
+      );
+      if (patchedExecutables.length === 0) {
+        throw new Error(`macOS 可执行文件 LC_UUID 未改写: ${appPath}`);
+      }
+      console.log(
+        `[afterPack] patched LC_UUID for ${patchedExecutables.length} executable(s): ${patchedExecutables
+          .map((item) => item.path)
+          .join(", ")}`,
+      );
+    }
     if (actualWindowsTarget && shouldPackageComputerUseHelper) {
       await runTimedAsync("afterPack:finalizePackagedWindowsCuaHelper", () =>
         finalizePackagedWindowsCuaHelper({

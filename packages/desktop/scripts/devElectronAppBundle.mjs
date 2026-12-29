@@ -2,12 +2,14 @@ import { access, cp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promis
 import { dirname, posix } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { patchMacExecutableUuids } from "./mach-o-executable-uuid.mjs";
 
 export const DEV_ELECTRON_PROTOCOL_SCHEME = "zcode";
 export const DEV_ELECTRON_APP_NAME = "ZCode Dev";
 export const DEV_ELECTRON_APP_BUNDLE_ID = "dev.zcode.app.development";
 // 副本布局版本，见 prepareDevElectronAppBundle 中的指纹说明。
-export const DEV_ELECTRON_BUNDLE_FORMAT = 4;
+// 5：可执行文件 LC_UUID 改写为 dev 身份派生值（本地网络授权归因）。
+export const DEV_ELECTRON_BUNDLE_FORMAT = 5;
 const execFileAsync = promisify(execFile);
 
 async function signDevElectronApp(appPath) {
@@ -142,6 +144,14 @@ export async function prepareDevElectronAppBundle({
     await cp(electronAppPath, appPath, { recursive: true, verbatimSymlinks: true });
     const patchedInfoPlist = patchDevElectronInfoPlist(await readFile(infoPlistPath, "utf8"));
     await writeFile(infoPlistPath, patchedInfoPlist, "utf8");
+    // macOS 按可执行文件 LC_UUID 归因本地网络授权，Electron 原桩的 UUID 会与同机其他 Electron 应用
+    // 碰撞（docs/paired-devices §7.1）；副本改写成 dev 身份派生的唯一值，随后由 signApp 整体重签。
+    await patchMacExecutableUuids({
+      appPath,
+      productName: "Electron",
+      bundleId: DEV_ELECTRON_APP_BUNDLE_ID,
+      sign: async () => {},
+    });
     await signApp(appPath);
     // 指纹最后写：中途失败时下次仍会判定为需要重拷，不会留下半成品缓存。
     if (sourceStamp !== undefined) await writeFile(sourceStampPath, sourceStamp, "utf8");
