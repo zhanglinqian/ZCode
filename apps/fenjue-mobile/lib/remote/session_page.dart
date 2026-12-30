@@ -63,6 +63,9 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
   static const _fileSelectorChannel = MethodChannel(
     'dev.fenjue.mobile/file_selector',
   );
+  static const _keepAliveChannel = MethodChannel(
+    'dev.fenjue.mobile/session_keepalive',
+  );
   String? _error;
 
   @override
@@ -70,6 +73,30 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(_initialize());
+  }
+
+  Future<void> _startKeepAlive() async {
+    try {
+      await _keepAliveChannel.invokeMethod<void>('start');
+    } catch (error, stackTrace) {
+      developer.log(
+        'Android session keepalive start failed',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+  }
+
+  Future<void> _stopKeepAlive() async {
+    try {
+      await _keepAliveChannel.invokeMethod<void>('stop');
+    } catch (error, stackTrace) {
+      developer.log(
+        'Android session keepalive stop failed',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
   }
 
   Future<List<String>> _showFileSelector(FileSelectorParams params) async {
@@ -109,6 +136,9 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
   }
 
   Future<void> _initialize() async {
+    // Android后台网络策略会销毁普通后台进程的TCP socket；先启动会话期FGS再加载连接。
+    await _startKeepAlive();
+    if (!mounted) return;
     try {
       final origin = await LocalWebAssets.originFor(
         widget.peer['deviceId'] as String,
@@ -423,6 +453,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_closeConnection());
+    unawaited(_stopKeepAlive());
     super.dispose();
   }
 

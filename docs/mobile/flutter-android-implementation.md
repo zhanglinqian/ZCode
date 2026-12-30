@@ -20,8 +20,8 @@
 | 桌面扫码入口                    | 统一邀请码为持久ZP3；历史ZP2短期码仍兼容。OnePlus 5 Android 15 后置相机已从桌面实屏识别ZP3并回填；配对按钮仍需手动点击                                                                                                                                                                                                                         |
 | Android相机权限与扫码           | API36普通APK：拒绝提示、重新授权、相机识别真实桌面PNG、哈希完全一致且无自动配对通过。OnePlus 5 / Android 15：相机识别桌面实屏ZP3并回填；相册有效码回填哈希一致；取消选图恢复相机；无二维码图片显示提示并恢复相机                                                                                                                                                                                                                |
 | OnePlus 5手动配对                | 隔离新版桌面批准与远程任务页加载通过；正式桌面当前进程未加载v2实现，配对流在批准前关闭，升级并重启后待重配                                                                                                                                      |
-| 真机                            | OnePlus 5（Android 15）手动码配对、隔离新版桌面批准、远程任务空页启动及本轮相机/相册扫码通过；正式桌面重配未通过，当前没有正式目标连接证据。真实已有任务恢复、长时后台、真实切网、离线撤销尚未验收 |
-| 真机 Wi-Fi/蜂窝切换与长时稳定性 | 尚未验收                                                                                                                                                                                                                                                                                           |
+| 真机                            | OnePlus 5（Android 15）手动码配对、隔离新版桌面批准、远程任务空页启动及本轮相机/相册扫码通过；正式桌面重配未通过，当前没有正式目标连接证据。真实已有任务恢复、长时后台（含本轮 connectedDevice FGS）、真实切网、离线撤销尚未验收 |
+| 真机 Wi-Fi/蜂窝切换与长时稳定性 | 尚未验收；本轮 FGS 实机后台连接验收因 OnePlus 设备处于安全锁屏、无法进入会话页而未执行                                                                                                                                                                                                                                                                                           |
 | 控制端权限边界                  | Android仅控制端规则已确认并施工：pair/v2签名角色、Main授权记录、v1 Host入口拒绝、UI标识和Host出站拒绝；需通过下方协议与真机验证后再发版                                                                                                                                                            |
 | WSS十分钟空闲后业务             | 修正paused-pump驱动后659秒全流程通过；600秒零原生重连，后续发送/审批4条模型请求均200；API36模拟器+Mac                                                                                                                                                                                              |
 | 正式签名发行                    | 0.1.3+6 Release候选包由发行keystore签名；交付SHA-256见本轮构建记录                                                                                                                                                                                                                                                                   |
@@ -92,7 +92,16 @@ JS Bridge v1 只允许 connect/disconnect/send 与 ready/frame/closed/error 事�
 ## 移动生命周期与安全
 
 连接地址：局域网地址是候选不是事实。`PairedDeviceStore` 的记录带 `lanCandidates`（按最近排序，最多 8 条；局域网配对成功写入初值，兼写 `lanEndpoint`）。会话每次连接或重连读取 Android 当前非 VPN 的 Wi-Fi/以太网 IPv4 前缀，同网段候选优先，两组各自保持原序，前缀不可用时按原序逐个尝试，排序不写回设备记录，每个候选用「1.5 秒内完成握手」判据，局域网总预算 3 秒，候选举尽或超预算转 P2P，不可用再走中继。握手完成后目标端发来 `paired-device-session-endpoints`，原生层（`session_page.dart`）拦截并只更新该记录的地址字段（`PairedDeviceStore.refreshLanCandidates`），不转给 WebView。候选表在 `lan_candidates.dart`，按序尝试在 `lan_dial.dart`。手机端的 mDNS 发现见下节。规则见 docs/paired-devices/README.md §4。
-Android前台恢复先判断当前transport代际，必要时重建并恢复Web订阅。进后台不承诺永久在线；前台服务仅提供用户可见的保活，遵守系统限制。恢复不能重复提交命令。手机撤销、桌面撤销、App清数据/重装需要重新配对。
+Android前台恢复先判断当前transport代际，必要时重建并恢复Web订阅。远程会话期间由 `RemoteSessionPage` 持有前台服务的启停边界：进入页面时先请求启动 `SessionKeepAliveService`，随后初始化本地 WebView 和会话连接；页面释放时关闭连接并停止服务。切后台或恢复前台不启停服务，恢复仍由现有加密流心跳判断代际与连接状态，不能重复提交命令。服务启动失败只记录诊断日志，不阻断前台会话。手机撤销、桌面撤销、App清数据/重装需要重新配对。
+
+### 会话期 Android 前台服务
+
+- `SessionKeepAliveService` 是 Android 原生适配层，只将当前应用进程提升为 `connectedDevice` 类型前台服务并展示低重要级持续通知；它不创建 FlutterEngine、WebView、第二条连接或业务状态。
+- 只有 `RemoteSessionPage` 是服务启停的调用方。FlutterEngine 内的 MethodChannel 将 `start` / `stop` 转给 Android；服务启动/停止请求按同一主线程顺序处理，重复 `start` 保持服务运行，`stop` 停止当前服务实例。
+- Android Manifest 声明 `FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_CONNECTED_DEVICE` 和 `foregroundServiceType="connectedDevice"`。该类型的使用依据是会话维持到外部桌面设备的网络连接；现有 `CHANGE_WIFI_MULTICAST_STATE` 满足 Android 14+ connectedDevice 的权限前置条件之一。服务在 `onStartCommand` 立即调用 `startForeground`，随后返回 `START_NOT_STICKY`；不申请 WakeLock，不在进程回收后自动重启。
+- Android 12+ 不允许任意从后台启动前台服务，因此启动只发生在用户已打开的前台会话页。Android 13+ 通知权限被拒时，服务仍可启动，但通知展示遵循系统规则，用户可在系统任务管理器查看活动服务。厂商策略、用户强停、系统回收或断网仍可能终止连接；前台服务不等于永久在线保证。
+- 连接与心跳的唯一所有者仍是 Flutter 会话链路（`RemoteSessionPage` / `encrypted_stream.dart`）。FGS 只改善后台进程和网络优先级，不修改传输协议、心跳频率、重连判据或命令恢复规则。
+- 验收要求：真实设备确认会话期前台服务可见；亮屏后台和熄屏等待后返回，核对应用 PID、桌面 session 与连接代际，并检查桌面端没有因 socket 关闭而重新 attachment；退出会话后服务停止；快速进入并退出页面后不得遗留服务。测试记录须注明 Android 版本和通知权限状态。
 
 生产用WSS/TLS；手机中继地址由源码内置，配对页不提供地址配置，不读取旧偏好中的relayUrl，也不依赖构建参数注入。新安装及已有LAN配对升级后均使用同一内置公网中继。桌面凭据不下发；能力按手机attachment白名单裁决。模型等配置写入须明确目标设备，不能落到控制端本机。
 
