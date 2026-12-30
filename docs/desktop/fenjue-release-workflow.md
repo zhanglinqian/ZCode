@@ -175,11 +175,16 @@ $env:ZCODE_CODEX_BIN = ''
 $env:ZCODE_CODEX_BUNDLE_ROOT = ''
 $env:FENJUE_CODEX_BIN = ''
 $logPath = 'E:\GitHub\ZCode\build\fenjue-releases\<ver>\windows-build-<attempt>.log'
+# 修复原因（2026-12-30）：Windows PowerShell 5.1 在 Stop 下会把原生进程写入 stderr 的 Node 警告（DEP0190）当成 NativeCommandError 终止脚本；调用原生构建期间改 Continue，以 LASTEXITCODE 判定。
+$ErrorActionPreference = 'Continue'
 & 'C:\Users\zhang\AppData\Local\mise\installs\node\24.14.0\node.exe' 'C:\Users\zhang\AppData\Local\node\corepack\v1\pnpm\10.33.2\bin\pnpm.cjs' bundle:desktop -- win x64 *>> $logPath
 $buildExit = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
 Add-Content -LiteralPath $logPath -Value ('===fenjue-build-exit=' + $buildExit + '===')
 exit $buildExit
 ```
+
+- 修复原因（2026-12-30，a.7 首发命中）：Windows PowerShell 5.1 在 `$ErrorActionPreference = 'Stop'` 下用 `*>>` 重定向原生进程的 stderr 时，会把 Node 的 `DEP0190 DeprecationWarning` 当成 `NativeCommandError` 终止 runner，日志提前写入 `===fenjue-build-exit=1===`，而 node 子进程实际继续运行并产出完整产物，导致工作流误判 Windows 构建失败。runner 在调用固定 Node + pnpm.cjs 前改 `$ErrorActionPreference = 'Continue'`，以 `$LASTEXITCODE` 判定后恢复 `Stop`；stderr 仅进入日志，不再当作构建失败。
 
 3. 上传到 `E:\GitHub\ZCode\build\`（**不是**用户目录）并回读确认字节一致。构建工作流不得在 SSH 会话里用 `Start-Process`、`start /b` 或 `ssh ... 'cmd /c <build.cmd>'` 脱离等待：ROG-9 的 OpenSSH 会话结束会清理该会话创建的进程树。实测 WMI 启动 `cmd.exe` 返回 2，直接启动 PowerShell runner 返回 0；因此工作流使用 `Invoke-CimMethod -ClassName Win32_Process -MethodName Create` 启动 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <runner.ps1>` 并记录返回 PID。WMI 返回成功只代表已启动，不代表构建成功。
 4. 工作流以短 SSH 调用轮询唯一日志文件及 PID，每 10–15 秒查询一次，直到日志出现唯一终止行 `===fenjue-build-exit=<code>===`。runner 须先保存 Node 进程的 `$LASTEXITCODE` 再追加该行。退出码非 0、进程已退出却没有终止行、轮询超时都判失败，并保留最后日志片段供定位；禁止只凭产物出现、日志暂时不增长或 WMI 返回 PID 判成功。日志使用本轮唯一文件名，不覆盖或清空旧日志。
