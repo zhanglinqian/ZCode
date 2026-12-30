@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:getwidget/getwidget.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import '../paired/pairing_code.dart';
+import '../theme.dart';
 
 class PairingScanPage extends StatefulWidget {
   const PairingScanPage({super.key});
@@ -116,14 +118,20 @@ class _PairingScanPageState extends State<PairingScanPage> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (_error != null)
-                    Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Text(_error!),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: AppColors.notice.withValues(alpha: 0.08),
+                        border: Border.all(
+                          color: AppColors.notice.withValues(alpha: 0.25),
+                        ),
+                        borderRadius: BorderRadius.circular(14),
                       ),
+                      child: Text(_error!),
                     ),
-                  const SizedBox(height: 8),
-                  FilledButton.tonalIcon(
+                  if (_error != null) const SizedBox(height: 10),
+                  GFButton(
                     onPressed: _selectingImage ? null : _selectFromGallery,
                     icon: _selectingImage
                         ? const SizedBox(
@@ -131,8 +139,11 @@ class _PairingScanPageState extends State<PairingScanPage> {
                             height: 18,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
-                        : const Icon(Icons.photo_library_outlined),
-                    label: Text(_selectingImage ? '正在识别…' : '从相册选择二维码'),
+                        : const Icon(Icons.photo_library_outlined, size: 18),
+                    text: _selectingImage ? '正在识别…' : '从相册选择二维码',
+                    shape: GFButtonShape.pills,
+                    color: Theme.of(context).colorScheme.primary,
+                    blockButton: true,
                   ),
                 ],
               ),

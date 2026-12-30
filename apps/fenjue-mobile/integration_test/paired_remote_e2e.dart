@@ -1,5 +1,6 @@
 // 真实Android设备端到端验收；测试码由隔离桌面生成，不写入正式App入口。
 import 'package:flutter/material.dart';
+import 'package:getwidget/getwidget.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
@@ -60,7 +61,7 @@ void main() {
     await waitFor(
       () =>
           tester
-              .widget<FilledButton>(find.byType(FilledButton).first)
+              .widget<GFButton>(find.byKey(const Key('pair-submit')))
               .onPressed !=
           null,
       30,

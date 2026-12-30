@@ -593,3 +593,7 @@ Build3普通入口已验收：实际桌面允许、配对目录持久化、强�
 OnePlus 真机通过独立 codexvalidation 包与临时桌面目标验证；不卸载正式包、不清除个人配对。已接纳的 Codex 回合运行期间关闭 Wi-Fi（移动数据原本关闭），手机显示断线；恢复 Wi-Fi 后同 session、引擎选择和已完成回合恢复，输入行仅一次。随后真实 Codex 续聊正确回答断线前事实和实际 printf 工具输出。前台原始证据位于 /tmp/fenjue-codex-research/phone-recovery.log 与 phone-recovery-result.json。入口 scripts/codex-context/verify-phone-recovery.mjs，须显式指定真机和隔离包并开启网络故障 opt-in。
 
 验收前确认应用在前台、关闭详情弹窗并核对输入正文；后台页面的旧草稿不能当作已接纳输入。结束后恢复 Wi-Fi、移动数据、输入法及屏幕常亮设置。配对验收脚本使用当前 ZP3 顶层 token，同时兼容旧 ZP2 的 lan.token，不能沿用仅支持旧格式的字段读取。
+
+## UI 视觉统一（getwidget 7.0.2）
+
+移动端按一源客户端 `documents/UI视觉统一与卡片优化.md` 的同一套规范收口样式：`lib/theme.dart` 定义浅灰页面底 `0xFFF6F7F9`、无描边白卡（圆角 14、`elevation 1`、柔和阴影、`surfaceTintColor: transparent`、`margin: zero`）、AppBar 白底 `elevation 0` 标题 20 w700、输入框白底圆角 14 聚焦主色 1.5、Chip 半透明主色底圆角 8 字号 11 w600、SnackBar floating 圆角 14；主按钮/次按钮用 `GFButton` pills（`GFSize.SMALL`、`blockButton`），提示卡用琥珀浅底（`alpha 0.08` 描边 `alpha 0.25`）。间距：卡片间 10、区块间 20。配对页表单与已配对设备各落一张 Card；集成测试 `paired_remote_e2e` 改为按 `Key('pair-submit')` 等待按钮可用。验证：`flutter analyze --no-pub` 0 问题、`flutter test --no-pub` 43 项通过；真机截图未复核。
