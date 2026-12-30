@@ -174,6 +174,7 @@ _connect() async {
     identity: phone,
     peerId: target.deviceId,
     peerPublicKey: target.publicKey,
+    transport: 'relay',
   );
   // input 是单订阅流：收到的数据帧在这里解出 text，供用例断言连接仍然可用。
   channel.input.listen(

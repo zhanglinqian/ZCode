@@ -19,6 +19,13 @@ import '../paired/relay_stream.dart';
 import '../paired/byte_stream.dart';
 import '../paired/encrypted_stream.dart';
 
+String _safeP2PFailureReason(String code) {
+  final reason = code.split(':').first;
+  return RegExp(r'^paired-device\.p2p\.[a-zA-Z0-9.-]+$').hasMatch(reason)
+      ? reason
+      : 'paired-device.p2p.connectivityFailure';
+}
+
 class RemoteSessionPage extends StatefulWidget {
   final DeviceIdentity identity;
   final Map<String, dynamic> peer;
@@ -308,6 +315,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
           'type': 'pair-sync',
           'targetDeviceId': widget.peer['deviceId'],
         });
+        final p2pAttempt = Stopwatch()..start();
         try {
           final p2pStream = await DeviceP2PTransport.connect(
             relay: relay,
@@ -322,16 +330,50 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
             identity: widget.identity,
             peerId: widget.peer['deviceId'] as String,
             peerPublicKey: widget.peer['publicKey'] as String,
+            transport: 'p2p',
           );
           usedP2p = true;
-          developer.log('paired-device transport=p2p');
+          p2pAttempt.stop();
+          developer.log(
+            'paired-device p2p attempt outcome=success '
+            'durationMs=${p2pAttempt.elapsedMilliseconds}',
+            name: 'paired-device-session',
+          );
         } on DeviceP2PException catch (error) {
+          p2pAttempt.stop();
+          developer.log(
+            'paired-device p2p attempt outcome=failed '
+            'reason=${_safeP2PFailureReason(error.code)} '
+            'terminal=${error.terminal} '
+            'durationMs=${p2pAttempt.elapsedMilliseconds}',
+            name: 'paired-device-session',
+          );
           if (error.terminal) rethrow;
-          developer.log('paired-device P2P unavailable: ${error.code}');
+        } on HandshakeRejected catch (error) {
+          p2pAttempt.stop();
+          developer.log(
+            'paired-device p2p attempt outcome=failed '
+            'reason=paired-device.handshake.rejected.${error.reason} '
+            'terminal=true durationMs=${p2pAttempt.elapsedMilliseconds}',
+            name: 'paired-device-session',
+          );
+          rethrow;
         } on HandshakeTimeout {
-          developer.log('paired-device P2P handshake timed out');
+          p2pAttempt.stop();
+          developer.log(
+            'paired-device p2p attempt outcome=failed '
+            'reason=paired-device.handshake.timeout terminal=false '
+            'durationMs=${p2pAttempt.elapsedMilliseconds}',
+            name: 'paired-device-session',
+          );
         } on HandshakeConnectionClosed {
-          developer.log('paired-device P2P channel closed before hello');
+          p2pAttempt.stop();
+          developer.log(
+            'paired-device p2p attempt outcome=failed '
+            'reason=paired-device.stream.closed terminal=false '
+            'durationMs=${p2pAttempt.elapsedMilliseconds}',
+            name: 'paired-device-session',
+          );
         }
         if (channel == null) {
           developer.log('paired-device transport=relay');
@@ -344,6 +386,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
             identity: widget.identity,
             peerId: widget.peer['deviceId'] as String,
             peerPublicKey: widget.peer['publicKey'] as String,
+            transport: 'relay',
           );
         }
       }

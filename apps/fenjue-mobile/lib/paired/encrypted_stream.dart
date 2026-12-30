@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:developer' as developer;
 import 'dart:typed_data';
 import 'dart:math';
 import 'frame_codec.dart';
@@ -48,7 +49,11 @@ const handshakeRejectReasons = {
 };
 
 class EncryptedDeviceStream {
+  static int _nextConnectionId = 0;
   final DeviceByteStream stream;
+  final int _connectionId;
+  final String _peerId;
+  final String _transport;
   final StreamController<Uint8List> _input = StreamController();
   final Completer<void> _ready = Completer<void>();
   late final StreamSubscription<Uint8List> _subscription;
@@ -57,12 +62,15 @@ class EncryptedDeviceStream {
   Future<void> _sendTail = Future.value();
   bool _closed = false;
   int _pendingBytes = 0;
+  int _sentBytes = 0;
+  int _receivedBytes = 0;
   Timer? _heartbeat;
   final Stopwatch _clock = Stopwatch();
   int _lastReceivedAt = 0;
   int _pingSentAt = 0;
   String? _pendingHeartbeatNonce;
-  EncryptedDeviceStream._(this.stream);
+  EncryptedDeviceStream._(this.stream, this._peerId, this._transport)
+    : _connectionId = ++_nextConnectionId;
 
   Stream<Uint8List> get input => _input.stream;
 
@@ -71,9 +79,10 @@ class EncryptedDeviceStream {
     required DeviceIdentity identity,
     required String peerId,
     required String peerPublicKey,
+    required String transport,
     Duration handshakeTimeout = const Duration(seconds: 15),
   }) async {
-    final channel = EncryptedDeviceStream._(stream);
+    final channel = EncryptedDeviceStream._(stream, peerId, transport);
     final own = await DeviceHandshake.create(identity, peerId, mobile: true);
     final decoder = FrameDecoder((value) {
       if (channel._closed) return;
@@ -130,6 +139,7 @@ class EncryptedDeviceStream {
                     }
                     channel._pendingHeartbeatNonce = null;
                   } else {
+                    channel._receivedBytes += bytes.length;
                     channel._input.add(Uint8List.fromList(bytes));
                   }
                 }
@@ -263,6 +273,7 @@ class EncryptedDeviceStream {
       stream.write(
         encodeFrame({'type': 'data', 'payload': jsonEncode(sealed)}),
       );
+      _sentBytes += copy.lengthInBytes;
     });
     _sendTail = result.catchError((Object error) {
       _fail(error);
@@ -285,6 +296,14 @@ class EncryptedDeviceStream {
     _closed = true;
     _heartbeat?.cancel();
     _clock.stop();
+    if (_session != null) {
+      developer.log(
+        'paired-device session byte summary connectionId=$_connectionId '
+        'peer=$_peerId transport=$_transport sentBytes=$_sentBytes '
+        'receivedBytes=$_receivedBytes durationMs=${_clock.elapsedMilliseconds}',
+        name: 'paired-device-session',
+      );
+    }
     await _subscription.cancel();
     await stream.close();
     unawaited(_input.close());

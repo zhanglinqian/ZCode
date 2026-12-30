@@ -103,9 +103,19 @@ const PERMANENT_CONNECT_ERROR_PATTERNS = [
 
 export function isPermanentPairedDeviceConnectError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return PERMANENT_CONNECT_ERROR_PATTERNS.some((pattern) =>
-    message.includes(pattern),
-  );
+  return PERMANENT_CONNECT_ERROR_PATTERNS.some((pattern) => message.includes(pattern));
+}
+
+function pairedP2pAttemptFailureReason(error: unknown): string {
+  if (error instanceof PairedDeviceP2pError) {
+    const code = error.message.split(":", 1)[0] ?? "";
+    return /^paired-device\.p2p\.[a-zA-Z0-9.-]+$/.test(code)
+      ? code
+      : "paired-device.p2p.connectivityFailure";
+  }
+  return isDeviceSessionRejectedError(error)
+    ? "paired-device.handshake.rejected"
+    : "paired-device.sessionFailure";
 }
 
 /** Host 进程自己的中继客户端；地址变化时重建，同一地址复用同一条连接。 */
@@ -141,7 +151,9 @@ async function getHostRelayClient(): Promise<RelayClient> {
   return hostRelay.client;
 }
 
-async function getHostP2PService(identity: Awaited<ReturnType<typeof getOrCreateDeviceIdentity>>): Promise<PairedDeviceP2pService> {
+async function getHostP2PService(
+  identity: Awaited<ReturnType<typeof getOrCreateDeviceIdentity>>,
+): Promise<PairedDeviceP2pService> {
   const relay = await getHostRelayClient();
   if (!hostP2P) {
     hostP2P = createPairedDeviceP2pService({
@@ -274,10 +286,12 @@ export function createPairedSessionHeartbeat(options: PairedSessionHeartbeatOpti
       deadline = setTimeout(() => resolve(false), timeoutMs);
       deadline.unref?.();
     });
-    const responded = Promise.resolve().then(options.call).then(
-      () => true,
-      () => true,
-    );
+    const responded = Promise.resolve()
+      .then(options.call)
+      .then(
+        () => true,
+        () => true,
+      );
     try {
       return await Promise.race([responded, expired]);
     } finally {
@@ -330,13 +344,10 @@ type TransportFrame =
   | { type: "probe"; nonce: string }
   | { type: "probe-ack"; nonce: string };
 
-const isFlowControl = (
-  value: unknown,
-): value is { state: "saturated" | "drained" } =>
+const isFlowControl = (value: unknown): value is { state: "saturated" | "drained" } =>
   typeof value === "object" &&
   value !== null &&
-  (value as { __zcodeRpcControl?: unknown }).__zcodeRpcControl ===
-    "connection-flow-v1" &&
+  (value as { __zcodeRpcControl?: unknown }).__zcodeRpcControl === "connection-flow-v1" &&
   ((value as { state?: unknown }).state === "saturated" ||
     (value as { state?: unknown }).state === "drained");
 
@@ -359,10 +370,7 @@ function withTransport(
 }
 
 // 主机 URL 是注册时的快照，可能一直是 relay:0。探测和建连都要优先使用本轮重读的配对地址。
-function resolveLanEndpoint(
-  target: { host: string; port: number },
-  peer: PairedDeviceRecord,
-) {
+function resolveLanEndpoint(target: { host: string; port: number }, peer: PairedDeviceRecord) {
   return peer.lanEndpoint ?? (target.host === "relay" ? undefined : target);
 }
 
@@ -382,8 +390,7 @@ export async function connectPairedDevice(
   // Bug 原因（4.0.8 真机）：远程目录里可能残留「指向本机自己」的配对主机条目，对它建连注定
   // 失败（配对目录不可能包含自己）。在查配对目录之前先比较设备 id，让这类条目走永久错误
   // 路径（isPermanentPairedDeviceConnectError，不重试），而不是每次白付一次凭据解密 + 中继往返。
-  if (paired.deviceId === identity.deviceId)
-    throw new Error("paired-device.selfTarget");
+  if (paired.deviceId === identity.deviceId) throw new Error("paired-device.selfTarget");
   // 目录写入只发生在 Main 进程；Host 是只读方，连接前必须重读而不是信长驻缓存
   // （否则 Host 启动后新配对的设备会被判 notPaired，docs/paired-devices §7.3.2）。
   const peer = (await createPairedDeviceStore().reload()).find(
@@ -391,8 +398,7 @@ export async function connectPairedDevice(
   );
   if (!peer) throw new Error("paired-device.notPaired");
   // controller 身份只能发起受限手机 attachment，禁止通过残留/手工目标连接其Host服务。
-  if (peer.clientRole === "controller")
-    throw new Error("paired-device.controllerTarget");
+  if (peer.clientRole === "controller") throw new Error("paired-device.controllerTarget");
 
   // 一条字节流 → 设备签名握手 → 端到端会话 → RPC 通道。局域网与中继两种承载各调用一次，
   // 对会话层完全相同。返回即代表握手完成且 RPC 通道已就绪。
@@ -401,6 +407,9 @@ export async function connectPairedDevice(
     transport: PairedDeviceTransport,
   ): Promise<PairedConnection> => {
     socket.setNoDelay();
+    const connectionId = randomUUID();
+    let sentBytes = 0;
+    let receivedBytes = 0;
     const own = createDeviceSessionHandshake({
       identity,
       peerDeviceId: paired.deviceId as PairedDeviceId,
@@ -458,8 +467,7 @@ export async function connectPairedDevice(
             return;
           }
           // 对端 hello 之前只可能出现握手帧；其余帧留到会话就绪后再处理会自然失败，这里直接终止。
-          if (frame.type !== "hello")
-            throw new Error("paired-device.handshake.expectedHello");
+          if (frame.type !== "hello") throw new Error("paired-device.handshake.expectedHello");
           session = completeDeviceSession({
             identity,
             peer: {
@@ -480,10 +488,11 @@ export async function connectPairedDevice(
           });
           return;
         }
-        if (frame.type !== "data")
-          throw new Error("paired-device.session.expectedFrame");
+        if (frame.type !== "data") throw new Error("paired-device.session.expectedFrame");
         // 解密失败（含重放）只终止这条连接；握手后的任何错误都不回落到明文。
-        deliver(Uint8Array.from(session.open(frame.payload)));
+        const payload = Uint8Array.from(session.open(frame.payload));
+        receivedBytes += payload.byteLength;
+        deliver(payload);
       } catch (error) {
         fail(error);
       }
@@ -500,19 +509,23 @@ export async function connectPairedDevice(
       rejectReady(error instanceof Error ? error : new Error(String(error)));
       socket.destroy();
     });
-    socket.write(encodeFrame({
-      type: "hello",
-      hello: own.hello,
-      ...(options.transport ? { waitForHost: true } : {}),
-    }));
+    socket.write(
+      encodeFrame({
+        type: "hello",
+        hello: own.hello,
+        ...(options.transport ? { waitForHost: true } : {}),
+      }),
+    );
     await ready;
+    const sessionStartedAt = Date.now();
     // hello 与关流可能在同批中继消息中到达；ready 已 resolve 后 reject 不会再生效。
     // 不能把目标 Host 尚未就绪时已经关闭的流发布为 online。
     if (socket.destroyed) throw new Error("paired-device.stream.closed");
 
-    const send = (frame: TransportFrame): void => {
-      if (socket.destroyed || !session) return;
+    const send = (frame: TransportFrame): boolean => {
+      if (socket.destroyed || !session) return false;
       socket.write(encodeFrame(frame));
+      return true;
     };
     const portLike: MessagePortLike = {
       addEventListener: (_type, handler) => {
@@ -528,7 +541,9 @@ export async function connectPairedDevice(
         }
         // 只有真实字节数据才封装；其它未知对象与对端 Host 的处理一致，直接丢弃。
         if (message instanceof Uint8Array && session) {
-          send({ type: "data", payload: session.seal(Buffer.from(message)) });
+          const payload = Buffer.from(message);
+          if (send({ type: "data", payload: session.seal(payload) }))
+            sentBytes += payload.byteLength;
         }
       },
       start: () => undefined,
@@ -537,6 +552,14 @@ export async function connectPairedDevice(
     const protocol = new MessagePortProtocol(portLike);
     const client = new ChannelClient(protocol);
     socket.once("close", () => {
+      pairedSessionLogger.info(undefined, "paired device session byte summary", {
+        deviceId: paired.deviceId,
+        connectionId,
+        transport,
+        sentBytes,
+        receivedBytes,
+        durationMs: Date.now() - sessionStartedAt,
+      });
       // 物理连接关闭时同步终结 RPC client：未完成的请求立即拒绝，而不是永久 pending。
       client.dispose();
       protocol.disconnect();
@@ -632,7 +655,9 @@ export async function connectPairedDevice(
     if (lan) {
       try {
         return withTransport(
-          await settleWithin(openSession(lan, "lan"), LAN_HANDSHAKE_TIMEOUT_MS, () => lan?.destroy()),
+          await settleWithin(openSession(lan, "lan"), LAN_HANDSHAKE_TIMEOUT_MS, () =>
+            lan?.destroy(),
+          ),
           "lan",
         );
       } catch (error) {
@@ -648,14 +673,15 @@ export async function connectPairedDevice(
     // 指定承载：失败不降级，把该承载的原因交给调用方（切换失败时保留旧连接）。
     if (only === "lan") throw lanError ?? new Error("paired-device.lan.unavailable");
   }
+  const shouldTryP2p = !only || only === "p2p";
+  const p2pAttemptStartedAt = Date.now();
   let p2pError: unknown;
-  const p2p =
-    only && only !== "p2p"
-      ? undefined
-      : await getHostP2PService(identity).catch((error: unknown) => {
-          p2pError = error;
-          return undefined;
-        });
+  const p2p = shouldTryP2p
+    ? await getHostP2PService(identity).catch((error: unknown) => {
+        p2pError = error;
+        return undefined;
+      })
+    : undefined;
   if (p2p) {
     try {
       const connection = await p2p.connect(
@@ -665,14 +691,34 @@ export async function connectPairedDevice(
       );
       const remote = await openSession(connection.stream, "p2p");
       connection.markAuthenticated();
+      pairedSessionLogger.info(undefined, "paired device p2p attempt succeeded", {
+        deviceId: paired.deviceId,
+        durationMs: Date.now() - p2pAttemptStartedAt,
+      });
       return withTransport(remote, "p2p");
     } catch (error) {
-      if (isDeviceSessionRejectedError(error) || isPermanentPairedDeviceConnectError(error) ||
-          (error instanceof PairedDeviceP2pError && error.terminal)) throw error;
+      const terminal =
+        isDeviceSessionRejectedError(error) ||
+        isPermanentPairedDeviceConnectError(error) ||
+        (error instanceof PairedDeviceP2pError && error.terminal);
+      pairedSessionLogger.info(undefined, "paired device p2p attempt failed", {
+        deviceId: paired.deviceId,
+        durationMs: Date.now() - p2pAttemptStartedAt,
+        reason: pairedP2pAttemptFailureReason(error),
+        terminal,
+      });
+      if (terminal) throw error;
       p2pError = error;
       options.signal?.throwIfAborted();
     }
     if (only === "p2p") throw p2pError ?? new Error("paired-device.p2p.unavailable");
+  } else if (shouldTryP2p) {
+    pairedSessionLogger.info(undefined, "paired device p2p attempt failed", {
+      deviceId: paired.deviceId,
+      durationMs: Date.now() - p2pAttemptStartedAt,
+      reason: p2pError ? pairedP2pAttemptFailureReason(p2pError) : "paired-device.p2p.unavailable",
+      terminal: false,
+    });
   }
   const relay = await getHostRelayClient().catch(() => undefined);
   // 中继未配置：沿用已有失败优先级，把 LAN 原因留给调用方；没有 LAN 错误时返回 P2P 原因。
