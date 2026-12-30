@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.webkit.MimeTypeMap
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -37,6 +38,26 @@ class MainActivity : FlutterActivity() {
             } else {
                 val manager = getSystemService(ConnectivityManager::class.java)
                 result.success(manager?.let(::lanPrefixes).orEmpty())
+            }
+        }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.fenjue.mobile/session_keepalive").setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "start" -> {
+                        ContextCompat.startForegroundService(
+                            this,
+                            Intent(this, SessionKeepAliveService::class.java),
+                        )
+                        result.success(null)
+                    }
+                    "stop" -> {
+                        stopService(Intent(this, SessionKeepAliveService::class.java))
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (error: RuntimeException) {
+                result.error("session_keepalive.failed", error.message, null)
             }
         }
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.fenjue.mobile/lan_discovery").setStreamHandler(lanDiscovery)
