@@ -4,7 +4,45 @@
 // 局域网地址会变，任何一侧都不能把配对那一刻记下的地址当事实。候选来自配对码（初值）、
 // 局域网发现（手机端 NSD，`lan_discovery.dart`）与目标端在已认证会话里的地址通告。候选是否可用只由握手证明。
 
+import 'dart:io';
+
 const maxLanCandidates = 8;
+
+int? _ipv4(String host) {
+  final address = InternetAddress.tryParse(host);
+  if (address?.type != InternetAddressType.IPv4) return null;
+  return address!.rawAddress.fold<int>(0, (value, byte) => (value << 8) | byte);
+}
+
+// 桌面枚举时虚拟网卡可能排在物理网卡之前，两次 TCP 超时就会耗尽 3 秒。
+// 只调整本轮顺序，组内保留最近顺序，跨网段和 VPN 地址仍可参与握手。
+List<LanEndpoint> prioritizeLanCandidates(
+  List<LanEndpoint> candidates,
+  List<String> prefixes,
+) {
+  final networks = <({int address, int shift})>[];
+  for (final prefix in prefixes) {
+    final parts = prefix.split('/');
+    if (parts.length != 2) continue;
+    final address = _ipv4(parts.first);
+    final length = int.tryParse(parts.last);
+    if (address == null || length == null || length < 1 || length > 32) {
+      continue;
+    }
+    networks.add((address: address, shift: 32 - length));
+  }
+  if (networks.isEmpty) return candidates;
+  final local = <LanEndpoint>[];
+  final others = <LanEndpoint>[];
+  for (final endpoint in candidates) {
+    final ip = _ipv4(endpoint.host);
+    final matches =
+        ip != null &&
+        networks.any((n) => (ip >> n.shift) == (n.address >> n.shift));
+    (matches ? local : others).add(endpoint);
+  }
+  return [...local, ...others];
+}
 
 class LanEndpoint {
   final String host;

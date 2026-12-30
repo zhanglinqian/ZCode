@@ -10,6 +10,7 @@ import '../theme.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import '../paired/device_identity.dart';
 import '../paired/lan_dial.dart';
+import '../paired/lan_discovery.dart';
 import '../paired/device_p2p.dart';
 import '../paired/pairing_client.dart' show newRequestId;
 import '../paired/lan_candidates.dart';
@@ -231,10 +232,16 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
       if (generation <= _generation) return;
       _generation = generation;
       await _closeConnection();
+      final candidates = lanCandidatesOf(_peer);
+      final prefixes = candidates.length > 1
+          ? await LanDiscovery.currentPrefixes()
+          : const <String>[];
+      if (!mounted || _revoked || generation != _generation) return;
       DeviceByteStream? stream;
       // 规则见 lan_dial.dart：候选举尽或 3 秒预算用尽才转中继。
       var channel = await dialLanCandidates(
-        candidates: lanCandidatesOf(_peer),
+        candidates: candidates,
+        prefixes: prefixes,
         identity: widget.identity,
         peerId: widget.peer['deviceId'] as String,
         peerPublicKey: widget.peer['publicKey'] as String,

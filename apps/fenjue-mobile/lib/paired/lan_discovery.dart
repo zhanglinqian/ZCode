@@ -70,6 +70,19 @@ List<Map<String, dynamic>>? applyDiscovered(
 /// 发现失败（无权限、开着 VPN、非 Android 环境）只记日志——它是优化不是依赖，
 /// 地址通告仍会兜底。
 class LanDiscovery {
+  static const _networks = MethodChannel('dev.fenjue.mobile/lan_networks');
+
+  static Future<List<String>> currentPrefixes() async {
+    try {
+      return await _networks.invokeListMethod<String>('prefixes') ?? const [];
+    } on MissingPluginException {
+      return const [];
+    } on PlatformException catch (error) {
+      developer.log('LAN prefix lookup failed: ${error.code}');
+      return const [];
+    }
+  }
+
   final EventChannel channel;
   LanDiscovery({
     this.channel = const EventChannel('dev.fenjue.mobile/lan_discovery'),

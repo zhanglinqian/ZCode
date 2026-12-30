@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -30,6 +31,14 @@ class MainActivity : FlutterActivity() {
     private val signatureFlags: Int get() = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.fenjue.mobile/lan_networks").setMethodCallHandler { call, result ->
+            if (call.method != "prefixes") {
+                result.notImplemented()
+            } else {
+                val manager = getSystemService(ConnectivityManager::class.java)
+                result.success(manager?.let(::lanPrefixes).orEmpty())
+            }
+        }
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.fenjue.mobile/lan_discovery").setStreamHandler(lanDiscovery)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.fenjue.mobile/file_selector").setMethodCallHandler { call, result ->
             if (call.method != "open") {

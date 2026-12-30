@@ -13,6 +13,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:fenjue_mobile/paired/byte_stream.dart';
 import 'package:fenjue_mobile/paired/device_store.dart';
 import 'package:fenjue_mobile/paired/encrypted_stream.dart';
 import 'package:fenjue_mobile/paired/frame_codec.dart';
@@ -258,6 +259,61 @@ void main() {
         peerId: _targetId,
         peerPublicKey: _target.publicKey,
       );
+
+  const vpn = LanEndpoint('10.0.0.1', 50001);
+  const tunnel = LanEndpoint('10.1.0.1', 50001);
+  const local = LanEndpoint('192.168.51.10', 50001);
+  const other = LanEndpoint('192.168.50.11', 50002);
+  const candidates = [vpn, tunnel, local, other];
+
+  test('每次按当前前缀稳定分组，换网不改记录且保留动态端口', () {
+    expect(prioritizeLanCandidates(candidates, ['192.168.50.20/23']), [
+      local,
+      other,
+      vpn,
+      tunnel,
+    ]);
+    expect(prioritizeLanCandidates(candidates, ['192.168.50.20/24']), [
+      other,
+      vpn,
+      tunnel,
+      local,
+    ]);
+    expect(
+      prioritizeLanCandidates(candidates, ['10.1.0.2/30', '192.168.50.20/24']),
+      [tunnel, other, vpn, local],
+    );
+    expect(
+      prioritizeLanCandidates(candidates, ['bad', '::1/64', '10.2.0.1/24']),
+      candidates,
+    );
+    expect(prioritizeLanCandidates(candidates, []), candidates);
+  });
+
+  test('前两个虚拟网卡会耗尽预算，同网段第三个地址应先握手', () async {
+    final good = await _FakeTarget.bind(_target, _phoneId, _Behavior.handshake);
+    addTearDown(good.close);
+    final tried = <String>[];
+    final channel = await dialLanCandidates(
+      candidates: candidates,
+      prefixes: const ['192.168.50.20/23'],
+      identity: _phone,
+      peerId: _targetId,
+      peerPublicKey: _target.publicKey,
+      connect: (host, port) async {
+        tried.add(host);
+        if (host != local.host) {
+          await Future<void>.delayed(const Duration(milliseconds: 1500));
+          throw const SocketException('unreachable');
+        }
+        return LanByteStream.connect(good.endpoint.host, good.endpoint.port);
+      },
+    );
+    if (channel != null) await channel.close();
+    expect(tried, [local.host]);
+    expect(good.connections, 1);
+    expect(channel, isNotNull);
+  });
 
   test('候选按序尝试：握手前断开、握手超时之后，第三个候选握手成功', () async {
     final closed = await _FakeTarget.bind(
