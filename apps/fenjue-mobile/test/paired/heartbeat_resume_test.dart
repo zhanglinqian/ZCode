@@ -194,10 +194,10 @@ Future<bool> _until(bool Function() condition, {int seconds = 3}) async {
 }
 
 void main() {
-  test('没有待应答的 ping：onForeground 立即发出一个 ping，不等心跳周期', () async {
+  test('没有待应答的 ping：onNetworkChanged 立即发出一个 ping，不等心跳周期', () async {
     final (channel, target, errors, _) = await _connect();
     // 连接刚建立时周期心跳要到第 10 秒才发第一个 ping。
-    channel.onForeground();
+    channel.onNetworkChanged();
     expect(await _until(() => target.pings.length == 1, seconds: 2), isTrue);
     expect(errors, isEmpty);
     await channel.close();
@@ -208,6 +208,7 @@ void main() {
     channel.onForeground();
     expect(await _until(() => target.pings.length == 1, seconds: 2), isTrue);
     channel.onForeground();
+    channel.onNetworkChanged();
     // 给重发留出时间：不应出现第二个 ping。
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(target.pings, hasLength(1));

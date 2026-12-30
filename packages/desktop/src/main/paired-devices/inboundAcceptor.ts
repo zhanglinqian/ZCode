@@ -46,7 +46,7 @@ import type {
 } from "../../shared/paired-devices/index.js";
 
 type TransportFrame =
-  | { type: "hello"; hello: unknown }
+  | { type: "hello"; hello: unknown; waitForHost?: boolean }
   | { type: "data"; payload: string }
   | { type: "control"; state: "saturated" | "drained" }
   | { type: "pair-request"; request: unknown; code: unknown }
@@ -129,6 +129,7 @@ export function startInboundPairedDeviceAcceptor(
   let listeningPort = 0;
   // 按 deviceId 隔离并发桌面控制端，不设连接数量上限；仅同 deviceId 重连时替换旧连接。
   const desktopPeers = new Map<PairedDeviceId, ActivePeer>();
+  const candidates = new Map<PairedDeviceId, ActivePeer>();
   const mobilePeers = new Set<ActivePeer>();
   const admissionEpochs = new Map<string, number>();
   let nextSessionId = 0;
@@ -148,6 +149,7 @@ export function startInboundPairedDeviceAcceptor(
     if (desktopPeers.get(peer.deviceId) === peer) {
       desktopPeers.delete(peer.deviceId);
     }
+    if (candidates.get(peer.deviceId) === peer) candidates.delete(peer.deviceId);
     mobilePeers.delete(peer);
     if (wasAttached) {
       for (const listener of detachedListeners) {
@@ -206,7 +208,7 @@ export function startInboundPairedDeviceAcceptor(
     const sessionId = `paired-inbound-${++nextSessionId}`;
     let peer: ActivePeer | undefined;
     const handshakeTimer = setTimeout(() => {
-      if (!peer) {
+      if (!peer || candidates.get(peer.deviceId) === peer) {
         dependencies.logger.warn(
           `[paired-devices] handshake timeout session=${sessionId}`,
         );
@@ -290,9 +292,11 @@ export function startInboundPairedDeviceAcceptor(
         if (!peer) {
           if (frame.type !== "hello")
             throw new Error("paired-device.handshake.expectedHello");
-          peer = await attachPeer(frame.hello, sessionId, socket);
+          peer = await attachPeer(frame.hello, sessionId, socket, frame.waitForHost === true);
           return;
         }
+        if (candidates.get(peer.deviceId) === peer)
+          throw new Error("paired-device.handshake.expectedHello");
         if (frame.type === "control") {
           // MessagePort 的流控控制对象原样转给 Host，不解析也不改变语义。
           peer.port?.postMessage({
@@ -359,6 +363,7 @@ export function startInboundPairedDeviceAcceptor(
       rawHello: unknown,
       sessionId: string,
       socket: ByteStream,
+      waitForHost: boolean,
     ): Promise<ActivePeer> {
       const identity = await dependencies.identity();
       const hello = rawHello as { deviceId?: unknown };
@@ -451,17 +456,15 @@ export function startInboundPairedDeviceAcceptor(
         throw new Error("paired-device.stream.closed");
       }
 
-      // 根因（2026-12-08/09 真机）：此前用全局单一 active 槽位，多台桌面控制端同时保活连接
-      // 同一目标端时每 ~3 秒互相 superseded 踢下线。改为按 deviceId 隔离并发、不设上限，
-      // 仅同一 deviceId 重连就绪后替换它自己的旧连接，不同设备之间互不干扰。
-      closePeer(desktopPeers.get(deviceId), "superseded");
-
+      // 旧连接保留到候选 Host 发出初始化帧，避免端口尚未就绪就踢掉健康连接。
+      closePeer(candidates.get(deviceId), "candidate-replaced");
       const { port1, port2 } = new MessageChannelMain();
       // MessagePortMain 不会因为添加 message 监听而自动开始投递；不 start 则 Host 发来的
       // RPC 初始化消息一直排队，对端客户端也因收不到初始化而永不发请求，整条链路静默挂起。
       port1.start();
       const next: ActivePeer = { deviceId, sessionId, socket, session, port: port1 };
-      desktopPeers.set(deviceId, next);
+      candidates.set(deviceId, next);
+      peer = next;
       const attachRequestId = randomUUID();
       hostProcess.postMessage(
         {
@@ -479,7 +482,30 @@ export function startInboundPairedDeviceAcceptor(
         },
         [port2],
       );
+      const publish = () => {
+        if (next.closed || socket.destroyed || candidates.get(deviceId) !== next) return;
+        clearTimeout(handshakeTimer);
+        socket.write(encodeFrame({ type: "hello", hello: own.hello }));
+        if (socket.destroyed || next.closed) return;
+        candidates.delete(deviceId);
+        closePeer(desktopPeers.get(deviceId), "superseded");
+        desktopPeers.set(deviceId, next);
+        onAuthenticated?.();
+        dependencies.logger.info(
+          `[paired-devices] peer attached device=${deviceId} session=${sessionId} transport=${transport}`,
+        );
+        for (const listener of listeners) listener({ deviceId, sessionId });
+      };
       port1.on("message", (event) => {
+        if (candidates.get(deviceId) === next) {
+          if (!(event.data instanceof Uint8Array)) return;
+          try {
+            publish();
+          } catch (error) {
+            fail(error);
+            return;
+          }
+        }
         if (
           desktopPeers.get(deviceId) !== next ||
           next.closed ||
@@ -505,12 +531,7 @@ export function startInboundPairedDeviceAcceptor(
         }
       });
       port1.on("close", () => closePeer(next, "port-closed"));
-      clearTimeout(handshakeTimer);
-      socket.write(encodeFrame({ type: "hello", hello: own.hello })); onAuthenticated?.();
-      dependencies.logger.info(
-        `[paired-devices] peer attached device=${deviceId} session=${sessionId} transport=${transport}`,
-      );
-      for (const listener of listeners) listener({ deviceId, sessionId });
+      if (!waitForHost) publish();
       return next;
     }
 
@@ -771,6 +792,7 @@ export function startInboundPairedDeviceAcceptor(
     disconnectDevice(deviceId: string) {
       // 拒绝撤销前已开始、await后才完成的桌面/手机attachment，防止迟到连接重新发布。
       admissionEpochs.set(deviceId, (admissionEpochs.get(deviceId) ?? 0) + 1);
+      closePeer(candidates.get(deviceId as PairedDeviceId), "revoked");
       closePeer(desktopPeers.get(deviceId as PairedDeviceId), "revoked");
       for (const mobile of mobilePeers) {
         if (mobile.deviceId === deviceId) closePeer(mobile, "revoked");
@@ -784,6 +806,7 @@ export function startInboundPairedDeviceAcceptor(
         pendingPairings.delete(pairRequestId);
         pending.socket.destroy();
       }
+      for (const candidate of candidates.values()) closePeer(candidate, "acceptor-stopped");
       for (const desktop of Array.from(desktopPeers.values())) {
         closePeer(desktop, "acceptor-stopped");
       }

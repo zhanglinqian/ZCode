@@ -45,6 +45,24 @@ describe("已认证会话心跳", () => {
     vi.useRealTimers();
   });
 
+  it("换网提前心跳，在途通知合并，释放后不再探测", async () => {
+    const call = vi.fn(never);
+    const { heartbeat, onUnresponsive } = createHeartbeat(call);
+    heartbeat.start();
+    heartbeat.checkNow();
+    heartbeat.checkNow();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(call).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(TIMEOUT);
+    heartbeat.checkNow();
+    await vi.advanceTimersByTimeAsync(TIMEOUT);
+    expect(onUnresponsive).toHaveBeenCalledTimes(1);
+    heartbeat.stop();
+    heartbeat.checkNow();
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+
   it("连续两次超时无回包才判定失活，只触发一次并停止心跳", async () => {
     const call = vi.fn(never);
     const { heartbeat, onUnresponsive, onTimeout } = createHeartbeat(call);

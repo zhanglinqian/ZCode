@@ -305,6 +305,12 @@ export function createPairedSessionHeartbeat(options: PairedSessionHeartbeatOpti
       if (stopped || timer) return;
       schedule();
     },
+    checkNow(): void {
+      // 换网只提前已有定时器，探测在途时没有 timer，避免并发计入两次超时。
+      if (stopped || !timer) return;
+      clearTimeout(timer);
+      void tick();
+    },
     stop(): void {
       stopped = true;
       clearTimeout(timer);
@@ -343,10 +349,12 @@ const isFlowControl = (
  * serverInfo 在本地合成：对端是桌面 Host，没有 Core 的 /api/server-info。
  */
 /** 把成功分支的承载标在连接上，供设备列表展示（docs/paired-devices §7.1「连接方式的展示」）。 */
+type PairedConnection = ServerRemoteConnection & { checkHeartbeat: () => void };
+
 function withTransport(
-  connection: ServerRemoteConnection,
+  connection: PairedConnection,
   transport: PairedDeviceTransport,
-): ServerRemoteConnection {
+): PairedConnection {
   return { ...connection, transport };
 }
 
@@ -366,7 +374,7 @@ export async function connectPairedDevice(
     /** 只用指定承载建连，失败不降级（传输切换用）；缺省仍按 LAN → P2P → 中继逐级降级。 */
     transport?: PairedDeviceTransport;
   } = {},
-): Promise<ServerRemoteConnection> {
+): Promise<PairedConnection> {
   const paired = parsePairedDeviceServerTarget(target);
   if (!paired) throw new Error("paired-device.target.invalid");
   options.signal?.throwIfAborted();
@@ -391,7 +399,7 @@ export async function connectPairedDevice(
   const openSession = async (
     socket: ByteStream,
     transport: PairedDeviceTransport,
-  ): Promise<ServerRemoteConnection> => {
+  ): Promise<PairedConnection> => {
     socket.setNoDelay();
     const own = createDeviceSessionHandshake({
       identity,
@@ -492,7 +500,11 @@ export async function connectPairedDevice(
       rejectReady(error instanceof Error ? error : new Error(String(error)));
       socket.destroy();
     });
-    socket.write(encodeFrame({ type: "hello", hello: own.hello }));
+    socket.write(encodeFrame({
+      type: "hello",
+      hello: own.hello,
+      ...(options.transport ? { waitForHost: true } : {}),
+    }));
     await ready;
     // hello 与关流可能在同批中继消息中到达；ready 已 resolve 后 reject 不会再生效。
     // 不能把目标 Host 尚未就绪时已经关闭的流发布为 online。
@@ -584,6 +596,7 @@ export async function connectPairedDevice(
     socket.once("close", heartbeat.stop);
     heartbeat.start();
     return {
+      checkHeartbeat: heartbeat.checkNow,
       serverInfo,
       services,
       dispose() {

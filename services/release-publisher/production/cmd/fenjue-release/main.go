@@ -49,6 +49,25 @@ type signed struct {
 	Sig []byte
 }
 
+type progressFile struct {
+	Index  int    `json:"index"`
+	Path   string `json:"path"`
+	Size   int64  `json:"size"`
+	Offset int64  `json:"offset"`
+}
+
+type progressSnapshot struct {
+	Ready      bool           `json:"ready"`
+	Platform   string         `json:"platform"`
+	Version    string         `json:"version"`
+	Phase      string         `json:"phase"`
+	BytesDone  int64          `json:"bytesDone"`
+	BytesTotal int64          `json:"bytesTotal"`
+	FilesDone  int            `json:"filesDone"`
+	FilesTotal int            `json:"filesTotal"`
+	Files      []progressFile `json:"files"`
+}
+
 type config struct {
 	endpoint   *url.URL
 	client     *http.Client
@@ -150,6 +169,12 @@ func (c *config) dispatch(command string, args []string) error {
 	switch command {
 	case "stage":
 		return c.stage(args)
+	case "progress":
+		m, err := c.load(args, false)
+		if err != nil {
+			return err
+		}
+		return c.progress(m)
 	case "upload", "freeze", "seal":
 		// 同一版本的交接候选与完整候选各有一份清单；优先用完整候选，没有时回退到交接候选。
 		m, err := c.load(args, false)
@@ -203,7 +228,7 @@ func (c *config) dispatch(command string, args []string) error {
 	case "promote", "rollback":
 		return c.switchEntry(command, args)
 	}
-	return errors.New("unknown command; use stage, upload, freeze, manifest, pending, artifact, sidecar, seal, promote or rollback")
+	return errors.New("unknown command; use stage, upload, progress, freeze, manifest, pending, artifact, sidecar, seal, promote or rollback")
 }
 
 // buildManifest 从留档目录生成清单：只收录普通文件，按路径稳定排序，遇到符号链接即拒绝。
@@ -421,6 +446,63 @@ func (c *config) upload(s signed, dir string) error {
 func hashOf(raw []byte) string {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
+}
+
+// progress 只读取服务端已落盘 offset，不改动候选或上传状态。
+func (c *config) progress(s signed) error {
+	var m manifest
+	if err := json.Unmarshal(s.Raw, &m); err != nil {
+		return err
+	}
+	p := progressSnapshot{
+		Platform:   m.Platform,
+		Version:    m.Version,
+		Phase:      "staging",
+		FilesTotal: len(m.Files),
+		Files:      make([]progressFile, 0, len(m.Files)),
+	}
+	for i, file := range m.Files {
+		if file.Size < 0 || p.BytesTotal > int64(^uint64(0)>>1)-file.Size {
+			return errors.New("manifest file size is invalid")
+		}
+		p.BytesTotal += file.Size
+		p.Files = append(p.Files, progressFile{Index: i, Path: file.Path, Size: file.Size})
+	}
+	for i, file := range m.Files {
+		body, err := c.do("GET", fmt.Sprintf("/status?file=%d", i), nil, s)
+		if err != nil {
+			// stage 已在本机留档、服务端尚未建好候选时，返回可轮询状态，不视为上传错误。
+			if strings.Contains(err.Error(), "409 inactive candidate") {
+				p.Ready = false
+				p.Phase = "staging"
+				return json.NewEncoder(c.out).Encode(p)
+			}
+			return err
+		}
+		var status struct {
+			Offset *int64 `json:"offset"`
+		}
+		if err := json.Unmarshal([]byte(body), &status); err != nil {
+			return err
+		}
+		if status.Offset == nil {
+			return errors.New("server status response is missing offset")
+		}
+		if *status.Offset < 0 || *status.Offset > file.Size {
+			return fmt.Errorf("%s: server offset is outside manifest size", file.Path)
+		}
+		p.Files[i].Offset = *status.Offset
+		p.BytesDone += *status.Offset
+		if *status.Offset == file.Size {
+			p.FilesDone++
+		}
+	}
+	p.Ready = true
+	p.Phase = "uploading"
+	if p.BytesDone == p.BytesTotal {
+		p.Phase = "complete"
+	}
+	return json.NewEncoder(c.out).Encode(p)
 }
 
 func (c *config) pending() error {

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -20,6 +21,31 @@ import java.security.MessageDigest
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    private fun stopNetworkWatch() {
+        val callback = networkCallback ?: return
+        networkCallback = null
+        getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(callback)
+    }
+
+    private val networkEvents = object : EventChannel.StreamHandler {
+        override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+            if (Build.VERSION.SDK_INT < 24) return
+            stopNetworkWatch()
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    // 页面退出后的迟到事件不能触发新会话心跳。
+                    runOnUiThread { if (networkCallback === this) events.success(null) }
+                }
+            }
+            getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        }
+
+        override fun onCancel(arguments: Any?) = stopNetworkWatch()
+    }
+
     private val updateIo = Executors.newSingleThreadExecutor()
     private var pendingFileSelectorResult: MethodChannel.Result? = null
     private var fileSelectorAllowsMultiple = false
@@ -32,6 +58,7 @@ class MainActivity : FlutterActivity() {
     private val signatureFlags: Int get() = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.fenjue.mobile/default_network").setStreamHandler(networkEvents)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.fenjue.mobile/lan_networks").setMethodCallHandler { call, result ->
             if (call.method != "prefixes") {
                 result.notImplemented()
@@ -173,6 +200,7 @@ class MainActivity : FlutterActivity() {
         pendingFileSelectorResult?.success(emptyList<String>())
         pendingFileSelectorResult = null
         fileSelectorAllowsMultiple = false
+        stopNetworkWatch()
         lanDiscovery.close()
         updateIo.shutdown()
         super.onDestroy()
