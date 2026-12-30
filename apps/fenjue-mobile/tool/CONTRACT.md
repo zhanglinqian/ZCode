@@ -34,6 +34,8 @@
 
 `FENJUE_E2E_FAILOVER_ONLY=1`与relay-only互斥：ZP2保留LAN入口，手机使用内置WSS，目标配置同一中继；驱动中的FENJUE_E2E_RELAY_URL仅配置隔离桌面并校验与手机内置值一致。network/drop在此模式持续保留47319双向阻断，Dart场景不提前restore；必须在确认LAN仍不可达时恢复首页并执行任务/审批，Root驱动finally清除规则。
 
+`FENJUE_E2E_ATTACHMENT_ONLY=1`只跑paired Composer附件验收：完成真实Android配对与任务页后打开系统文件选择器，人工选择一张照片和一个普通文件；Dart E2E必须确认WebView收到两种File、上传完成后才允许发送，目标会话出现回复与两个附件名。仅对47319隔离桌面运行；测试后runner按既有finally撤销本轮临时配对。
+
 ## Android 增量发布
 
 `mobile_update_release.mjs <已签名APK> <不可变平台URL/> <输出目录>`先用Android build-tools验证APK签名并提取包名/版本，再生成gear32-v1分块清单与Ed25519签名；私钥仅从本机私有文件读取，不写入产物。输出签名包含`signatures/<清单摘要>.sig`，发布时先追加该文件，最后原子切换latest.json，禁止清理历史签名/APK。

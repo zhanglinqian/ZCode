@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +12,15 @@ async function stagingRoot(): Promise<string> {
   const path = await mkdtemp(join(tmpdir(), "zcode-attachment-registry-test-"));
   temporaryDirectories.push(path);
   return path;
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 afterEach(async () => {
@@ -213,3 +222,67 @@ describe("AttachmentUploadRegistry hard bounds", () => {
     await registry.close();
   });
 });
+
+describe("AttachmentUploadRegistry 跨进程 staging 目录清理", () => {
+  // 回归背景（2026-12-30 真机踩坑）：旧实现只按目录 mtime 清理其他 process-* 目录，
+  // 长期空闲但存活的 CLI 会话目录被新 CLI 进程误删，旧会话再发附件报 ENOENT。
+  // 修复：目录内写 pid 标记，清理前确认属主进程已退出。
+  it("存活进程的 staging 目录即使超过 TTL 也不被新进程清理，且可继续正常上传", async () => {
+    const root = await stagingRoot();
+    const now = 1_000_000;
+    // 用当前测试进程充当“另一个存活 CLI”，其目录 mtime 设为远超 TTL。
+    const liveDir = join(root, "process-424242-live");
+    await mkdir(liveDir, { recursive: true });
+    await writeFile(join(liveDir, "pid"), String(process.pid), "utf8");
+    const staleTime = new Date(now - PROTOCOL_V4_LIMITS.attachmentUploadTtlMs - 60_000);
+    await utimes(liveDir, staleTime, staleTime);
+
+    const put = vi.fn(async () => ({ ref: "zcode-artifact://live-kept" }));
+    const registry = new AttachmentUploadRegistry({ now: () => now, stagingRootDir: root, putSessionAttachment: put });
+    // 触发一次上传以等待构造期 prepareStagingDirectory 完成并驱动清理。
+    const params = begin(Buffer.from("kept"));
+    await registry.begin(params);
+
+    await expect(pathExists(liveDir)).resolves.toBe(true);
+
+    await registry.chunk({
+      ...params,
+      chunkIndex: 0,
+      dataBase64: Buffer.from("kept").toString("base64"),
+    });
+    await expect(registry.commit({
+      connectionId: params.connectionId,
+      sessionId: params.sessionId,
+      uploadId: params.uploadId,
+    })).resolves.toEqual({ ref: "zcode-artifact://live-kept" });
+    await registry.close();
+  });
+
+  it("已退出进程且超 TTL 的 staging 目录被清理；无 pid 标记的历史目录沿用 TTL 清理", async () => {
+    const { spawnSync } = await import("node:child_process");
+    const exited = spawnSync(process.execPath, ["-e", "process.exit(0)"]);
+    if (exited.status !== 0 || !exited.pid) throw new Error(`无法取得已退出的测试子进程 pid`);
+    const deadPid = exited.pid;
+    const root = await stagingRoot();
+    const now = 1_000_000;
+    const staleTime = new Date(now - PROTOCOL_V4_LIMITS.attachmentUploadTtlMs - 60_000);
+
+    const deadDir = join(root, "process-424243-dead");
+    await mkdir(deadDir, { recursive: true });
+    await writeFile(join(deadDir, "pid"), String(deadPid), "utf8");
+    const legacyDir = join(root, "process-424244-legacy");
+    await mkdir(legacyDir, { recursive: true });
+    await utimes(deadDir, staleTime, staleTime);
+    await utimes(legacyDir, staleTime, staleTime);
+
+    const put = vi.fn(async () => ({ ref: "zcode-artifact://sweep" }));
+    const registry = new AttachmentUploadRegistry({ now: () => now, stagingRootDir: root, putSessionAttachment: put });
+    const params = begin(Buffer.from("x"));
+    await registry.begin(params);
+    await registry.close();
+
+    await expect(pathExists(deadDir)).resolves.toBe(false);
+    await expect(pathExists(legacyDir)).resolves.toBe(false);
+  });
+});
+

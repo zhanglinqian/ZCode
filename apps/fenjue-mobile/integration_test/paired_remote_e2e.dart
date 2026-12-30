@@ -21,7 +21,10 @@ void main() {
   const networkOnly = bool.fromEnvironment('FENJUE_E2E_NETWORK_ONLY');
   const revokeOnly = bool.fromEnvironment('FENJUE_E2E_REVOKE_ONLY');
   const relayOnly = bool.fromEnvironment('FENJUE_E2E_RELAY_ONLY');
-  final scenario = failoverOnly
+  const attachmentOnly = bool.fromEnvironment('FENJUE_E2E_ATTACHMENT_ONLY');
+  final scenario = attachmentOnly
+      ? 'Android paired composer photo and file attachments'
+      : failoverOnly
       ? 'Android LAN to WSS failover task send and approval'
       : reconcileOnly
       ? 'Android accepted input with lost ACK and snapshot reconciliation'
@@ -37,9 +40,9 @@ void main() {
   testWidgets('${relayOnly ? 'WSS relay: ' : ''}$scenario', (tester) async {
     const code = String.fromEnvironment('FENJUE_E2E_PAIRING_CODE');
     expect(
-      code.startsWith('ZP2-'),
-      isTrue,
-      reason: 'Provide isolated pairing code',
+      () => PairingCode.parse(code),
+      returnsNormally,
+      reason: 'Provide a valid isolated ZP2 or ZP3 pairing code',
     );
     app.main();
     Future<void> waitFor(bool Function() ready, int seconds) async {
@@ -548,6 +551,125 @@ void main() {
       'true',
       reason: 'Old recovery must not supersede explicit draft navigation',
     );
+    if (attachmentOnly) {
+      await controller.runJavaScript('''
+        (() => {
+          const input = document.querySelector('input[type="file"]');
+          const button = document.querySelector('button[data-testid="chat-attachment-button"]');
+          if (!input || !button) throw Error('Composer attachment picker missing');
+          window.__androidSelectedFiles = null;
+          input.addEventListener('change', () => {
+            window.__androidSelectedFiles = [...input.files].map(file => ({
+              name: file.name,
+              type: file.type,
+              size: file.size,
+            }));
+          }, { once: true });
+          button.click();
+        })();
+      ''');
+      debugPrint(
+        'ANDROID_E2E_ATTACHMENT_PICKER: select one image and one ordinary file in the Android system picker',
+      );
+      final pickerDeadline = DateTime.now().add(const Duration(minutes: 3));
+      var pickerPaused = false;
+      while (!pickerPaused && DateTime.now().isBefore(pickerDeadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        final state = WidgetsBinding.instance.lifecycleState;
+        pickerPaused =
+            state == AppLifecycleState.paused ||
+            state == AppLifecycleState.hidden;
+      }
+      expect(
+        pickerPaused,
+        isTrue,
+        reason: 'Android system picker must take foreground from Flutter',
+      );
+      var pickerResumed = false;
+      while (!pickerResumed && DateTime.now().isBefore(pickerDeadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        pickerResumed =
+            WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+      }
+      expect(
+        pickerResumed,
+        isTrue,
+        reason: 'Flutter must resume after the Android system picker closes',
+      );
+      var selectedFilesReady = false;
+      while (!selectedFilesReady && DateTime.now().isBefore(pickerDeadline)) {
+        await tester.pump();
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        selectedFilesReady =
+            (await controller.runJavaScriptReturningResult('''
+              (() => {
+                const files = window.__androidSelectedFiles;
+                return Array.isArray(files) && files.length === 2 &&
+                  files.every(file => file.size > 0 && file.name) &&
+                  files.some(file => file.type.startsWith('image/')) &&
+                  files.some(file => !file.type.startsWith('image/'));
+              })()
+            ''')).toString() ==
+            'true';
+      }
+      expect(
+        selectedFilesReady,
+        isTrue,
+        reason:
+            'System picker must return one image and one ordinary file to WebView',
+      );
+      await controller.runJavaScript('''
+        const editor = document.querySelector('[data-testid="v4-composer-input"]');
+        editor.focus();
+        document.execCommand('insertText', false, 'E2E_FENJUE_MOBILE_SEND');
+      ''');
+      final sendDeadline = DateTime.now().add(const Duration(minutes: 3));
+      var canSendAttachments = false;
+      while (!canSendAttachments && DateTime.now().isBefore(sendDeadline)) {
+        await tester.pump();
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        canSendAttachments =
+            (await controller.runJavaScriptReturningResult(
+              '!!document.querySelector("[data-testid=v4-composer-send]:not(:disabled)")',
+            )).toString() ==
+            'true';
+      }
+      expect(
+        canSendAttachments,
+        isTrue,
+        reason: 'Both paired attachments must finish uploading before send',
+      );
+      await controller.runJavaScript(
+        'document.querySelector("[data-testid=v4-composer-send]").click()',
+      );
+      final replyDeadline = DateTime.now().add(const Duration(seconds: 90));
+      var sentWithAttachments = false;
+      while (!sentWithAttachments && DateTime.now().isBefore(replyDeadline)) {
+        await tester.pump();
+        await Future<void>.delayed(const Duration(seconds: 1));
+        sentWithAttachments =
+            (await controller.runJavaScriptReturningResult('''
+              (() => {
+                const body = document.body.innerText;
+                const files = window.__androidSelectedFiles ?? [];
+                return body.includes('E2E_FENJUE_MOBILE_REPLY') &&
+                  files.length === 2 && files.every(file => body.includes(file.name));
+              })()
+            ''')).toString() ==
+            'true';
+      }
+      expect(
+        sentWithAttachments,
+        isTrue,
+        reason:
+            'Target response and both sent attachment names must appear in the session',
+      );
+      debugPrint(
+        'ANDROID_E2E_ATTACHMENTS: image and ordinary file sent successfully',
+      );
+      return;
+    }
+
     await controller.runJavaScript('''
       const editor = document.querySelector('[data-testid="v4-composer-input"]');
       editor.focus();

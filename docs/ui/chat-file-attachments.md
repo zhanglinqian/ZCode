@@ -132,8 +132,33 @@ cache/path；受支持 MIME 的真实 IO 或 durable artifact 故障仍在 provi
 - 状态不只依赖颜色，必须提供本地化的 `aria-label` / `role=status|alert`。
 - V4 的文件 drop 由整个对话 pane 根节点唯一接管：时间线、空态、状态区和 composer 都处于同一 drop surface；主输入框不再重复注册文件 drop。桌面新建任务的轻量标题栏在窗口级 drag 状态激活后显示临时 drop mask，并接到主草稿 composer。这一结构与旧版 `ChatView` 一致。
 - 工作区文件树的 `WORKSPACE_FILE_DRAG_MIME` 不作为上传附件，而是插入工作区文件 mention；操作系统文件才进入附件预传队列。该语义与旧版 `ChatView` 一致。
-- 手机 Web 没有系统文件拖拽/选择器入口；本次只复用 V4 composer 的 renderer 本地 drop 路由，不新增 runtime、host、relay 或 `web-remote-replayable` 传输语义。
-- 编辑已发送 query 或排队消息时（composer 编辑态，见 [Composer 编辑态](composer-edit-mode.md)），附件能力与普通 composer 完全一致：
+- Android Flutter paired WebView 的系统文件选择回调代码已接入；`content://` 到 WebView File、照片/普通文件到目标 CLI 的运行时闭环尚未验收。移动端选择合同见下方「Android Flutter paired WebView 文件选择」及 [Flutter Android 实施方案](../mobile/flutter-android-implementation.md)。复用 V4 composer renderer 与现有 paired 字节上传，不新增 runtime、host、relay 或 `web-remote-replayable` 传输语义。
+### Android Flutter paired WebView 文件选择
+
+`RemoteSessionPage` 注册 `setOnShowFileSelector`，由 `MainActivity` 通过 Android `ACTION_OPEN_DOCUMENT` 系统选择器返回临时授权的 `content://` URI。选择能力属于 WebView/Flutter/Android 的本地边界，不改变共享 composer 的附件所有权；代码已实现，照片/普通文件真实发送 E2E 尚未运行。
+
+```text
+用户点击现有附件按钮
+  -> V4 composer 的 <input type="file" multiple>
+  -> AndroidWebViewController.setOnShowFileSelector
+  -> Android 系统照片/文件选择器
+  -> Flutter 原样返回所选 content:// URI
+  -> WebView 提供 File[] 给 composer
+  -> composer 按 workspaceIdentity + composer scope 持有附件状态
+  -> attachmentSessionId 就绪后按目标 workspace 路由上传
+  -> paired-device: attachmentPut(purpose="paired-composer")
+  -> 目标 CLI 校验分块与 SHA-256，commit 为 session artifact
+  -> 消息只携带目标端返回的 AttachmentRef
+```
+
+- `mobile:<controllerId>` 只用于手机控制端的 composer 草稿等身份隔离；附件上传目标由目标端 `workspaceIdentity` 与 `attachmentSessionId` 决定。paired-device 上传不要求 `remoteSessionId`，等待 session 的附件必须能在 `attachmentSessionId` 就绪后转入队列。
+- Android 选择器按 WebView 的 `FileSelectorParams` 支持单选/多选和取消；不给应用申请全盘存储或媒体读取权限。`content://` URI 仅作为当前 WebView 选择结果，不写入 AttachmentRef、不传给目标端作路径。当前 input 未声明 `capture`，直接调用相机拍照不属于此选择合同。
+- Web Composer 是附件草稿、上传状态、重试和发送门禁的唯一所有者；Flutter 只接管系统选择器回调与页面生命周期，不能复制上传队列或缓存第二份附件状态。
+- 页面销毁或选择请求失效后丢弃迟到的 URI 并完成回调；普通连接代际重建不应清掉仍由 composer 持有的已选择 `File`。取消不创建附件，读取失败/超限/上传失败保持明确失败态并阻止发送。
+- paired 字节上传继续遵守单件 100 MiB、384 KiB decoded chunks、单个 V4 physical request ≤1 MiB 和 CLI staging 上限；32 MiB native bridge 排队限额保持原值。不能把目标端接收成功前的控制端 URI 标成 ready。
+- 移动端回归必须从 Android WebView 实际打开系统选择器开始，确认照片与普通文件到达目标 session artifact 并可作为消息附件使用；只用 DOM `setInputFiles` 或 CLI 上传测试不能替代该端到端证据。
+
+编辑已发送 query 或排队消息时（composer 编辑态，见 [Composer 编辑态](composer-edit-mode.md)），附件能力与普通 composer 完全一致：
   可删除既有附件，也可选择、拖入、粘贴新增附件，长粘贴同样转为文本附件。既有附件是 session-owned ref，不重新上传。
 - Excel/表格软件复制单元格时，系统剪贴板可能同时暴露 `text/plain`、Excel HTML 和合成
   `image/png`。普通 composer 检测到 Excel HTML 标记或制表符分隔文本时必须优先走文本：

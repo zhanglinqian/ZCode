@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { appendFile, mkdir, readFile, readdir, rm, stat, utimes } from "node:fs/promises";
+import { appendFile, mkdir, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
@@ -100,6 +100,30 @@ function chunkLimitFor(params: V4AttachmentBeginParams): number {
   return params.purpose === "paired-composer"
     ? PROTOCOL_V4_LIMITS.pairedComposerAttachmentUploadMaxChunks
     : PROTOCOL_V4_LIMITS.attachmentUploadMaxChunks;
+}
+
+/** 进程 staging 目录内的属主 pid 标记文件名。 */
+const PROCESS_PID_FILE_NAME = "pid";
+
+/** 读取其他进程 staging 目录的属主 pid；标记缺失或内容非法时返回 null。 */
+async function readStaleOwnerPid(dir: string): Promise<number | null> {
+  const raw = await readFile(join(dir, PROCESS_PID_FILE_NAME), "utf8").catch(() => null);
+  if (raw === null) return null;
+  const pid = Number.parseInt(raw.trim(), 10);
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+}
+
+/**
+ * 探测属主进程是否存活。kill(pid, 0) 无副作用：
+ * ESRCH = 进程已退出；EPERM = 存在但无权限（同样视为存活）。
+ */
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
 }
 
 /**
@@ -342,6 +366,10 @@ export class AttachmentUploadRegistry {
   private async prepareStagingDirectory(): Promise<void> {
     await mkdir(this.stagingRootDir, { recursive: true });
     await mkdir(this.processStagingDir, { recursive: true });
+    // 进程内写 pid 标记：目录清理方据此判断属主进程是否存活。
+    // 背景（2026-12-30 真机踩坑）：清理只看目录 mtime，长期空闲但存活的 CLI 会话目录
+    // 被新启动的 CLI 进程误删，旧会话再发附件时报 ENOENT（attachmentBeginV4 失败）。
+    await writeFile(join(this.processStagingDir, PROCESS_PID_FILE_NAME), String(process.pid), "utf8");
     const now = this.options.now();
     const entries = await readdir(this.stagingRootDir, { withFileTypes: true });
     for (const entry of entries) {
@@ -350,9 +378,16 @@ export class AttachmentUploadRegistry {
       }
       const stalePath = join(this.stagingRootDir, entry.name);
       const info = await stat(stalePath).catch(() => null);
-      if (info && now - info.mtimeMs >= PROTOCOL_V4_LIMITS.attachmentUploadTtlMs) {
-        await rm(stalePath, { recursive: true, force: true });
+      if (!info || now - info.mtimeMs < PROTOCOL_V4_LIMITS.attachmentUploadTtlMs) {
+        continue;
       }
+      // 属主进程仍存活（含无权限探测到 EPERM 的情形）时绝不删除；
+      // 只有 pid 标记缺失（历史目录）或进程已退出才按 TTL 清理。
+      const ownerPid = await readStaleOwnerPid(stalePath);
+      if (ownerPid !== null && isProcessAlive(ownerPid)) {
+        continue;
+      }
+      await rm(stalePath, { recursive: true, force: true });
     }
   }
 
