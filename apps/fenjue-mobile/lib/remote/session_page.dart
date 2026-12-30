@@ -49,6 +49,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
   RelayTransport? _relay;
   StreamSubscription<Map<String, dynamic>>? _relayEvents;
   bool _revoked = false;
+  StreamSubscription<dynamic>? _networkEvents;
   EncryptedDeviceStream? _channel;
   StreamSubscription<Uint8List>? _incoming;
   Future<void> _commands = Future.value();
@@ -72,6 +73,16 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _networkEvents = const EventChannel('dev.fenjue.mobile/default_network')
+        .receiveBroadcastStream()
+        .listen(
+          (_) {
+            if (mounted && !_revoked) _channel?.onNetworkChanged();
+          },
+          onError: (Object error) {
+            developer.log('Default network watch unavailable', error: error);
+          },
+        );
     unawaited(_initialize());
   }
 
@@ -452,6 +463,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    unawaited(_networkEvents?.cancel());
     unawaited(_closeConnection());
     unawaited(_stopKeepAlive());
     super.dispose();

@@ -298,6 +298,7 @@ interface HostRemoteConnectionCapabilities {
 
 // 配对设备当前这条物理连接的承载，按远程项目主机 ID 索引。只供 readConnectionStates 做展示投影
 // （docs/paired-devices §7.1「连接方式的展示」）：连接建立时记入、断开即删除，不落盘。
+const pairedResumeListeners = new Set<() => void>();
 const pairedConnectionTransport = new Map<string, PairedDeviceTransport>();
 
 let activeRemoteMediaRequests = 0;
@@ -2142,9 +2143,15 @@ async function createWindowRemoteConnectionHandle(params: {
   let pairedReconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let pairedRetryCancel: (() => void) | undefined;
   // 配对网络自愈的接口签名轮询（见配对分支内启动）；handle 释放时清理。
+  let onPairedResume: (() => void) | undefined;
   let pairedNetworkWatch: ReturnType<typeof setInterval> | undefined;
   // 配对连接在线期间的承载周期探测（见配对分支内启动）；handle 释放时清理。
   let pairedTransportProbeWatch: ReturnType<typeof setInterval> | undefined;
+  const stopPairedWatches = () => {
+    if (onPairedResume) pairedResumeListeners.delete(onPairedResume);
+    clearInterval(pairedNetworkWatch);
+    clearInterval(pairedTransportProbeWatch);
+  };
   let projectSubscription: { dispose(): void } | undefined;
   const detachOwnSourceSettings = () => {
     const sourceId = connection?.serverInfo.serverId;
@@ -2200,6 +2207,8 @@ async function createWindowRemoteConnectionHandle(params: {
         let transportSwitchInFlight: Promise<void> | undefined;
         let transportSwitchPreviousGeneration: number | undefined;
         let transportSwitchPreviousClosed = false;
+        let checkHeartbeat: (() => void) | undefined;
+        let networkRevision = 0;
         let transportProbeInFlight = false;
         let currentTransportProbeFailures = 0;
         let activePairedConnectionGeneration = 0;
@@ -2270,6 +2279,7 @@ async function createWindowRemoteConnectionHandle(params: {
               closedBeforeCommit ? "paired-device.stream.closed" : "远程连接已取消",
             );
           }
+          checkHeartbeat = connected.checkHeartbeat;
           activePairedConnectionGeneration = generation;
           currentTransportProbeFailures = 0;
           pairedConnected = true;
@@ -2380,6 +2390,21 @@ async function createWindowRemoteConnectionHandle(params: {
             .sort()
             .join("|");
         pairedNetworkSignature = describePairedNetwork();
+        // 开盖时新旧网络可能分配相同地址，不能只等接口签名改变。
+        const recheckNetwork = () => {
+          if (disposed || params.signal.aborted) return;
+          networkRevision++;
+          currentTransportProbeFailures = 0;
+          pairedRetryCancel?.();
+          if (!pairedConnected) return;
+          checkHeartbeat?.();
+          void probePairedTransports();
+        };
+        onPairedResume = () => {
+          pairedNetworkSignature = describePairedNetwork();
+          recheckNetwork();
+        };
+        pairedResumeListeners.add(onPairedResume);
         pairedNetworkWatch = setInterval(() => {
           if (disposed || params.signal.aborted) return;
           const signature = describePairedNetwork();
@@ -2388,20 +2413,19 @@ async function createWindowRemoteConnectionHandle(params: {
           logger.info("paired device network interfaces changed, waking reconnect loop", {
             target: pairedDevice.deviceId,
           });
-          // 只结束 waitForPairedRetry 的退避睡眠；循环仍在跑（reconnectInFlight 持有）时
-          // 下一轮 attach 自然使用新网络，无需重建循环。
-          pairedRetryCancel?.();
+          recheckNetwork();
         }, 10_000);
         pairedNetworkWatch.unref?.();
 
         // 周期探测与传输切换（docs/paired-devices §4「周期探测与切换」）：连接在线时每 5 分钟对三种承载
-        // 各做一次只探测不 attach 的往返测量，按 transportPolicy 选期望承载；与当前不同且本窗口 Host
+        // 各做一次只探测不 attach 的往返测量，按 transportPolicy 选期望承载；与当前不同且目标工作区
         // 没有运行中的任务时切换（切换是一次会话换代，避免打断任务）；当前承载连续两轮探测失败视为
         // 僵死，立即走退避重连的完整瀑布。探测错误只是测量结果，不进入永久错误判定。
         const probePairedTransports = async (): Promise<void> => {
           if (transportProbeInFlight || disposed || params.signal.aborted || !pairedConnected)
             return;
           transportProbeInFlight = true;
+          const revision = networkRevision;
           const probeGeneration = activePairedConnectionGeneration;
           try {
             const hostId = remoteProjectHostIdForTarget(pairedTarget, undefined);
@@ -2419,6 +2443,7 @@ async function createWindowRemoteConnectionHandle(params: {
             if (
               disposed ||
               params.signal.aborted ||
+              revision !== networkRevision ||
               probeGeneration !== activePairedConnectionGeneration
             ) return;
             probes = [...includeUnmeasuredCurrentP2p(current, probes)];
@@ -2463,6 +2488,8 @@ async function createWindowRemoteConnectionHandle(params: {
             });
           } finally {
             transportProbeInFlight = false;
+            // 探测期间多次换网，只补测最后一个网络。
+            if (revision !== networkRevision) void probePairedTransports();
           }
         };
 
@@ -2476,13 +2503,49 @@ async function createWindowRemoteConnectionHandle(params: {
             !pairedConnected ||
             expectedGeneration !== activePairedConnectionGeneration
           ) return;
-          if (activeV4SessionCount + legacyRuntimeTaskCount > 0) {
-            logger.info("paired device transport switch deferred: tasks running", {
-              target: pairedDevice.deviceId,
-              desired,
-            });
-            return;
+          // 本窗口的本地任务与目标无关。只用本连接工作区投影减少打断，不能用它阻止故障重连。
+          const revision = networkRevision;
+          const boundSessions = () => windowRemoteConnectionRegistry.listSessions().filter(
+            (item) => item.target.kind === "server" &&
+              parsePairedDeviceServerTarget(item.target)?.deviceId === pairedDevice.deviceId,
+          );
+          const sessions = boundSessions();
+          for (const item of sessions) {
+            if (item.state !== "online" || !item.workspacePath) return;
+            let tasks: string[];
+            try {
+              tasks = await connection.services.zcodeTaskService.listActiveTaskIds({
+                workspacePath: item.workspacePath,
+                workspaceIdentity: item.workspaceIdentity,
+              });
+            } catch (error) {
+              // 无法确认目标工作区空闲时保守推迟主动切换；故障恢复不受影响。
+              logger.warn("paired device transport switch deferred: task query failed", {
+                target: pairedDevice.deviceId,
+                desired,
+                error: error instanceof Error ? error.message : String(error),
+              });
+              return;
+            }
+            if (tasks.length > 0) {
+              logger.info("paired device transport switch deferred: target tasks running", {
+                target: pairedDevice.deviceId,
+                desired,
+              });
+              return;
+            }
           }
+          const latest = boundSessions();
+          if (
+            disposed || params.signal.aborted || !pairedConnected ||
+            revision !== networkRevision || expectedGeneration !== activePairedConnectionGeneration ||
+            latest.length !== sessions.length || latest.some((item, index) => {
+              const before = sessions[index];
+              return !before || item.remoteSessionId !== before.remoteSessionId ||
+                item.generation !== before.generation || item.state !== before.state ||
+                item.workspaceIdentity !== before.workspaceIdentity || item.workspacePath !== before.workspacePath;
+            })
+          ) return;
           transportSwitchPreviousGeneration = activePairedConnectionGeneration;
           transportSwitchInFlight = (async () => {
             // 先试建新连接。旧连接可能被目标端先 superseded；其 onClose 在切换 owner 内记为
@@ -2585,6 +2648,8 @@ async function createWindowRemoteConnectionHandle(params: {
           },
         });
     } catch (error) {
+      // 首连失败时还没有可释放的 handle，必须在这里解除窗口唤醒监听和定时器。
+      stopPairedWatches();
       topicResourceRelay.dispose();
       throw error;
     }
@@ -2832,8 +2897,7 @@ async function createWindowRemoteConnectionHandle(params: {
       managerReconnectSubscription?.dispose();
       projectSubscription?.dispose();
       if (pairedReconnectTimer) clearTimeout(pairedReconnectTimer);
-      clearInterval(pairedNetworkWatch);
-      clearInterval(pairedTransportProbeWatch);
+      stopPairedWatches();
       pairedRetryCancel?.();
       resourceTelemetry?.dispose();
       await disposeHostRemoteConnection(connection);
@@ -4270,6 +4334,11 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
         }
       })(),
     );
+    return;
+  }
+
+  if (msg.type === HostMessageTypes.PairedSystemResumed) {
+    for (const listener of pairedResumeListeners) listener();
     return;
   }
 

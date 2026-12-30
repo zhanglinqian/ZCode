@@ -1731,7 +1731,12 @@ app
   .then(() =>
     powerMonitor.on(
       "resume",
-      () => void webRemoteControlManager.refreshNotifications(),
+      () => {
+        void webRemoteControlManager.refreshNotifications();
+        for (const child of windowHostProcessMap.values()) {
+          child.postMessage({ type: HostMessageTypes.PairedSystemResumed });
+        }
+      },
     ),
   );
 app.on("will-quit", () => webRemoteControlManager.disposeNotifications());

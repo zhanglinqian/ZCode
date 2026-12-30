@@ -143,6 +143,7 @@ interface ConnectedTestPeer {
 }
 
 async function connectDesktopPeer(params: {
+  waitForHost?: boolean;
   acceptor: ReturnType<typeof startInboundPairedDeviceAcceptor>;
   clientIdentity: PairedDeviceIdentity;
   targetIdentity: PairedDeviceIdentity;
@@ -199,7 +200,7 @@ async function connectDesktopPeer(params: {
   clientStream.once("close", () => {
     if (!session) rejectHandshake(new Error("closed-before-handshake"));
   });
-  clientStream.write(encodeFrame({ type: "hello", hello: own.hello }));
+  clientStream.write(encodeFrame({ type: "hello", hello: own.hello, waitForHost: params.waitForHost }));
   await handshakeDone;
 
   return {
@@ -438,6 +439,17 @@ describe("配对设备多端并发互联", () => {
         targetIdentity: target,
       });
 
+      // 候选端口在 Host 初始化之前关闭，不应打断 A1。
+      const failed = connectDesktopPeer({
+        acceptor, clientIdentity: devA, targetIdentity: target, waitForHost: true,
+      });
+      const rejected = expect(failed).rejects.toThrow();
+      await waitFor(() => portsByDevice.get(devA.deviceId)?.length === 2);
+      portsByDevice.get(devA.deviceId)![1]!.close();
+      await rejected;
+      expect(peerA1.stream.destroyed).toBe(false);
+      portsByDevice.get(devA.deviceId)!.pop();
+
       // A 重连：仅 A1 被替换关闭，A2 与 B 保持在线
       const peerA2 = await connectDesktopPeer({
         acceptor,
@@ -470,6 +482,63 @@ describe("配对设备多端并发互联", () => {
       // 撤销竞态下目标端现在回传拒绝原因（handshake.revoked），发起端带原因失败
       await expect(inFlightConnect).rejects.toThrow("handshake-rejected:revoked");
       expect(peerB.stream.destroyed).toBe(false);
+    } finally {
+      await acceptor.stop();
+    }
+  });
+
+  it("主动切换候选等目标 Host 首帧才发布，等待期间保留旧连接；撤销会清理候选", async () => {
+    const target = makeTestIdentity("ROG-9");
+    const devA = makeTestIdentity("MacBook");
+    const records = new Map([[devA.deviceId, toRecord(devA)]]);
+    const portsByDevice = new Map<string, FakeMessagePort[]>();
+    const hostProcess = {
+      postMessage(msg: { scope?: { deviceId?: string } }, ports?: FakeMessagePort[]) {
+        const deviceId = msg.scope?.deviceId ?? "unknown";
+        const port = ports?.[0];
+        if (!port) return;
+        port.start();
+        const list = portsByDevice.get(deviceId) ?? [];
+        list.push(port);
+        portsByDevice.set(deviceId, list);
+      },
+    } as unknown as UtilityProcess;
+    const acceptor = startInboundPairedDeviceAcceptor({
+      identity: async () => target,
+      resolvePeerRecord: async (id) => records.get(id),
+      isPairingTokenValid: async () => false,
+      getPrimaryHostProcess: () => hostProcess,
+      logger: { info: () => {}, warn: () => {} },
+    });
+
+    try {
+      const peer1 = await connectDesktopPeer({ acceptor, clientIdentity: devA, targetIdentity: target });
+      let candidateSettled = false;
+      const candidatePromise = connectDesktopPeer({
+        acceptor, clientIdentity: devA, targetIdentity: target, waitForHost: true,
+      }).finally(() => { candidateSettled = true; });
+      await waitFor(() => portsByDevice.get(devA.deviceId)?.length === 2);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(candidateSettled).toBe(false);
+      expect(peer1.stream.destroyed).toBe(false);
+
+      const ports = portsByDevice.get(devA.deviceId)!;
+      ports[1]!.postMessage(Uint8Array.from(Buffer.from("host-init", "utf8")));
+      const peer2 = await candidatePromise;
+      await waitFor(() => peer1.stream.destroyed);
+      expect(peer2.stream.destroyed).toBe(false);
+      expect(peer2.receivedFromHost).toContain("host-init");
+      expect(ports[0]?.closed).toBe(true);
+      expect(ports[1]?.closed).toBe(false);
+
+      const revokedCandidate = connectDesktopPeer({
+        acceptor, clientIdentity: devA, targetIdentity: target, waitForHost: true,
+      });
+      const rejected = expect(revokedCandidate).rejects.toThrow("closed-before-handshake");
+      await waitFor(() => portsByDevice.get(devA.deviceId)?.length === 3);
+      acceptor.disconnectDevice(devA.deviceId);
+      await rejected;
+      await waitFor(() => peer2.stream.destroyed && ports[2]!.closed);
     } finally {
       await acceptor.stop();
     }

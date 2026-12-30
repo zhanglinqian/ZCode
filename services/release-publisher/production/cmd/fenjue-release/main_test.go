@@ -6,7 +6,9 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -157,6 +159,134 @@ func TestClientWindowsSigningRoundTrip(t *testing.T) {
 	if err := builder.dispatch("promote", []string{"-expected", "none", "windows-x64", "1"}); err == nil || !strings.Contains(err.Error(), "403") {
 		t.Fatalf("uploader promoted a release: %v", err)
 	}
+}
+
+func TestClientProgressReportsPersistedOffsets(t *testing.T) {
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	root, web := t.TempDir(), filepath.Join(t.TempDir(), "www")
+	s := publisher.Service{Root: root, Web: web, Key: priv.Public().(ed25519.PublicKey),
+		Identities: map[string][]string{"builder": {"linux-x64"}},
+	}
+	server := httptest.NewTLSServer(&s)
+	defer server.Close()
+	u, _ := url.Parse(server.URL)
+	c := &config{endpoint: u, releaseKey: priv, state: filepath.Join(t.TempDir(), "state"), out: &bytes.Buffer{},
+		client: &http.Client{Transport: &testTransport{identity: "builder", base: server.Client().Transport}}}
+	call := func(args ...string) string {
+		t.Helper()
+		out := &bytes.Buffer{}
+		c.out = out
+		if err := c.dispatch(args[0], args[1:]); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		return out.String()
+	}
+
+	release := filepath.Join(t.TempDir(), "release")
+	installer := bytes.Repeat([]byte("a"), (5<<20)+123)
+	writeFile(t, filepath.Join(release, "app.zip"), installer)
+	writeFile(t, filepath.Join(release, "latest.yml"), []byte("version: 1\n"))
+	call("stage", "linux-x64", "1", release)
+	signedManifest, err := c.load([]string{"linux-x64", "1"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persisted := int64(2 << 20)
+	if _, err := c.do("PUT", "/upload?file=0&offset=0", installer[:persisted], signedManifest); err != nil {
+		t.Fatal(err)
+	}
+
+	var first progressSnapshot
+	if err := json.Unmarshal([]byte(call("progress", "linux-x64", "1")), &first); err != nil {
+		t.Fatal(err)
+	}
+	wantTotal := int64(len(installer) + len("version: 1\n"))
+	if !first.Ready || first.Phase != "uploading" || first.BytesDone != persisted || first.BytesTotal != wantTotal || first.FilesDone != 0 {
+		t.Fatalf("unexpected partial progress %#v", first)
+	}
+	if len(first.Files) != 2 || first.Files[0].Offset != persisted || first.Files[1].Offset != 0 {
+		t.Fatalf("unexpected per-file progress %#v", first)
+	}
+
+	call("upload", "linux-x64", "1", release)
+	var complete progressSnapshot
+	if err := json.Unmarshal([]byte(call("progress", "linux-x64", "1")), &complete); err != nil {
+		t.Fatal(err)
+	}
+	if !complete.Ready || complete.Phase != "complete" || complete.BytesDone != wantTotal || complete.BytesTotal != wantTotal || complete.FilesDone != 2 {
+		t.Fatalf("unexpected complete progress %#v", complete)
+	}
+}
+
+func TestClientProgressHandlesStagingAndInvalidResponses(t *testing.T) {
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	root, web := t.TempDir(), filepath.Join(t.TempDir(), "www")
+	s := publisher.Service{Root: root, Web: web, Key: priv.Public().(ed25519.PublicKey),
+		Identities: map[string][]string{"builder": {"linux-x64"}},
+	}
+	server := httptest.NewTLSServer(&s)
+	defer server.Close()
+	u, _ := url.Parse(server.URL)
+	c := &config{endpoint: u, releaseKey: priv, state: filepath.Join(t.TempDir(), "state"), out: &bytes.Buffer{},
+		client: &http.Client{Transport: &testTransport{identity: "builder", base: server.Client().Transport}}}
+	release := filepath.Join(t.TempDir(), "release")
+	writeFile(t, filepath.Join(release, "app.zip"), []byte("zip"))
+	if err := c.stage([]string{"linux-x64", "1", release}); err != nil {
+		t.Fatal(err)
+	}
+
+	transport := &fixedProgressStatusTransport{}
+	c.client.Transport = transport
+	callProgress := func() (progressSnapshot, error) {
+		t.Helper()
+		out := &bytes.Buffer{}
+		c.out = out
+		err := c.dispatch("progress", []string{"linux-x64", "1"})
+		var snapshot progressSnapshot
+		if err == nil {
+			err = json.Unmarshal(out.Bytes(), &snapshot)
+		}
+		return snapshot, err
+	}
+
+	transport.statusCode, transport.body = http.StatusConflict, "inactive candidate"
+	staging, err := callProgress()
+	if err != nil || staging.Ready || staging.Phase != "staging" {
+		t.Fatalf("inactive candidate was not reported as staging: %#v %v", staging, err)
+	}
+
+	transport.statusCode, transport.body = http.StatusOK, `{"offset":4}`
+	if _, err := callProgress(); err == nil || !strings.Contains(err.Error(), "outside manifest size") {
+		t.Fatalf("out-of-range offset was accepted: %v", err)
+	}
+	transport.statusCode, transport.body = http.StatusOK, `{"offset":-1}`
+	if _, err := callProgress(); err == nil || !strings.Contains(err.Error(), "outside manifest size") {
+		t.Fatalf("negative offset was accepted: %v", err)
+	}
+	transport.statusCode, transport.body = http.StatusOK, `{}`
+	if _, err := callProgress(); err == nil || !strings.Contains(err.Error(), "missing offset") {
+		t.Fatalf("missing offset was reported as zero progress: %v", err)
+	}
+
+	transport.statusCode, transport.body = http.StatusBadGateway, "status unavailable"
+	if _, err := callProgress(); err == nil || !strings.Contains(err.Error(), "502") {
+		t.Fatalf("server error was hidden: %v", err)
+	}
+}
+
+type fixedProgressStatusTransport struct {
+	statusCode int
+	body       string
+}
+
+func (t *fixedProgressStatusTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: t.statusCode,
+		Status:     fmt.Sprintf("%d %s", t.statusCode, http.StatusText(t.statusCode)),
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(t.body)),
+		Request:    r,
+	}, nil
 }
 
 func TestBuildManifestRejectsLinks(t *testing.T) {

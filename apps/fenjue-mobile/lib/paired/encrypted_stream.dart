@@ -205,6 +205,13 @@ class EncryptedDeviceStream {
   /// ping 一致，否则按非法应答关闭连接——若在这里换一个新 nonce，后台前那个 ping 迟到的
   /// pong 会把还活着的连接判死。刷新计时同时消除了「刚好在 ping 未应答时切后台，恢复后
   /// 第一拍按后台前的时间戳立刻判死」的边界。
+  // 网络波动可能连续回调，不能像前台恢复那样反复刷新超时时间。
+  void onNetworkChanged() {
+    if (_heartbeat != null && _pendingHeartbeatNonce == null) {
+      _heartbeatTick(Random.secure());
+    }
+  }
+
   void onForeground() {
     // 心跳在握手完成后才启动；握手未完成时不发送，避免把未就绪当成失败。
     if (_heartbeat == null) return;
