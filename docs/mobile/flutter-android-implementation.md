@@ -91,7 +91,7 @@ JS Bridge v1 只允许 connect/disconnect/send 与 ready/frame/closed/error 事�
 
 ## 移动生命周期与安全
 
-连接地址：局域网地址是候选不是事实。`PairedDeviceStore` 的记录带 `lanCandidates`（按最近排序，最多 8 条；局域网配对成功写入初值，兼写 `lanEndpoint`）。会话按序逐个尝试，每个候选用「1.5 秒内完成握手」判据，局域网总预算 3 秒，候选举尽或超预算走内置 WSS。握手完成后目标端发来 `paired-device-session-endpoints`，原生层（`session_page.dart`）拦截并只更新该记录的地址字段（`PairedDeviceStore.refreshLanCandidates`），不转给 WebView。候选表在 `lan_candidates.dart`，按序尝试在 `lan_dial.dart`。手机端的 mDNS 发现见下节。规则见 docs/paired-devices/README.md §4。
+连接地址：局域网地址是候选不是事实。`PairedDeviceStore` 的记录带 `lanCandidates`（按最近排序，最多 8 条；局域网配对成功写入初值，兼写 `lanEndpoint`）。会话每次连接或重连读取 Android 当前非 VPN 的 Wi-Fi/以太网 IPv4 前缀，同网段候选优先，两组各自保持原序，前缀不可用时按原序逐个尝试，排序不写回设备记录，每个候选用「1.5 秒内完成握手」判据，局域网总预算 3 秒，候选举尽或超预算转 P2P，不可用再走中继。握手完成后目标端发来 `paired-device-session-endpoints`，原生层（`session_page.dart`）拦截并只更新该记录的地址字段（`PairedDeviceStore.refreshLanCandidates`），不转给 WebView。候选表在 `lan_candidates.dart`，按序尝试在 `lan_dial.dart`。手机端的 mDNS 发现见下节。规则见 docs/paired-devices/README.md §4。
 Android前台恢复先判断当前transport代际，必要时重建并恢复Web订阅。进后台不承诺永久在线；前台服务仅提供用户可见的保活，遵守系统限制。恢复不能重复提交命令。手机撤销、桌面撤销、App清数据/重装需要重新配对。
 
 生产用WSS/TLS；手机中继地址由源码内置，配对页不提供地址配置，不读取旧偏好中的relayUrl，也不依赖构建参数注入。新安装及已有LAN配对升级后均使用同一内置公网中继。桌面凭据不下发；能力按手机attachment白名单裁决。模型等配置写入须明确目标设备，不能落到控制端本机。
@@ -616,3 +616,40 @@ OnePlus 真机通过独立 codexvalidation 包与临时桌面目标验证；不�
 3. 覆盖多选、取消、读取失败、超过 100 MiB 拒绝、上传中断与页面关闭；取消不产生附件，失败不允许带未 ready ref 发送，旧页面的迟到选择结果不进入新页面。
 4. 先选择附件再让 `attachmentSessionId` 就绪：paired 目标即使 `remoteSessionId` 为空也从 `waitingSession` 进入上传队列，最终只提交一次。
 5. 按既有 Android integration E2E 真实配对和隔离桌面验收；若系统选择器无法被 Flutter integration_test 稳定驱动，使用设备脚本/人工可重复操作补足 picker 步骤，但仍要由目标端会话与 artifact 证据确认上传闭环。
+
+## Android WebView 输入法不弹出排查记录（2026-12-30）
+
+现象：`0.1.31+39`（4.2.10-a.7）在 M511CD（HyperOS）上点击会话页 Composer 有光标但微信输入法不弹出；用户反馈 a.6 正常。
+
+### 结论（已对照闭环）
+
+**不是 a.7 回归。** 在 OnePlus 5（Android 15、AOSP WebView 148、微信输入法 3.3.0）上用同条件对照：
+
+| 包 | WebView Composer 点击（微信输入法） | 结果 |
+|---|---|---|
+| a.6（`.a6` debug 包，`0.1.30+38` 源码） | 新建任务页 Composer | `ImeTracker onCancelled`（`PHASE_WM_POST_LAYOUT_NOTIFY_CONTROLS_CHANGED` / `PHASE_CLIENT_APPLY_ANIMATION`），`mInputShown=true` 但无键盘 |
+| a.7（正式 `0.1.31+39`） | 同一页面同一坐标 | 完全相同的 `onCancelled` 与卡死态 |
+| a.7 / a.6 + AOSP LatinIME | 同上 | 键盘正常弹出 |
+| 微信输入法 + 系统设置搜索框（同机同时刻） | 原生 EditText | 键盘正常弹出 |
+
+M511CD 与 OnePlus 的微信输入法版本均为 3.3.0。故障态下微信输入法的 IME 窗口 `mGivenContentInsets=[0,1845]`（只报 75px、触控区为空），即它对我们 WebView 编辑器画了一个空键盘；IMMS 因此认为「键盘已显示」，后续点击同一已聚焦编辑器不再发起新的显示请求。
+
+Flutter 配对页输入框：a.6/a.7 在 OnePlus 上均正常弹出。
+
+### 已核实的边界
+
+- 静态对比 `b8d73f594..dc46fa5d`：移动端仅 `MainActivity.kt` 文件选择器通道、`session_page.dart` 的 `setOnShowFileSelector`、主题/GFButton；Web 端仅 `useComposerAttachments.ts` 6 行；清单、`windowSoftInputMode=adjustResize`、webview 插件版本/sha256 均未变。
+- M511CD 上微信输入法在稳定态（首页 Composer、收起再点、Home 后热启动再点）曾正常弹出，故障态与恢复态交替出现；用户实际触发那一次的 logcat 未抓到。HyperOS 另有 `showImePostLayout aborted ... isDrawn:false, imeLayeringTarget: SnapshotStartingWindow` 的中止路径，属于窗口过渡期的另一种进入方式。
+- 这是微信输入法与 WebView 编辑器的兼容问题（LatinIME、搜狗均正常），不是焚诀代码回归。
+
+### 再次复现时的取证步骤（不要先重启 App）
+
+1. `adb shell dumpsys input_method > ime.txt`，看 `mInputShown`/`mImeWindowVis`/`mServedView`。
+2. `adb logcat -d | grep -aE 'ImeTracker|showImePostLayout|performShow'`，找 `aborted`/`onFailed`/`onCancelled` 及 phase。
+3. `adb shell dumpsys window windows | grep -A14 'InputMethod'`，看 IME 窗口 `mGivenContentInsets`/`isVisible`。
+4. 记录触发前动作与当前输入法；对照同一输入法在系统设置搜索框是否正常。
+
+### 临时恢复与候选处理
+
+- 临时恢复：收起键盘（返回键）后重新点击；或切换到其它输入法。
+- 候选（未实施，需用户确认）：向微信输入法侧反馈；App 侧可试验调整 Composer 的 `inputmode`/`autocapitalize`/`spellcheck` 属性以改变 WebView 上报的 `EditorInfo`，观察微信输入法是否恢复绘制。禁止用延时重试或放宽校验掩盖。

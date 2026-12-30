@@ -191,7 +191,7 @@ Composer File / 用户打开文件的受限 source
 
   **实现落点（一期）**：目标端 [mobileSessionEndpoints.ts](../../packages/desktop/src/main/paired-devices/mobileSessionEndpoints.ts)（`inboundAcceptor` 在手机会话握手后调用；`peer attached` 日志带 `transport=lan|p2p|relay`）；手机端 `lan_candidates.dart`（候选表与合并规则）、`lan_dial.dart`（按序尝试与预算）、`session_page.dart`（拦截通告）、`device_store.dart`（`refreshLanCandidates`，只改地址字段）、`lan_discovery.dart` 与 Kotlin `LanDiscoveryChannel.kt`（手机端 mDNS 发现，规则见 §7.1「手机端发现」）。**桌面拨号侧未改**，仍只试发现刷新的那一个 `lanEndpoint`；候选遍历与总预算目前只有手机端实现。测试：桌面 `mobileSessionEndpoints.test.ts`、黄金样例 `sessionEndpoints` 段（TypeScript 与 Dart 合同测试各断言自己的一侧；Go 中继不读这一段）、手机 `lan_candidates_test.dart`。**真机端到端未验**（需要 Mac 与手机都装新版）：预期第一次 `transport=relay`、第二次 `transport=lan`。
 - **局域网「可用」的判据是对端握手，不是 TCP 连接成功**（2026-12-06）：Clash TUN 一类的本地虚拟网卡会就地应答连接请求，对端不可达时 `connect` 仍然成功，之后代理才关闭连接。所以 LAN TCP 建好后必须在 1.5 秒内收到对端 hello 才认定可用；此前关闭、出错或超时就销毁并进入 P2P 尝试。P2P 不可用时才进入 relay；中继也不可用时抛中继侧错误。握手完成后的断开仍按 §7.3 的退避重连处理。
-- **手机端（`apps/fenjue-mobile`）同一判据并按 LAN→P2P→relay 选择**：LAN 候选仍使用 1.5 秒握手判据与 3 秒总预算；候选失败后走 5 秒 P2P attempt，再走一次 relay。LAN/P2P 收到签名、身份、产品、role 或 `hello-reject` 错误均直接报错，不换路。局域网配对仍按原规则：申请发出后一个字节都没收到连接就断开，视为局域网不可达，回落中继配对；收到过字节之后的断开仍按配对失败处理。
+- **手机端（`apps/fenjue-mobile`）同一判据并按 LAN→P2P→relay 选择**：每次连接或重连，Android 通过 `dev.fenjue.mobile/lan_networks` 的 `prefixes` 返回当前非 VPN Wi-Fi/以太网 IPv4 CIDR 列表。手机仅在本轮优先尝试同网段地址，两组内部保持原序，读取失败或无匹配时沿用原序，不改候选存储。验收时两个不可达虚拟地址在前、同网段地址在第三位，应先握手第三个地址；换网后重新计算。LAN 候选仍使用 1.5 秒握手判据与 3 秒总预算；候选失败后走 5 秒 P2P attempt，再走一次 relay。LAN/P2P 收到签名、身份、产品、role 或 `hello-reject` 错误均直接报错，不换路。局域网配对仍按原规则：申请发出后一个字节都没收到连接就断开，视为局域网不可达，回落中继配对；收到过字节之后的断开仍按配对失败处理。
 - 目标端必须有运行中的主窗口（Host 随窗口存在）；关窗后不可控。
 
 ### 4.1 v4 握手在配对连接上的归属（`trusted-host-relay`）
