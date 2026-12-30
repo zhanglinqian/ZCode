@@ -155,6 +155,15 @@ try {
   const relayOnly = process.env.FENJUE_E2E_RELAY_ONLY === "1";
   const failoverOnly = process.env.FENJUE_E2E_FAILOVER_ONLY === "1";
   const reconcileOnly = process.env.FENJUE_E2E_RECONCILE_ONLY === "1";
+  const attachmentOnly = process.env.FENJUE_E2E_ATTACHMENT_ONLY === "1";
+  if (
+    attachmentOnly &&
+    (relayOnly || failoverOnly || reconcileOnly || process.env.FENJUE_E2E_NETWORK_ONLY === "1" ||
+      process.env.FENJUE_E2E_REVOKE_ONLY === "1" || process.env.FENJUE_E2E_STORAGE_ONLY === "1" ||
+      process.env.FENJUE_E2E_STABILITY_ONLY === "1")
+  ) {
+    throw Error("Attachment E2E must run as a standalone scenario");
+  }
   if ((reconcileOnly || failoverOnly) && relayOnly)
     throw Error("Reconciliation and failover cases must begin on isolated LAN");
   const relayUrl = process.env.FENJUE_E2E_RELAY_URL?.trim() ?? "";
@@ -211,6 +220,7 @@ try {
       FENJUE_E2E_RECONCILE_ONLY: reconcileOnly,
       FENJUE_E2E_FAILOVER_ONLY: failoverOnly,
       FENJUE_E2E_STORAGE_ONLY: process.env.FENJUE_E2E_STORAGE_ONLY === "1",
+      FENJUE_E2E_ATTACHMENT_ONLY: attachmentOnly,
     }),
     {
       mode: 0o600,

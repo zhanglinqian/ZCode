@@ -8,6 +8,7 @@ Android原生控制端，配对与远程会话仍由既有Host/runtime负责；�
 - 设备列表的承载图标只反映最近一次会话实际使用的通道（会话页回调），不根据候选地址推测，不写入设备记录。
 - `update/controller.dart`是本进程检查、下载与安装请求的唯一状态所有者；页面只投影状态，不把缓存文件当成已安装事实。打开预览更新时并行检查 stable 和 preview，按高于已安装 `versionCode` 的最高候选选择；同版本 stable 优先。
 - `update/platform.dart`通过专属MethodChannel读取PackageManager事实；Kotlin以后台IO校验私有缓存路径、目标包名、递增版本和当前签名证书，再在主线程调起系统授权或安装器。
+- `remote/session_page.dart`只在 Android WebView 会话注册 file selector callback；`dev.fenjue.mobile/file_selector` MethodChannel 由 `MainActivity` 打开 Android 系统文件选择器并返回临时授权的 `content://` URI。选择结果只回到当前 WebView，不持久化、不转成目标端路径，不增加全盘存储/媒体权限；取消返回空列表，页面释放后迟到结果不得投递。附件上传状态仍由 Web Composer 持有，目标 artifact 仍由目标 CLI 持有。
 - `update/manifest.dart`对每路原始清单分别验Ed25519签名后才解析；签名按原始清单SHA256寻址，发布中途不会混配。下载地址限同源，禁止重定向。
 - `update/downloader.dart`仅从已安装APK复用摘要相同的gear32-v1块，所有网络内容受长度、块摘要及最终整包摘要约束；失败最多完整回退一次，完整下载流式落盘，不更改配对目录。
 - 用户确认的系统安装才改变安装版本；Flutter控制器不持有跨重启安装成功状态，不静默安装。

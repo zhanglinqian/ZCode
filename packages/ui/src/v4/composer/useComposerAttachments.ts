@@ -716,8 +716,12 @@ export function useComposerAttachments(
 
   useEffect(() => {
     const current = readComposerAttachmentScope(scopeKey);
+    const target = { remoteSessionId, workspaceIdentity };
+    // 配对字节上传只依赖目标 sessionId；误等 remoteSessionId 会让先选附件永久停在 waitingSession。
     const remoteTargetReady =
-      !isRemoteAttachmentTarget({ remoteSessionId, workspaceIdentity }) || Boolean(remoteSessionId);
+      !isRemoteAttachmentTarget(target) ||
+      isPairedByteUploadTarget(target) ||
+      Boolean(remoteSessionId);
     if (attachmentSessionId && remoteTargetReady) {
       for (const item of current) {
         if (item.uploadStatus === "waitingSession") {

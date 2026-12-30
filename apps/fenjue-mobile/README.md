@@ -63,6 +63,8 @@ Android控制端权限收口实施中：配对身份显式签名`clientRole=cont
 
 `FENJUE_E2E_STABILITY_ONLY=1`保持WSS首页十分钟后执行恢复、任务与审批；paused状态不等待Flutter绘制帧，resumed后才pump。`FENJUE_E2E_RECONCILE_ONLY=1`为LAN单向丢包后的输入接收结果对账，先启动新版合成夹具并确保本次userdebug模拟器的adbd已root；不要在真实设备或生产配置运行。
 
+`FENJUE_E2E_ATTACHMENT_ONLY=1`跑 Android paired Composer 附件验收；先在模拟器 Downloads/Pictures 放一张照片和一个普通文件，再运行 `pnpm exec tsx apps/fenjue-mobile/tool/run_android_e2e.mts`，系统选择器出现后多选两项。测试确认 WebView File、目标上传就绪、发送回复与消息附件名；只连47319隔离桌面。
+
 ## 应用内增量更新
 
 0.1.5 起，设备目录右上角“应用更新”会检查自建发布服务，按内容分块复用已安装APK，仅下载变化块；完整摘要校验后调用系统安装器。同包名、同签名覆盖安装保留配对数据，旧版需先完整覆盖安装一次获得更新器。Android要求用户授权本应用安装来源并确认更新。

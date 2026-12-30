@@ -597,3 +597,22 @@ OnePlus 真机通过独立 codexvalidation 包与临时桌面目标验证；不�
 ## UI 视觉统一（getwidget 7.0.2）
 
 移动端按一源客户端 `documents/UI视觉统一与卡片优化.md` 的同一套规范收口样式：`lib/theme.dart` 定义浅灰页面底 `0xFFF6F7F9`、无描边白卡（圆角 14、`elevation 1`、柔和阴影、`surfaceTintColor: transparent`、`margin: zero`）、AppBar 白底 `elevation 0` 标题 20 w700、输入框白底圆角 14 聚焦主色 1.5、Chip 半透明主色底圆角 8 字号 11 w600、SnackBar floating 圆角 14；主按钮/次按钮用 `GFButton` pills（`GFSize.SMALL`、`blockButton`），提示卡用琥珀浅底（`alpha 0.08` 描边 `alpha 0.25`）。间距：卡片间 10、区块间 20。配对页表单与已配对设备各落一张 Card；集成测试 `paired_remote_e2e` 改为按 `Key('pair-submit')` 等待按钮可用。验证：`flutter analyze --no-pub` 0 问题、`flutter test --no-pub` 43 项通过；真机截图未复核。
+
+## Android paired WebView Composer 文件选择（设计合同）
+
+根因（本次改动前）：Flutter 会话页未注册 WebView file chooser，附件按钮触发网页 `<input type="file">` 后 Android WebView 返回空文件列表。现有 `image_picker` 仍仅用于扫码页，不把其缓存路径当作 Composer 文件来源。本次已接入 WebView callback 与系统选择器，但实际照片/普通文件到目标 CLI 的闭环尚未验收。
+
+- Flutter WebView 会话页注册 `AndroidWebViewController.setOnShowFileSelector`；`webview_flutter_android 4.14.1` 已在 `pubspec.yaml` 显式声明，沿用 `webview_flutter` 原先间接解析的锁定版本，未升级或增加新的 resolved package。
+- 文件选择由 Android 系统照片/文件选择器完成；原生 `MainActivity` 通过独立 MethodChannel 发起选择并返回 `content://` URI。按 `FileSelectorParams` 保留 accept types、multiple 与取消语义；只使用系统临时授权，不加全盘存储/媒体读取权限。
+- Flutter 只负责选择器请求和 WebView 生命周期。composer renderer 仍是附件状态、上传进度、重试和发送门禁的唯一所有者；目标 CLI 仍是 checksum 校验、artifact commit 与 `AttachmentRef` 的唯一事实源。
+- 选择完成后 WebView 取得 `File`，composer 依据目标 `workspaceIdentity` 与 `attachmentSessionId` 上传。`mobile:<controllerId>` 只作为控制端草稿隔离身份；paired-device 目标走现有 `attachmentPut(purpose: "paired-composer")`，不要求 `remoteSessionId`，绝不把 `content://` URI 当成目标端路径。若 paired 附件在 session ID 出现前进入 `waitingSession`，session ID 到达后必须能排队上传，即使没有 `remoteSessionId`。
+- 文件按既有 384 KiB decoded chunks 上传，physical request ≤1 MiB，单件 ≤100 MiB，目标 CLI staging/commit 规则不变；native bridge 32 MiB 队列上限不放宽。文件或连接异常由现有 composer 上传状态呈现；WebView 页面释放后迟到的 picker 结果丢弃，连接换代不能伪造或提前提交附件引用。
+- 本轮覆盖图库已有照片与系统选择器可提供的普通文件；现有 input 没有 `capture`，不承诺点附件直接打开相机。
+
+### Android Composer 附件验收
+
+1. Android API 设备从真实 Composer 附件按钮打开系统选择器，选择一张图库照片与一份普通文件；WebView 的 `input.files` 含对应文件，未申请全盘存储/媒体读取权限。
+2. 目标为 paired-device workspace 时，两个文件都通过 `paired-composer` 上传；目标 CLI 校验并 commit session artifact，发送消息携带 CLI 返回的 ref，Agent 在目标 session 能读取普通文件且图片按既有媒体规则呈现。
+3. 覆盖多选、取消、读取失败、超过 100 MiB 拒绝、上传中断与页面关闭；取消不产生附件，失败不允许带未 ready ref 发送，旧页面的迟到选择结果不进入新页面。
+4. 先选择附件再让 `attachmentSessionId` 就绪：paired 目标即使 `remoteSessionId` 为空也从 `waitingSession` 进入上传队列，最终只提交一次。
+5. 按既有 Android integration E2E 真实配对和隔离桌面验收；若系统选择器无法被 Flutter integration_test 稳定驱动，使用设备脚本/人工可重复操作补足 picker 步骤，但仍要由目标端会话与 artifact 证据确认上传闭环。

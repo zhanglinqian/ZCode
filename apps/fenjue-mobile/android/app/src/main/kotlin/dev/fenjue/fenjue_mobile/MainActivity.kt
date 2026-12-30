@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -18,12 +19,61 @@ import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     private val updateIo = Executors.newSingleThreadExecutor()
+    private var pendingFileSelectorResult: MethodChannel.Result? = null
+    private var fileSelectorAllowsMultiple = false
+    private companion object {
+        const val FILE_SELECTOR_REQUEST_CODE = 7701
+    }
+
     // 手机端局域网发现（docs/paired-devices/README.md §7.1「手机端发现」）：Dart 开始监听即发现。
     private val lanDiscovery by lazy { LanDiscoveryChannel(applicationContext) }
     private val signatureFlags: Int get() = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.fenjue.mobile/lan_discovery").setStreamHandler(lanDiscovery)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.fenjue.mobile/file_selector").setMethodCallHandler { call, result ->
+            if (call.method != "open") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            if (pendingFileSelectorResult != null) {
+                result.error("file_selector_busy", "A file selection is already active", null)
+                return@setMethodCallHandler
+            }
+            val arguments = call.arguments as? Map<*, *> ?: emptyMap<Any, Any>()
+            val rawAcceptTypes = (arguments["acceptTypes"] as? List<*>)
+                .orEmpty()
+                .filterIsInstance<String>()
+                .flatMap { it.split(',') }
+                .map(String::trim)
+                .filter(String::isNotEmpty)
+            val acceptTypes = rawAcceptTypes.mapNotNull(::resolveFileSelectorMimeType).distinct()
+            if (rawAcceptTypes.isNotEmpty() && acceptTypes.isEmpty()) {
+                result.error("file_selector_type_unsupported", "No supported file type was requested", null)
+                return@setMethodCallHandler
+            }
+            val allowMultiple = arguments["allowMultiple"] == true
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = when {
+                    acceptTypes.isEmpty() -> "*/*"
+                    acceptTypes.size == 1 -> acceptTypes.single()
+                    else -> "*/*"
+                }
+                if (acceptTypes.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, acceptTypes.toTypedArray())
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple)
+            }
+            pendingFileSelectorResult = result
+            fileSelectorAllowsMultiple = allowMultiple
+            try {
+                // ACTION_OPEN_DOCUMENT 由系统授予临时 content URI 读取权，不需要应用申请全盘存储权限。
+                startActivityForResult(intent, FILE_SELECTOR_REQUEST_CODE)
+            } catch (error: Exception) {
+                pendingFileSelectorResult = null
+                fileSelectorAllowsMultiple = false
+                result.error("file_selector_open_failed", error.message, null)
+            }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.fenjue.mobile/updates").setMethodCallHandler { call, result ->
             updateIo.execute {
                 try {
@@ -62,11 +112,59 @@ class MainActivity : FlutterActivity() {
             }
         }
     }
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != FILE_SELECTOR_REQUEST_CODE) return
+        val pending = pendingFileSelectorResult ?: return
+        pendingFileSelectorResult = null
+        val allowMultiple = fileSelectorAllowsMultiple
+        fileSelectorAllowsMultiple = false
+        if (resultCode != RESULT_OK || data == null) {
+            pending.success(emptyList<String>())
+            return
+        }
+
+        val selected = linkedSetOf<Uri>()
+        data.clipData?.let { clipData ->
+            for (index in 0 until clipData.itemCount) {
+                selected += clipData.getItemAt(index).uri
+            }
+        }
+        data.data?.let(selected::add)
+        if (selected.any { it.scheme != "content" }) {
+            pending.error("file_selector_invalid_uri", "The system picker returned an unsupported URI", null)
+            return
+        }
+        val result = if (allowMultiple) selected.toList() else selected.take(1)
+        pending.success(result.map(Uri::toString))
+    }
+
+    override fun onDestroy() {
+        pendingFileSelectorResult?.success(emptyList<String>())
+        pendingFileSelectorResult = null
+        fileSelectorAllowsMultiple = false
+        lanDiscovery.close()
+        updateIo.shutdown()
+        super.onDestroy()
+    }
+
+    private fun resolveFileSelectorMimeType(value: String): String? {
+        val normalized = value.trim().lowercase()
+        if (normalized.isEmpty()) return null
+        val mimeParts = normalized.split('/')
+        val validMimeType = mimeParts.size == 2 &&
+            mimeParts.all { it == "*" || it.matches(Regex("[a-z0-9!#$&^_.+-]+")) } &&
+            (mimeParts[0] != "*" || mimeParts[1] == "*")
+        if (validMimeType) return normalized
+        val extension = normalized.removePrefix("*.").removePrefix(".")
+        if (!extension.matches(Regex("[a-z0-9]+"))) return null
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+    }
+
     private fun code(info: PackageInfo): Long = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
     private fun certificates(info: PackageInfo): List<String> {
         val signatures = if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners else info.signatures
         require(!signatures.isNullOrEmpty()) { "APK has no signing certificate" }
         return signatures.map { MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).joinToString("") { b -> "%02x".format(b.toInt() and 255) } }.sorted()
     }
-    override fun onDestroy() { lanDiscovery.close(); updateIo.shutdown(); super.onDestroy() }
 }

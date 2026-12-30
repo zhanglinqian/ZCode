@@ -1,8 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:developer' as developer;
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'local_web_assets.dart';
 import 'transport_icon.dart';
 import '../theme.dart';
@@ -58,6 +59,9 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
   /// 对端记录的会话内副本：收到地址通告后立即更新，同一次会话里重连也能用上新地址。
   late Map<String, dynamic> _peer = widget.peer;
   final String _bridgeKey = newRequestId() + newRequestId();
+  static const _fileSelectorChannel = MethodChannel(
+    'dev.fenjue.mobile/file_selector',
+  );
   String? _error;
 
   @override
@@ -65,6 +69,33 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(_initialize());
+  }
+
+  Future<List<String>> _showFileSelector(FileSelectorParams params) async {
+    if (!mounted || _revoked || params.mode == FileSelectorMode.save) {
+      return const [];
+    }
+
+    try {
+      final uris = await _fileSelectorChannel.invokeListMethod<String>('open', {
+        'acceptTypes': params.acceptTypes,
+        'allowMultiple': params.mode == FileSelectorMode.openMultiple,
+      });
+      if (!mounted || _revoked) return const [];
+      final selected = uris ?? const <String>[];
+      if (selected.any((value) => Uri.tryParse(value)?.scheme != 'content')) {
+        developer.log('Android file selector returned a non-content URI');
+        return const [];
+      }
+      return selected;
+    } catch (error, stackTrace) {
+      developer.log(
+        'Android file selector failed',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      return const [];
+    }
   }
 
   @override
@@ -102,6 +133,11 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
           },
         ),
       );
+      final platformController = _controller.platform;
+      if (platformController is AndroidWebViewController) {
+        // 未接管 Android file chooser 时 WebView 会回空列表，Composer 永远拿不到 File。
+        await platformController.setOnShowFileSelector(_showFileSelector);
+      }
       await _controller.addJavaScriptChannel(
         'FenJueNative',
         onMessageReceived: (message) {
