@@ -38,6 +38,7 @@ Future<EncryptedDeviceStream?> dialLanCandidates({
         identity: identity,
         peerId: peerId,
         peerPublicKey: peerPublicKey,
+        transport: 'lan',
         handshakeTimeout: const Duration(milliseconds: 1500),
       );
       developer.log('paired-device transport=lan endpoint=$candidate');

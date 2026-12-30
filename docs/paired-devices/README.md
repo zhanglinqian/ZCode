@@ -174,6 +174,7 @@ Composer File / 用户打开文件的受限 source
 - **握手拒绝回传原因**（2026-12-20，方案 §8.4 D1）：目标端在回出自己 `hello` **之前**校验发起端 hello，失败时先写一帧 `{ type: "hello-reject", reason }` 再半关闭（`end()`，让帧先发出去），不再直接 `destroy()`。`reason` 是封闭枚举（`notPaired` / `revoked` / `productMismatch` / `badSignature` / `identityMismatch` / `malformed` / `unsupportedProtocol`），定义在 [packages/shared/src/paired-devices/session.ts](../../packages/shared/src/paired-devices/session.ts) 的 `deviceSessionHelloRejectFrameSchema`，三端共用。发起端据此抛 `paired-device.handshake.rejected.<reason>`，属于永久错误，**不换路**（对端可达且已明确拒绝，经中继到的是同一台设备），重连循环随即按终态上报。**不签名**：这条帧只让发起端放弃，不赋予任何权限，伪造它的最坏后果等同于掐断流；未认证帧只用于「放弃」，发起端收到后必须关流并失败。只回传这七类「重试结果恒定」的拒绝，目标 Host 不可用等内部错误仍直接关流。**兼容**：旧发起端把拒绝帧当未知帧类型，走既有的「期望 hello」分支，行为与此前一致；旧目标端不发拒绝帧，新发起端照旧等超时。两端可分别升级（隔离实例实测，见 §8）。
 - **多设备并发互联（2026-12-09）**：目标端不设已配对设备的并发连接数量上限。不同 `deviceId` 的桌面控制端（v1）各自持有独立的 `MessagePort` 与 Host `paired-device` attachment（独立的 `ChannelServer`、`connectionScope` 与 `PairedDeviceWorkspaceIdentityMapper`），并发访问互不挤占、互不影响；仅**同一 `deviceId`** 重连（如断网恢复或切承载）握手就绪后，以 `reason=superseded` 替换该设备自己的旧连接。手机控制端（v2，`mobilePeers`）继续独立无上限并发，与桌面控制端互不占用槽位。目标 Host 的 `onProjectDisplayOrder` 仅允许本机 `local` attachment 写入，避免多台远端控制端改写目标机本机项目排序。
 - **承载选择（2026-12-26，P2P 接入中）**：控制端先尝试 LAN，握手前不可达/超时后尝试 relay 信令协商的 P2P DataChannel，P2P 在 5 秒内未完成设备签名 hello 时只回退一次到 relay；LAN/P2P 的明确签名、身份、产品或 `hello-reject` 错误终态不换路。三种承载均适配同一会话层字节流（`net.Socket` / `RelayStream` / DataChannel adapter）。P2P 规格与未验项见[安全规格](./p2p-nat-traversal.md)。
+- **按承载累计会话字节（2026-12-31）**：只由控制端连接 owner 在统一会话数据边界计数：Desktop `openSession` 的 `MessagePort` data bytes、Android `EncryptedDeviceStream` 交付/发送的业务 bytes；按每条物理连接实例记录 transport、方向和累计字节，连接关闭时输出一条汇总。计数口径是会话应用帧字节（发送在加密前、接收在解密后），不是网卡 wire bytes；不把两端日志相加，不统计 hello、probe、ICE/STUN、P2P 信令或纯流控帧。它用于计算逻辑 P2P/LAN/relay 占比，不代表对端确认接收或阿里云计费字节。仅日志观测、不落盘、不投影到 UI；隐私边界见 [P2P 安全规格](./p2p-nat-traversal.md) §4。
 - **桌面移动换网（2026-12-30）**：Main 在系统 resume 时通知各窗口 Host（严格空载荷消息 `paired-system-resumed`）。Host 沿用 10 秒接口地址检查。唤醒或地址变化 → 每条配对连接唤醒已有退避，在线时提前执行现有认证心跳并请求一次选路探测 → 沿用原有切换门禁和故障恢复。心跳在途时合并请求，不重置失败计数。换网前未完成的探测结果作废，合并后重测。健康连接不因事件本身被销毁。手机沿用前台心跳。
   - 验收：公司合盖、家庭开盖及反向移动，核对每个目标独立探测；同地址唤醒也触发检查。连续事件不并发建连，旧探测不计入新网络失败，关闭窗口后不再触发。移动端 Wi-Fi/蜂窝切换后回前台验证会话恢复。
 - **周期探测与切换（2026-12-27）**：上述顺序只在建连/重连时生效；连接在线期间此前没有任何机制重新探测，落在中继上的连接会一直停在中继直到断开。现在控制端 Host 在连接在线时**每 5 分钟**对三种承载各做一次**只探测不 attach** 的往返测量，按下面的规则切换：
@@ -594,6 +595,13 @@ hello 已接收但连接尚未返回给 owner 的阶段，流仍可能关闭（�
 
 
 ## 8. 验证状态
+
+### 2026-12-31：配对会话按承载累计字节（实现，真实流量待采集）
+
+- 控制端 owner 在认证后的统一会话帧边界累计发送/接收字节；Desktop 与 Android 均按物理连接实例分别汇总 LAN、P2P、relay，断开时写一条摘要。P2P 尝试另记录成功/失败、受限原因码与耗时。
+- 计数是逻辑会话数据字节，发送计原始会话帧长度、接收计解密后帧长度；不等于 wire bytes、relay 服务字节或云计费流量。只统计发起端，避免双端重复相加；不落盘、不进 UI。
+- 静态验证：`pnpm typecheck` 通过；`pnpm lint` 1452 warnings / 0 errors；`pnpm architecture:check --changed` 0 violations；`flutter analyze --no-pub` 无问题。没有新增或运行测试。
+- **未验**：代码尚未随客户端发布并采集真实连接/附件流量；尚不能给出 P2P/LAN/relay 字节占比或修改 RTT 选路、ICE deadline 的依据。
 
 ### 2026-12-29：连接代次、探测证据归属与已认证会话心跳（修复，待真机复验）
 

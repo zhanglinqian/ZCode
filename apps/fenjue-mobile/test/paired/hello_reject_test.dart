@@ -73,6 +73,7 @@ Future<Object?> _connect(_ScriptedPeer peer, DeviceIdentity identity) async {
       identity: identity,
       peerId: List<String>.generate(32, (_) => 'b').join(),
       peerPublicKey: 'unused-in-these-scenarios',
+      transport: 'relay',
       handshakeTimeout: const Duration(seconds: 2),
     );
     await channel.close();
