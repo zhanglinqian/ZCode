@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:developer' as developer;
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:getwidget/getwidget.dart';
+import 'theme.dart';
 import 'paired/device_identity.dart';
 import 'paired/device_store.dart';
 import 'paired/pairing_client.dart';
@@ -26,12 +28,8 @@ class FenJueApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: '焚诀',
-    theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.deepOrange),
-    darkTheme: ThemeData(
-      useMaterial3: true,
-      brightness: Brightness.dark,
-      colorSchemeSeed: Colors.deepOrange,
-    ),
+    theme: buildLightTheme(),
+    darkTheme: buildDarkTheme(),
     home: const PairingPage(),
   );
 }
@@ -292,76 +290,159 @@ class _PairingPageState extends State<PairingPage> with WidgetsBindingObserver {
       ],
     ),
     body: ListView(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
       children: [
-        const Text('连接你的电脑', style: TextStyle(fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
-        const Text('在电脑的设置 → 远程设备中生成配对码，粘贴后由电脑批准。'),
-        const SizedBox(height: 20),
-        TextField(
-          controller: _name,
-          enabled: !_busy && !_loading,
-          decoration: const InputDecoration(labelText: '本机名称'),
-        ),
-        TextField(
-          controller: _code,
-          enabled: !_busy && !_loading,
-          minLines: 3,
-          maxLines: 5,
-          decoration: InputDecoration(
-            labelText: '电脑配对码',
-            suffixIcon: IconButton(
-              tooltip: '清空配对码',
-              onPressed: (_busy || _loading) ? null : _code.clear,
-              icon: const Icon(Icons.clear),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  '连接你的电脑',
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '在电脑的设置 → 远程设备中生成配对码，粘贴后由电脑批准。',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: _name,
+                  enabled: !_busy && !_loading,
+                  decoration: const InputDecoration(labelText: '本机名称'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _code,
+                  enabled: !_busy && !_loading,
+                  minLines: 3,
+                  maxLines: 5,
+                  decoration: InputDecoration(
+                    labelText: '电脑配对码',
+                    suffixIcon: IconButton(
+                      tooltip: '清空配对码',
+                      onPressed: (_busy || _loading) ? null : _code.clear,
+                      icon: const Icon(Icons.clear),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                GFButton(
+                  key: const Key('pair-submit'),
+                  text: _busy ? '等待配对…' : '配对电脑',
+                  onPressed: (_busy || _loading) ? null : _pair,
+                  shape: GFButtonShape.pills,
+                  color: Theme.of(context).colorScheme.primary,
+                  blockButton: true,
+                ),
+                const SizedBox(height: 10),
+                GFButton(
+                  key: const Key('pair-scan'),
+                  text: '扫码配对',
+                  icon: const Icon(Icons.qr_code_scanner, size: 18),
+                  type: GFButtonType.outline,
+                  shape: GFButtonShape.pills,
+                  color: Theme.of(context).colorScheme.primary,
+                  blockButton: true,
+                  onPressed: _busy
+                      ? null
+                      : () async {
+                          final value = await Navigator.of(context)
+                              .push<String>(
+                                MaterialPageRoute(
+                                  builder: (_) => const PairingScanPage(),
+                                ),
+                              );
+                          if (mounted && value != null) _code.text = value;
+                        },
+                ),
+                if (_busy)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(3),
+                      child: const LinearProgressIndicator(minHeight: 4),
+                    ),
+                  ),
+                if (_status != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: _StatusBanner(message: _status!),
+                  ),
+              ],
             ),
           ),
         ),
-        const SizedBox(height: 16),
-        FilledButton(
-          onPressed: (_busy || _loading) ? null : _pair,
-          child: Text(_busy ? '等待配对…' : '配对电脑'),
+        const SizedBox(height: 20),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(2, 0, 2, 8),
+          child: Text(
+            '已配对设备',
+            style: Theme.of(
+              context,
+            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+          ),
         ),
-        OutlinedButton.icon(
-          onPressed: _busy
-              ? null
-              : () async {
-                  final value = await Navigator.of(context).push<String>(
-                    MaterialPageRoute(builder: (_) => const PairingScanPage()),
-                  );
-                  if (mounted && value != null) _code.text = value;
-                },
-          icon: const Icon(Icons.qr_code_scanner),
-          label: const Text('扫码配对'),
-        ),
-        if (_busy) const LinearProgressIndicator(),
-        if (_status != null)
+        if (_records.isEmpty)
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            child: Text(_status!),
-          ),
-        const Divider(height: 32),
-        const Text('已配对设备'),
-        for (final record in _records)
-          ListTile(
-            onTap: (_busy || _loading) ? null : () => _open(record),
-            leading: const Icon(Icons.computer),
-            title: Text(record['displayName'] as String),
-            subtitle: Text(switch (_transports[record['deviceId']]) {
-              final transport? =>
-                '${record['platform']} · ${deviceTransportLabel(transport)}',
-              null => record['platform'] as String,
-            }),
-            // 承载只反映最近一次会话实际走的通道；会话进行中正常显示，否则变淡。
-            trailing: switch (_transports[record['deviceId']]) {
-              final transport? => Opacity(
-                opacity: _activeSessionDeviceId == record['deviceId'] ? 1 : 0.5,
-                child: TransportIcon(transport),
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+            child: Text(
+              '还没有配对记录，先在上方填写电脑配对码。',
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
-              null => null,
-            },
+            ),
           ),
+        for (final (i, record) in _records.indexed) ...[
+          if (i > 0) const SizedBox(height: 10),
+          Card(
+            child: ListTile(
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+              onTap: (_busy || _loading) ? null : () => _open(record),
+              leading: const Icon(Icons.computer),
+              title: Text(record['displayName'] as String),
+              subtitle: Text(switch (_transports[record['deviceId']]) {
+                final transport? =>
+                  '${record['platform']} · ${deviceTransportLabel(transport)}',
+                null => record['platform'] as String,
+              }),
+              // 承载只反映最近一次会话实际走的通道；会话进行中正常显示，否则变淡。
+              trailing: switch (_transports[record['deviceId']]) {
+                final transport? => Opacity(
+                  opacity: _activeSessionDeviceId == record['deviceId']
+                      ? 1
+                      : 0.5,
+                  child: TransportIcon(transport),
+                ),
+                null => null,
+              },
+            ),
+          ),
+        ],
       ],
     ),
+  );
+}
+
+class _StatusBanner extends StatelessWidget {
+  const _StatusBanner({required this.message});
+  final String message;
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.all(12),
+    decoration: BoxDecoration(
+      color: AppColors.notice.withValues(alpha: 0.08),
+      border: Border.all(color: AppColors.notice.withValues(alpha: 0.25)),
+      borderRadius: BorderRadius.circular(14),
+    ),
+    child: Text(message),
   );
 }

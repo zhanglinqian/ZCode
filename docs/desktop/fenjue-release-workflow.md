@@ -106,7 +106,7 @@
 
 ## 阶段 2：构建与本地验包（严禁上传）
 
-Mac、ROG-9 Windows、ROG-9 WSL 的 Linux 构建，以及 WSL 的 Android 构建，**四端同时进行**；Mac 上的 Source Server 制品与 macOS 应用构建串行，以免两条 prepare 流程同时写入 agent bundle 和 server-cli 构建缓存。构建机由主控设备路由：主设备是 Mac 时，macOS/Source Server 本地执行，Windows 与 WSL 远程执行；主设备是 Windows 时，Windows 本地执行，Mac 与 WSL 远程执行。Linux 与 Android 虽共用 WSL 同一个 checkout，但写入面不相交：桌面打包脚本 `packages/desktop/scripts/bundle.mjs` 不涉及 `apps/fenjue-mobile`，`packages/desktop` 也不依赖 `packages/web`；两边唯一的共同点是 `packages/web/node_modules/.vite`，而 vite 8 的 `cacheDir` 读写只发生在 dev server 与依赖预打包路径上，一次性 `vite build` 不写它（依据：vite 8.0.8 `dist/node/chunks/node.js` 中全部 16 处 `cacheDir` 用法）。两个构建子代理**不得清理、改名或删除对方的构建目录与日志**，不得 kill 不是自己启动的进程；构建后仍须复核 checkout 干净。构建子代理**禁止**执行任何上传动作：不运行 `fenjue-release` 的 `stage/upload/seal`、不运行 `fenjue-release-nix.sh`、不运行 `release-win.ps1`、不 promote、不动线上清单。所有构建子代理开始和结束都必须复核其 checkout 仍是 pinned SHA 且 clean。
+Mac、ROG-9 Windows、ROG-9 WSL 的 Linux 构建，以及 WSL 的 Android 构建，**四端同时进行**；Mac 上的 Source Server 制品与 macOS 应用构建串行，以免两条 prepare 流程同时写入 agent bundle 和 server-cli 构建缓存。构建机由主控设备路由：主设备是 Mac 时，macOS/Source Server 本地执行，Windows 与 WSL 远程执行；主设备是 Windows 时，Windows 本地执行，Mac 与 WSL 远程执行。Linux 与 Android 虽共用 WSL 同一个 checkout，但写入面不相交：桌面打包脚本 `packages/desktop/scripts/bundle.mjs` 不涉及 `apps/fenjue-mobile`，`packages/desktop` 也不依赖 `packages/web`；两边唯一的共同点是 `packages/web/node_modules/.vite`，而 vite 8 的 `cacheDir` 读写只发生在 dev server 与依赖预打包路径上，一次性 `vite build` 不写它（依据：vite 8.0.8 `dist/node/chunks/node.js` 中全部 16 处 `cacheDir` 用法）。两个构建子代理**不得清理、改名或删除对方的构建目录与日志**，不得 kill 不是自己启动的进程；构建后仍须复核 checkout 干净。构建子代理**禁止**执行任何上传动作：不运行 `fenjue-release` 的 `stage/upload/seal`、不运行 `fenjue-release-nix.sh`、不运行 `release-win.ps1`、不 promote、不动线上清单。所有构建子代理开始和结束都必须复核其 checkout 仍是 pinned SHA 且 clean。Windows 构建由工作流主脚本使用 WMI 启动并轮询；不得交给子代理管理会被 SSH 会话清理的后台进程。
 
 ### Source Server
 
@@ -156,32 +156,36 @@ echo "build_exit=$code" >> build/fenjue-releases/<ver>/macos-build.log
    - `cd /d E:\GitHub\ZCode`
    - `node C:\Users\zhang\AppData\Local\node\corepack\v1\pnpm\10.33.2\bin\pnpm.cjs install --frozen-lockfile > build\install-aNN.log 2>&1`
    - 日志末尾出现 `Done in ... using pnpm` 即成功；失败停在构建前并报告日志尾部。
-2. 参考上一版构建脚本（实际命名 `E:\GitHub\ZCode\build\fj-build-aNN.cmd`，如 `fj-build-a28.cmd`；不是 `fj-build-<ver>.cmd`。找不到时用 `Get-ChildItem E:\GitHub\ZCode\build -Filter *.cmd | Select-String -Pattern "<上一版本>" -List | Select-Object -ExpandProperty Path` 定位），生成本次 `fj-build-aNN.cmd`（**必须 CRLF 换行**，逐行 `set`，纯 ASCII）。模板要点：
+2. 工作流主脚本为本轮生成唯一的 PowerShell build runner、WMI launcher、状态轮询与验包脚本，均放在仓库 `build/` 临时目录。runner 设定本节列出的环境变量后，直接调用固定 Node 与 pnpm.cjs 路径；日志写入 `build/fenjue-releases/<ver>/windows-build-<attempt>.log`，不复用或覆盖旧日志。
 
-```bat
-@echo off
-set "PATH=E:\GitHub\ZCode\build\release-pnpm-4040;C:\Users\zhang\AppData\Local\mise\installs\node\24.14.0;E:\GitHub\ZCode\packages\desktop\dist-fenjue\release-tools\bin;%PATH%"
-set "ZCODE_ENV=production"
-set "ZCODE_FENJUE_IDENTITY=1"
-set "ZCODE_WINDOWS_VS_GENERATOR=Visual Studio 18 2026"
-set "ZCODE_DESKTOP_DIST_DIR=E:/GitHub/ZCode/build/fenjue-releases/<ver>/windows-build"
-set "ZCODE_FENJUE_UPDATE_MANIFEST_URL=http://47.93.185.158/<channel-root>/windows-x64/latest.yml"
-set "CDN_DOMAIN=http://47.93.185.158"
-set "PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false"
-set "ELECTRON_RUN_AS_NODE="
-set "ELECTRON_RENDERER_URL="
-set "ZCODE_CODEX_BIN="
-set "ZCODE_CODEX_BUNDLE_ROOT="
-set "FENJUE_CODEX_BIN="
-cd /d E:\GitHub\ZCode
-if not exist build\fenjue-releases\<ver> mkdir build\fenjue-releases\<ver>
-node C:\Users\zhang\AppData\Local\node\corepack\v1\pnpm\10.33.2\bin\pnpm.cjs bundle:desktop -- win x64 > build\release-<ver>-win.log 2>&1
+```powershell
+$ErrorActionPreference = 'Stop'
+Set-Location 'E:\GitHub\ZCode'
+$env:PATH = 'E:\GitHub\ZCode\build\release-pnpm-4040;C:\Users\zhang\AppData\Local\mise\installs\node\24.14.0;E:\GitHub\ZCode\packages\desktop\dist-fenjue\release-tools\bin;' + $env:PATH
+$env:ZCODE_ENV = 'production'
+$env:ZCODE_FENJUE_IDENTITY = '1'
+$env:ZCODE_WINDOWS_VS_GENERATOR = 'Visual Studio 18 2026'
+$env:ZCODE_DESKTOP_DIST_DIR = 'E:/GitHub/ZCode/build/fenjue-releases/<ver>/windows-build'
+$env:ZCODE_FENJUE_UPDATE_MANIFEST_URL = 'http://47.93.185.158/<channel-root>/windows-x64/latest.yml'
+$env:CDN_DOMAIN = 'http://47.93.185.158'
+$env:PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN = 'false'
+$env:ELECTRON_RUN_AS_NODE = ''
+$env:ELECTRON_RENDERER_URL = ''
+$env:ZCODE_CODEX_BIN = ''
+$env:ZCODE_CODEX_BUNDLE_ROOT = ''
+$env:FENJUE_CODEX_BIN = ''
+$logPath = 'E:\GitHub\ZCode\build\fenjue-releases\<ver>\windows-build-<attempt>.log'
+& 'C:\Users\zhang\AppData\Local\mise\installs\node\24.14.0\node.exe' 'C:\Users\zhang\AppData\Local\node\corepack\v1\pnpm\10.33.2\bin\pnpm.cjs' bundle:desktop -- win x64 *>> $logPath
+$buildExit = $LASTEXITCODE
+Add-Content -LiteralPath $logPath -Value ('===fenjue-build-exit=' + $buildExit + '===')
+exit $buildExit
 ```
 
-3. 上传到 `E:\GitHub\ZCode\build\`（**不是**用户目录）并回读确认字节一致，然后运行：`ssh rog9 'cmd /c E:\GitHub\ZCode\build\fj-build-aNN.cmd'`（保持会话到结束；长任务放后台，轮询 `build\release-<ver>-win.log`）。
-4. **判完成只看日志与产物**：`build\release-<ver>-win.log` 末尾出现 `bundle:electron-builder end`、`bundle:audit-bundle-size end`、`Artifact ... Size ...`；产物齐全。**不要依赖 `.exit` 文件**：`echo bundle exit: %BUILD_RESULT%> build\...exit` 在 cmd 里会被当句柄重定向，文件为空（a.27/a.28 均如此）。构建中出现一次 `win-unpacked` 目录重命名 `EPERM` 重试后成功属正常。
-5. 产物 `E:\GitHub\ZCode\build\fenjue-releases\<ver>\windows-build\`：`Fen Jue-<ver>-win-x64.exe`、`.blockmap`、`latest.yml`、`win-unpacked/`。
-6. 验包：`win-unpacked\Fen Jue.exe` 的 `FileVersion == <ver>`、ProductName `Fen Jue`；`latest.yml` 首行 `version: <ver>`；`win-unpacked\resources\app.asar` 中 `windows-x64/latest.yml` 出现 1 次。
+3. 上传到 `E:\GitHub\ZCode\build\`（**不是**用户目录）并回读确认字节一致。构建工作流不得在 SSH 会话里用 `Start-Process`、`start /b` 或 `ssh ... 'cmd /c <build.cmd>'` 脱离等待：ROG-9 的 OpenSSH 会话结束会清理该会话创建的进程树。实测 WMI 启动 `cmd.exe` 返回 2，直接启动 PowerShell runner 返回 0；因此工作流使用 `Invoke-CimMethod -ClassName Win32_Process -MethodName Create` 启动 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <runner.ps1>` 并记录返回 PID。WMI 返回成功只代表已启动，不代表构建成功。
+4. 工作流以短 SSH 调用轮询唯一日志文件及 PID，每 10–15 秒查询一次，直到日志出现唯一终止行 `===fenjue-build-exit=<code>===`。runner 须先保存 Node 进程的 `$LASTEXITCODE` 再追加该行。退出码非 0、进程已退出却没有终止行、轮询超时都判失败，并保留最后日志片段供定位；禁止只凭产物出现、日志暂时不增长或 WMI 返回 PID 判成功。日志使用本轮唯一文件名，不覆盖或清空旧日志。
+5. **判完成还要核对构建日志与产物**：日志包含 `bundle:electron-builder end`、`bundle:audit-bundle-size end`、`Artifact ... Size ...`；产物齐全。**不要依赖 `.exit` 文件**：`echo bundle exit: %BUILD_RESULT%> build\...exit` 在 cmd 里会被当句柄重定向，文件为空（a.27/a.28 均如此）。构建中出现一次 `win-unpacked` 目录重命名 `EPERM` 重试后成功属正常。
+6. 产物 `E:\GitHub\ZCode\build\fenjue-releases\<ver>\windows-build\`：`Fen Jue-<ver>-win-x64.exe`、`.blockmap`、`latest.yml`、`win-unpacked/`。
+7. 验包：`win-unpacked\Fen Jue.exe` 的 `FileVersion == <ver>`、ProductName `Fen Jue`；`latest.yml` 首行 `version: <ver>`；`win-unpacked\resources\app.asar` 中 `windows-x64/latest.yml` 出现 1 次。
 
 ### linux
 

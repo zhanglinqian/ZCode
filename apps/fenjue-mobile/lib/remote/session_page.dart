@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'local_web_assets.dart';
 import 'transport_icon.dart';
+import '../theme.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import '../paired/device_identity.dart';
 import '../paired/lan_dial.dart';
@@ -387,6 +388,21 @@ class _RemoteSessionPageState extends State<RemoteSessionPage>
     appBar: AppBar(title: Text(widget.peer['displayName'] as String)),
     body: _error == null
         ? WebViewWidget(controller: _controller)
-        : Center(child: Text(_error!)),
+        : Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.notice.withValues(alpha: 0.08),
+                  border: Border.all(
+                    color: AppColors.notice.withValues(alpha: 0.25),
+                  ),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Text(_error!),
+              ),
+            ),
+          ),
   );
 }
