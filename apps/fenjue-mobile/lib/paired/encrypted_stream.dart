@@ -65,6 +65,7 @@ class EncryptedDeviceStream {
   int _sentBytes = 0;
   int _receivedBytes = 0;
   Timer? _heartbeat;
+  Timer? _byteSummaryTimer;
   final Stopwatch _clock = Stopwatch();
   int _lastReceivedAt = 0;
   int _pingSentAt = 0;
@@ -206,6 +207,21 @@ class EncryptedDeviceStream {
       const Duration(seconds: 10),
       (_) => _heartbeatTick(Random.secure()),
     );
+    // 长时间在线连接可能数小时不关闭，仅在关闭时输出无法观测小时级承载字节占比；
+    // 存活期间按固定周期输出累计快照，关闭时仍输出最终汇总（同一连接为累计值）。
+    _byteSummaryTimer = Timer.periodic(const Duration(hours: 1), (_) {
+      if (_closed || _session == null) return;
+      _logByteSummary('interval');
+    });
+  }
+
+  void _logByteSummary(String trigger) {
+    developer.log(
+      'paired-device session byte summary connectionId=$_connectionId '
+      'peer=$_peerId transport=$_transport trigger=$trigger sentBytes=$_sentBytes '
+      'receivedBytes=$_receivedBytes durationMs=${_clock.elapsedMilliseconds}',
+      name: 'paired-device-session',
+    );
   }
 
   /// App 从后台回到前台时调用。切回前台不再主动断开连接（2026-12-20 起），连接是否
@@ -295,14 +311,10 @@ class EncryptedDeviceStream {
     if (_closed) return;
     _closed = true;
     _heartbeat?.cancel();
+    _byteSummaryTimer?.cancel();
     _clock.stop();
     if (_session != null) {
-      developer.log(
-        'paired-device session byte summary connectionId=$_connectionId '
-        'peer=$_peerId transport=$_transport sentBytes=$_sentBytes '
-        'receivedBytes=$_receivedBytes durationMs=${_clock.elapsedMilliseconds}',
-        name: 'paired-device-session',
-      );
+      _logByteSummary('close');
     }
     await _subscription.cancel();
     await stream.close();
