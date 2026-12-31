@@ -2,7 +2,7 @@ import { mkdtemp, writeFile, readFile, chmod, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createSessionId, createRootTraceContext, runWithModelInvocationContext, SessionEventType, type ModelRequest } from "@zcode/contracts";
+import { CoreErrorType, createSessionId, createRootTraceContext, runWithModelInvocationContext, SessionEventType, type ModelRequest } from "@zcode/contracts";
 import { createInMemorySessionEventStore, createNodeToolArtifactStore } from "@zcode/adapters";
 import { createCodexEngineModel } from "../src/codex-engine/index.js";
 import type { CodexEngineOptions } from "../src/codex-engine/contract.js";
@@ -35,6 +35,7 @@ async function fixture(
   answer = "synthetic-answer",
   multiMessage = false,
   trailingItem: "none" | "late" | "never" = "none",
+  turnError?: string,
 ) {
   directory = await mkdtemp(join(tmpdir(), "fenjue-codex-test-"));
   const script = join(directory, "codex.cjs");
@@ -66,8 +67,12 @@ readline.createInterface({input:process.stdin}).on('line', line => {
    fs.writeFileSync(${JSON.stringify(join(directory!, 'turn.json'))}, JSON.stringify(m.params));
    fs.appendFileSync(${JSON.stringify(join(directory!, 'turns.txt'))}, 'turn/start\\n');
    send({id:m.id,result:{turn:{id:'turn'}}});
-   const finish=()=>{
-   const item={id:'command-1',type:'commandExecution',command:'printf synthetic',status:'completed',aggregatedOutput:${JSON.stringify(commandOutput)}};
+	   const finish=()=>{
+	   if (${JSON.stringify(turnError)}) {
+	     send({method:'turn/completed',params:{turn:{status:'failed',error:{message:${JSON.stringify(turnError)}}}}});
+	     return;
+	   }
+	   const item={id:'command-1',type:'commandExecution',command:'printf synthetic',status:'completed',aggregatedOutput:${JSON.stringify(commandOutput)}};
    if (${multiMessage}) send({method:'item/agentMessage/delta',params:{itemId:'progress',delta:'checking'}});
    if (!${textOnly}) {
      send({method:'item/started',params:{item:{...item,status:'inProgress'}}});
@@ -312,6 +317,7 @@ describe("Codex execution protocol", () => {
   });
   it("pairs long history IDs and preserves externally executed tools", async () => {
     const model = await fixture();
+    expect(model.requestCapabilities).toMatchObject({ streamingOnly: true });
     const events = [];
     for await (const event of model.streamText(request)) events.push(event);
     expect(events).toContainEqual({
@@ -330,6 +336,54 @@ describe("Codex execution protocol", () => {
     expect(events.at(-1)).toMatchObject({ type: "finish", usage: { totalTokens: 7 } });
     await expect(model.generateText(request)).rejects.toThrow("requires streaming");
   });
+  it("normalizes Codex remote compact context overflow to ModelContextExceeded", async () => {
+    const model = await fixture(
+      false,
+      false,
+      {},
+      undefined,
+      undefined,
+      false,
+      false,
+      "synthetic-answer",
+      false,
+      "none",
+      "Error running remote compact task: Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.",
+    );
+    const consume = async () => {
+      for await (const _event of model.streamText(request)) {
+        /* consume */
+      }
+    };
+
+    await expect(consume()).rejects.toMatchObject({ type: CoreErrorType.ModelContextExceeded });
+  });
+
+  it("keeps unrelated Codex turn failures outside context overflow classification", async () => {
+    const model = await fixture(
+      false,
+      false,
+      {},
+      undefined,
+      undefined,
+      false,
+      false,
+      "synthetic-answer",
+      false,
+      "none",
+      "Codex turn failed because of a synthetic provider error",
+    );
+    const consume = async () => {
+      for await (const _event of model.streamText(request)) {
+        /* consume */
+      }
+    };
+
+    await expect(consume()).rejects.toThrow(
+      "Codex turn failed because of a synthetic provider error",
+    );
+  });
+
   it("reclaims an active process that ignores interruption", async () => {
     const model = await fixture(false, false, {}, undefined, undefined, true);
     const controller = new AbortController();

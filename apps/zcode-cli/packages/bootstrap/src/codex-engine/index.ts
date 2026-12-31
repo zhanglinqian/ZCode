@@ -4,6 +4,8 @@ import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  CoreErrorType,
+  createCoreError,
   createModelId,
   createModelProviderId,
   getCurrentModelInvocationContext,
@@ -35,6 +37,24 @@ function sameWorkspacePath(left: string, right: string): boolean {
   } catch {
     return resolve(left) === resolve(right);
   }
+}
+
+function normalizeCodexTurnError(message: string): Error {
+  if (
+    message.startsWith("Error running remote compact task:") &&
+    message.includes("Codex ran out of room in the model's context window")
+  ) {
+    return createCoreError(
+      CoreErrorType.ModelContextExceeded,
+      "Codex exceeded its context window while compacting this thread.",
+      {
+        context: { reason: "model_context_exceeded", source: "codex" },
+        recoverable: true,
+        retryable: true,
+      },
+    );
+  }
+  return new Error(message);
 }
 
 function resumeMatchesExpectedThread(
@@ -313,7 +333,9 @@ async function* stream(
       if (request.abortSignal?.aborted || status === "interrupted")
         throw new Error("Codex turn interrupted");
       if (status !== "completed")
-        throw new Error(message.params?.turn?.error?.message ?? "Codex turn failed");
+        throw normalizeCodexTurnError(
+          message.params?.turn?.error?.message ?? "Codex turn failed",
+        );
       // Codex 可能把工具完成事件排在回合终态之后（实测晚约 50 ms）。先收齐已开始条目的
       // 结果，否则正常结束的命令会被记成"结果未到达"。
       const deadline = Date.now() + trailingItemMs;
@@ -339,7 +361,7 @@ export function createCodexEngineModel(options: CodexEngineOptions): Model {
     providerId: createModelProviderId("codex-engine"),
     modelId: createModelId(options.modelId),
     displayName: `Codex · ${options.modelId}`,
-    requestCapabilities: { attachmentReferences: true },
+    requestCapabilities: { attachmentReferences: true, streamingOnly: true },
     properties: {
       requiresMfjsToolSchema: false,
       contextWindow: 128000,
@@ -443,6 +465,7 @@ export function createDshEngineModel(options: CodexEngineOptions): Model {
   const model: Model = {
     providerId:createModelProviderId("dsh-engine"),modelId:createModelId(options.modelId),
     displayName:"DeepSeek Harness · "+options.modelId,
+    requestCapabilities:{streamingOnly:true},
     properties:{
       requiresMfjsToolSchema:false,contextWindow:128000,
       inputFormat:{supportsText:true,supportsImage:false,supportsAudio:false,supportsVideo:false,supportsPdf:false},

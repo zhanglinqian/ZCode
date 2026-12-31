@@ -270,6 +270,7 @@ async function handleCompactSummaryStreamFailure(
     isTurnCancellationError(error, input.request.abortSignal) ||
     isModelContextExceededError(error) ||
     isModelMediaTooLargeError(error) ||
+    input.model.requestCapabilities?.streamingOnly ||
     isCompactSummarySetupFailure(error) ||
     state.committedContentBlock
   ) {

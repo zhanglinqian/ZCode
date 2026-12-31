@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { access, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { isAbsolute } from "node:path";
-import { parseImageDataUrl } from "@zcode/contracts";
+import { CoreErrorType, createCoreError, parseImageDataUrl } from "@zcode/contracts";
 import type {
   ModelInputMessage,
   ModelMessageContent,
@@ -22,6 +22,18 @@ type Content = InputText | InputImage;
 type TurnInput =
   | { type: "text"; text: string }
   | { type: "image"; url: string; detail?: InputImage["detail"] };
+
+function unavailableAttachmentError() {
+  return createCoreError(
+    CoreErrorType.ModelError,
+    "Codex attachment original is unavailable; history was not sent",
+    {
+      context: { reason: "attachment_original_unavailable", source: "codex" },
+      recoverable: false,
+      retryable: false,
+    },
+  );
+}
 
 function callId(id: string): string {
   return "call_" + createHash("sha256").update(id).digest("hex").slice(0, 40);
@@ -47,9 +59,8 @@ async function fileReference(
     !remoteUri &&
     (("dataUrl" in block && block.dataUrl) || uri?.startsWith("zcode-artifact://"))
   )
-    throw new Error("Codex attachment original is unavailable; history was not sent");
-  if (!path && !remoteUri && !text)
-    throw new Error("Codex attachment original is unavailable; history was not sent");
+    throw unavailableAttachmentError();
+  if (!path && !remoteUri && !text) throw unavailableAttachmentError();
   const metadata = {
     mediaType: block.mediaType,
     ...(block.type === "file" && block.name ? { name: block.name } : {}),

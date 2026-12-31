@@ -52,8 +52,10 @@ import {
   logMediaCapabilityProjection,
   truncateCompactSummaryRequestEntriesAfterPromptTooLong,
   projectCompactMediaForRetry,
+  projectCompactMediaForSummary,
   projectMessagesForModelMediaPolicy,
   logCompactMediaRetryProjection,
+  logCompactMediaSummaryProjection,
   readApprovedPlanFileReferenceEntry,
   replaceReadFileStateAfterCompact,
   restorePostCompactFiles,
@@ -358,10 +360,13 @@ async function compactActiveConversationImpl(
           skipCacheWrite: true,
         });
         const requestMessages = prepared.request.messages;
-        // Compact 曾只执行 capability projection，漏掉普通 turn 共用的聚合
-        // 媒体预算；统一走模型媒体策略，避免 summary 请求绕过全局请求上限。
+        // Compact 摘要只需要附件事实与可读 preview，不能把历史媒体 payload 再交给 provider。
+        // 该投影只改本次请求副本，不改 canonical history 或 artifact 生命周期。
+        const summaryMediaProjection = projectCompactMediaForSummary(requestMessages);
+        logCompactMediaSummaryProjection(this.logger, modelTraceContext, summaryMediaProjection);
+        // 媒体被剥离后仍复用 compact model 的能力与请求体预算策略。
         const mediaPolicyProjection = projectMessagesForModelMediaPolicy(
-          requestMessages,
+          summaryMediaProjection.messages,
           compactModel.properties.inputFormat,
         );
         logMediaCapabilityProjection(

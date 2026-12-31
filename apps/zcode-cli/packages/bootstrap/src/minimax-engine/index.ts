@@ -63,6 +63,7 @@ export function createMiniMaxEngineModel(options: CodexEngineOptions): Model {
     providerId: createModelProviderId("minimax-engine"),
     modelId: createModelId(options.modelId),
     displayName: "MiniMax Code · " + options.modelId,
+    requestCapabilities: { streamingOnly: true },
     properties: {
       requiresMfjsToolSchema: false,
       contextWindow: minimaxContextWindow(options.modelId),
