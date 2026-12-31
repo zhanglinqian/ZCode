@@ -65,6 +65,8 @@ const LAN_CONNECT_TIMEOUT_MS = 1_500;
 const LAN_HANDSHAKE_TIMEOUT_MS = LAN_CONNECT_TIMEOUT_MS;
 /** 探测帧往返时限：探测只是握手前一帧的回显，超过它就按该承载不可用处理（docs/paired-devices §4）。 */
 const PROBE_TIMEOUT_MS = 3_000;
+/** 活跃会话的字节累计快照周期；连接关闭时仍会额外输出一次最终汇总。 */
+const SESSION_BYTE_SUMMARY_INTERVAL_MS = 60 * 60 * 1_000;
 
 /**
  * 重试结果恒定的连接失败（docs/paired-devices §7.3「永久错误不重试」）：
@@ -551,19 +553,31 @@ export async function connectPairedDevice(
     };
     const protocol = new MessagePortProtocol(portLike);
     const client = new ChannelClient(protocol);
-    socket.once("close", () => {
+    const logSessionByteSummary = (trigger: "interval" | "close") => {
       pairedSessionLogger.info(undefined, "paired device session byte summary", {
         deviceId: paired.deviceId,
         connectionId,
         transport,
+        trigger,
         sentBytes,
         receivedBytes,
         durationMs: Date.now() - sessionStartedAt,
       });
+    };
+    let byteSummaryTimer: ReturnType<typeof setInterval> | undefined;
+    socket.once("close", () => {
+      if (byteSummaryTimer) clearInterval(byteSummaryTimer);
+      logSessionByteSummary("close");
       // 物理连接关闭时同步终结 RPC client：未完成的请求立即拒绝，而不是永久 pending。
       client.dispose();
       protocol.disconnect();
     });
+    // 长时间在线连接可能数小时不关闭，只在关闭时输出无法观测小时级承载字节占比；
+    // 存活期间按固定周期输出累计快照，关闭时仍输出最终汇总（同一 connectionId 为累计值）。
+    byteSummaryTimer = setInterval(() => {
+      if (!socket.destroyed) logSessionByteSummary("interval");
+    }, SESSION_BYTE_SUMMARY_INTERVAL_MS);
+    byteSummaryTimer.unref?.();
     // 根因：hello 与 Initialize 同批到达时，端口监听在 Protocol 构造期注册，早于 ChannelClient。
     // 此时同步清空缓存会丢掉 Initialize，连接虽在线但所有 RPC 永久等待；消费者注册后才交付。
     rpcListenerReady = true;
