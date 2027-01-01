@@ -29,24 +29,26 @@
 | `Bucket` | 发版桶（`fenjue-dist`，同时承载稳定版与预览版；桶根与公网 URL 根一一对应） |
 | `Prefix` | 可选对象前缀，默认空 |
 | `Region` | SigV4 区域，RustFS 可留空/用 `us-east-1` |
-| `AccessKey` / `SecretKey` | 访问凭据（专用 IAM 用户，非 root key）；**不要提交到仓库**，只放在中枢殿 `/etc/fenjue-publisher/config.json`（`0640 root:fenjue-publisher`，2026-12-20 核实并修正了此前 `644 root:root` 的偏差） |
+| `AccessKey` / `SecretKey` | 访问凭据（专用 IAM 用户，非 root key）；**不要提交到仓库**，生产实例从行渊 `~/fenjue-publisher-prod/config.json` 读取（`0600`，归服务账户所有） |
 | `Insecure` | 允许 http 端点（内网 RustFS 未启用 TLS 时置 true） |
 
-`config.json` 权限保持 `root:fenjue-publisher 0640`（服务账户可读，含凭据后不可放宽）。
+生产实例使用 `-require-store -fail-if-pending` 启动。
 如果只需要本地目录行为，删除 `Store` 段或清空 `Endpoint` 即可回退。
 
 ## 拓扑与部署前提
 
+2027-01-01 写入口迁至行渊。中枢殿停止旧上传监听并撤销旧发布 IAM 用户。公网下载继续经中枢殿 nginx 读取同一 RustFS 桶。若需回退发布写入口，先停写并对账行渊 Root、未完成的 intent 与桶内对象，再为恢复实例配置有效的专用 IAM 凭据，确认只有一个写者后才更新构建机入口。
+
 ```text
-构建机 → 中枢殿发布服务（10.9.0.1:8443，mTLS）
-            │ 封存/切换：S3 SigV4 PUT/GET/HEAD → WireGuard → 行渊 → NAS RustFS
+构建机 → WireGuard → 行渊发布服务（10.9.0.6:8443，mTLS）
+            │ 封存/切换：S3 SigV4 PUT/GET/HEAD → NAS RustFS
             ▼
         RustFS 192.168.60.174:9000（桶 fenjue-dist；匿名只读策略，仅 s3:GetObject）
             ▲
             │ nginx proxy_pass（公网入口 47.93.185.158；清单 URL 不变；不做 S3 签名）
 ```
 
-中枢殿需要持久化的网络配置（方案 §4.6b「网络路径」，当前仅在验证时临时生效过）：
+中枢殿公网 nginx 访问 RustFS 所需的网络配置（方案 §4.6b「网络路径」）：
 
 1. 中枢殿 `wg0.conf`：行渊 `[Peer]` 的 `AllowedIPs` 增加 `192.168.60.0/24`，`PostUp` 加
    `ip route add 192.168.60.0/24 via 10.9.0.6 dev wg0`，随后 `wg syncconf wg0 <(wg-quick strip wg0)` 热加载。

@@ -1,10 +1,16 @@
 import { execFile } from "node:child_process";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { isIPv4 } from "node:net";
 import { networkInterfaces } from "node:os";
 import { win32 } from "node:path";
 import { promisify } from "node:util";
 import type { ReleaseUploadRoute } from "./directRoute.js";
+import {
+  resolveLinuxBridgePort,
+  verifyLinuxBridgePhysicalSource,
+  verifyLinuxBridgePlatformRoute,
+  type LinuxBridgeRouteDeps,
+} from "./linuxBridgeRoute.js";
 
 const run = promisify(execFile);
 const outputOptions = { encoding: "utf8", maxBuffer: 32 * 1024, windowsHide: true } as const;
@@ -12,6 +18,24 @@ const WINDOWS_ROUTE_HELPER_ENV = "FENJUE_RELEASE_UPLOAD_ROUTE_HELPER";
 const LINUX_INTERFACE_NAME = /^[a-zA-Z0-9_.-]{1,15}$/;
 const DARWIN_INTERFACE_NAME = /^en\d+$/;
 const DARWIN_VIRTUAL_PORT = /bridge|vlan|virtual|vpn|tunnel|loopback|pseudo|bond/i;
+
+const linuxBridgeDeps: LinuxBridgeRouteDeps = {
+  hasAddress: interfaceHasAddress,
+  async pathExists(path) {
+    try {
+      await stat(path);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  readText: (path) => readFile(path, "utf8"),
+  readBinary: (path) => readFile(path),
+  async run(command, args, signal) {
+    const { stdout } = await run(command, args, { ...outputOptions, signal });
+    return stdout;
+  },
+};
 
 /** 判断地址是否属于本机任一接口（含 loopback）；用于拒绝会被系统路由到自身的远端候选。 */
 function isLocalAddress(address: string): boolean {
@@ -94,6 +118,16 @@ export async function verifyReleaseUploadPhysicalSource(
     if (process.platform === "linux") {
       if (!LINUX_INTERFACE_NAME.test(interfaceName)) return false;
       if (!interfaceHasAddress(interfaceName, sourceAddress)) return false;
+      const bridge = resolveLinuxBridgePort();
+      if (bridge.mode === "invalid") return false;
+      if (bridge.mode === "bridge") {
+        return verifyLinuxBridgePhysicalSource(
+          interfaceName,
+          sourceAddress,
+          bridge.port,
+          linuxBridgeDeps,
+        );
+      }
       await stat(`/sys/class/net/${interfaceName}/device`);
       return true;
     }
@@ -134,6 +168,11 @@ export async function verifyReleaseUploadPlatformRoute(
     if (process.platform === "linux") {
       if (!LINUX_INTERFACE_NAME.test(route.interfaceName)) return false;
       if (!interfaceHasAddress(route.interfaceName, route.sourceAddress)) return false;
+      const bridge = resolveLinuxBridgePort();
+      if (bridge.mode === "invalid") return false;
+      if (bridge.mode === "bridge") {
+        return verifyLinuxBridgePlatformRoute(route, bridge.port, signal, linuxBridgeDeps);
+      }
       await stat(`/sys/class/net/${route.interfaceName}/device`);
       const { stdout } = await run(
         "ip",

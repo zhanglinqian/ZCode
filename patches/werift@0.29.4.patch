@@ -18,7 +18,7 @@ diff --git a/lib/sctp/src/sctp.js b/lib/sctp/src/sctp.js
          if (this.sackNeeded) {
              // RFC 9260 delayed ACK guidance is per packet ("every second packet").
              if (this.sackHasNewDataInPacket) {
-@@ -1018,6 +1021,49 @@
+@@ -1018,6 +1021,52 @@
              }
              await this.scheduleSack();
          }
@@ -41,15 +41,18 @@ diff --git a/lib/sctp/src/sctp.js b/lib/sctp/src/sctp.js
 +      const cumulativeTsn = this.lastReceivedTsn;
 +      if (delay.nativeAckAt === cumulativeTsn) return false;
 +      const pending = delay.pending;
-+      const count = (pending?.count ?? 0) + chunks.length;
++      // 反向纯 SACK 已确认发送数据，接收端继续等待原缺口。
++      const pureSack = pending && chunks.length > 0 && chunks.every((chunk) => chunk.type === 3);
++      const count = (pending?.count ?? 0) + (pureSack ? 0 : chunks.length);
 +      if (this.sackTimeout || this.sackDuplicates.length || resetPending || this.deferredReset ||
-+          !chunks.length || count > delay.maxTsns || chunks.some((chunk) => chunk.type !== 0) ||
++          !chunks.length || count > delay.maxTsns || (!pureSack && chunks.some((chunk) => chunk.type !== 0)) ||
 +          this.sackMisOrdered.size > delay.maxTsns ||
 +          [...this.sackMisOrdered].some((tsn) => tsnDistance(cumulativeTsn, tsn) > delay.maxTsns) ||
 +          (pending && performance.now() >= pending.deadline)) {
 +        delay.nativeAckAt = cumulativeTsn;
 +        return false;
 +      }
++      if (pureSack) return true;
 +      if (pending) {
 +        pending.count = count;
 +        return true;
@@ -68,7 +71,7 @@ diff --git a/lib/sctp/src/sctp.js b/lib/sctp/src/sctp.js
      }
      async scheduleSack() {
          if (this.isStopped)
-@@ -1064,13 +1110,22 @@
+@@ -1064,13 +1113,22 @@
          sack.advertisedRwnd = Math.max(0, this.advertisedRwnd);
          sack.duplicates = [...this.sackDuplicates];
          sack.gaps = gaps;
@@ -95,7 +98,7 @@ diff --git a/lib/sctp/src/sctp.js b/lib/sctp/src/sctp.js
      }
      async receiveChunk(chunk) {
          switch (chunk.type) {
-@@ -2364,6 +2419,7 @@
+@@ -2364,6 +2422,7 @@
          }
          else if (state === const_1.SCTP_STATE.CLOSED) {
              this.isClosed = true;
@@ -103,7 +106,7 @@ diff --git a/lib/sctp/src/sctp.js b/lib/sctp/src/sctp.js
              this.timer1Cancel();
              this.timer2Cancel();
              this.timer3Cancel();
-@@ -2392,6 +2448,7 @@
+@@ -2392,6 +2451,7 @@
              return;
          }
          this.isStopping = true;
@@ -129,7 +132,7 @@ diff --git a/lib/index.mjs b/lib/index.mjs
      if (this.sackNeeded) {
        if (this.sackHasNewDataInPacket) {
          this.sackPacketCount++;
-@@ -34901,6 +34904,49 @@
+@@ -34901,6 +34904,52 @@
        }
        await this.scheduleSack();
      }
@@ -152,15 +155,18 @@ diff --git a/lib/index.mjs b/lib/index.mjs
 +    const cumulativeTsn = this.lastReceivedTsn;
 +    if (delay.nativeAckAt === cumulativeTsn) return false;
 +    const pending = delay.pending;
-+    const count = (pending?.count ?? 0) + chunks.length;
++    // 反向纯 SACK 已确认发送数据，接收端继续等待原缺口。
++    const pureSack = pending && chunks.length > 0 && chunks.every((chunk) => chunk.type === 3);
++    const count = (pending?.count ?? 0) + (pureSack ? 0 : chunks.length);
 +    if (this.sackTimeout || this.sackDuplicates.length || resetPending || this.deferredReset ||
-+        !chunks.length || count > delay.maxTsns || chunks.some((chunk) => chunk.type !== 0) ||
++        !chunks.length || count > delay.maxTsns || (!pureSack && chunks.some((chunk) => chunk.type !== 0)) ||
 +        this.sackMisOrdered.size > delay.maxTsns ||
 +        [...this.sackMisOrdered].some((tsn) => tsnDistance(cumulativeTsn, tsn) > delay.maxTsns) ||
 +        (pending && performance.now() >= pending.deadline)) {
 +      delay.nativeAckAt = cumulativeTsn;
 +      return false;
 +    }
++    if (pureSack) return true;
 +    if (pending) {
 +      pending.count = count;
 +      return true;
@@ -179,7 +185,7 @@ diff --git a/lib/index.mjs b/lib/index.mjs
    }
    async scheduleSack() {
      if (this.isStopped) return;
-@@ -34940,13 +34986,22 @@
+@@ -34940,13 +34989,22 @@
      sack.advertisedRwnd = Math.max(0, this.advertisedRwnd);
      sack.duplicates = [...this.sackDuplicates];
      sack.gaps = gaps;
@@ -206,7 +212,7 @@ diff --git a/lib/index.mjs b/lib/index.mjs
    }
    async receiveChunk(chunk) {
      switch (chunk.type) {
-@@ -36245,6 +36300,7 @@
+@@ -36245,6 +36303,7 @@
        this.heartbeatStart();
      } else if (state2 === SCTP_STATE.CLOSED) {
        this.isClosed = true;
@@ -214,7 +220,7 @@ diff --git a/lib/index.mjs b/lib/index.mjs
        this.timer1Cancel();
        this.timer2Cancel();
        this.timer3Cancel();
-@@ -36272,6 +36328,7 @@
+@@ -36272,6 +36331,7 @@
        return;
      }
      this.isStopping = true;
@@ -240,7 +246,7 @@ diff --git a/lib/polyfill/index.mjs b/lib/polyfill/index.mjs
      if (this.sackNeeded) {
        if (this.sackHasNewDataInPacket) {
          this.sackPacketCount++;
-@@ -32039,6 +32042,49 @@
+@@ -32039,6 +32042,52 @@
        }
        await this.scheduleSack();
      }
@@ -263,15 +269,18 @@ diff --git a/lib/polyfill/index.mjs b/lib/polyfill/index.mjs
 +    const cumulativeTsn = this.lastReceivedTsn;
 +    if (delay.nativeAckAt === cumulativeTsn) return false;
 +    const pending = delay.pending;
-+    const count = (pending?.count ?? 0) + chunks.length;
++    // 反向纯 SACK 已确认发送数据，接收端继续等待原缺口。
++    const pureSack = pending && chunks.length > 0 && chunks.every((chunk) => chunk.type === 3);
++    const count = (pending?.count ?? 0) + (pureSack ? 0 : chunks.length);
 +    if (this.sackTimeout || this.sackDuplicates.length || resetPending || this.deferredReset ||
-+        !chunks.length || count > delay.maxTsns || chunks.some((chunk) => chunk.type !== 0) ||
++        !chunks.length || count > delay.maxTsns || (!pureSack && chunks.some((chunk) => chunk.type !== 0)) ||
 +        this.sackMisOrdered.size > delay.maxTsns ||
 +        [...this.sackMisOrdered].some((tsn) => tsnDistance(cumulativeTsn, tsn) > delay.maxTsns) ||
 +        (pending && performance.now() >= pending.deadline)) {
 +      delay.nativeAckAt = cumulativeTsn;
 +      return false;
 +    }
++    if (pureSack) return true;
 +    if (pending) {
 +      pending.count = count;
 +      return true;
@@ -290,7 +299,7 @@ diff --git a/lib/polyfill/index.mjs b/lib/polyfill/index.mjs
    }
    async scheduleSack() {
      if (this.isStopped) return;
-@@ -32078,13 +32124,22 @@
+@@ -32078,13 +32127,22 @@
      sack.advertisedRwnd = Math.max(0, this.advertisedRwnd);
      sack.duplicates = [...this.sackDuplicates];
      sack.gaps = gaps;
@@ -317,7 +326,7 @@ diff --git a/lib/polyfill/index.mjs b/lib/polyfill/index.mjs
    }
    async receiveChunk(chunk) {
      switch (chunk.type) {
-@@ -33383,6 +33438,7 @@
+@@ -33383,6 +33441,7 @@
        this.heartbeatStart();
      } else if (state2 === SCTP_STATE.CLOSED) {
        this.isClosed = true;
@@ -325,7 +334,7 @@ diff --git a/lib/polyfill/index.mjs b/lib/polyfill/index.mjs
        this.timer1Cancel();
        this.timer2Cancel();
        this.timer3Cancel();
-@@ -33410,6 +33466,7 @@
+@@ -33410,6 +33469,7 @@
        return;
      }
      this.isStopping = true;
@@ -351,7 +360,7 @@ diff --git a/lib/polyfill/dom.mjs b/lib/polyfill/dom.mjs
      if (this.sackNeeded) {
        if (this.sackHasNewDataInPacket) {
          this.sackPacketCount++;
-@@ -32723,6 +32726,49 @@
+@@ -32723,6 +32726,52 @@
        }
        await this.scheduleSack();
      }
@@ -374,15 +383,18 @@ diff --git a/lib/polyfill/dom.mjs b/lib/polyfill/dom.mjs
 +    const cumulativeTsn = this.lastReceivedTsn;
 +    if (delay.nativeAckAt === cumulativeTsn) return false;
 +    const pending = delay.pending;
-+    const count = (pending?.count ?? 0) + chunks.length;
++    // 反向纯 SACK 已确认发送数据，接收端继续等待原缺口。
++    const pureSack = pending && chunks.length > 0 && chunks.every((chunk) => chunk.type === 3);
++    const count = (pending?.count ?? 0) + (pureSack ? 0 : chunks.length);
 +    if (this.sackTimeout || this.sackDuplicates.length || resetPending || this.deferredReset ||
-+        !chunks.length || count > delay.maxTsns || chunks.some((chunk) => chunk.type !== 0) ||
++        !chunks.length || count > delay.maxTsns || (!pureSack && chunks.some((chunk) => chunk.type !== 0)) ||
 +        this.sackMisOrdered.size > delay.maxTsns ||
 +        [...this.sackMisOrdered].some((tsn) => tsnDistance(cumulativeTsn, tsn) > delay.maxTsns) ||
 +        (pending && performance.now() >= pending.deadline)) {
 +      delay.nativeAckAt = cumulativeTsn;
 +      return false;
 +    }
++    if (pureSack) return true;
 +    if (pending) {
 +      pending.count = count;
 +      return true;
@@ -401,7 +413,7 @@ diff --git a/lib/polyfill/dom.mjs b/lib/polyfill/dom.mjs
    }
    async scheduleSack() {
      if (this.isStopped) return;
-@@ -32762,13 +32808,22 @@
+@@ -32762,13 +32811,22 @@
      sack.advertisedRwnd = Math.max(0, this.advertisedRwnd);
      sack.duplicates = [...this.sackDuplicates];
      sack.gaps = gaps;
@@ -428,7 +440,7 @@ diff --git a/lib/polyfill/dom.mjs b/lib/polyfill/dom.mjs
    }
    async receiveChunk(chunk) {
      switch (chunk.type) {
-@@ -34067,6 +34122,7 @@
+@@ -34067,6 +34125,7 @@
        this.heartbeatStart();
      } else if (state2 === SCTP_STATE.CLOSED) {
        this.isClosed = true;
@@ -436,7 +448,7 @@ diff --git a/lib/polyfill/dom.mjs b/lib/polyfill/dom.mjs
        this.timer1Cancel();
        this.timer2Cancel();
        this.timer3Cancel();
-@@ -34094,6 +34150,7 @@
+@@ -34094,6 +34153,7 @@
        return;
      }
      this.isStopping = true;

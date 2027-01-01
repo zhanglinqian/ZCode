@@ -85,6 +85,8 @@ type config struct {
 	proxyDescriptor string
 	// product 标记本次发布的产品；空串或焚诀表示不上产品前缀（兼容旧行为）。
 	product string
+	// requireP2P 为严格模式：upload 必须有有效 descriptor，禁止任何直接上传。
+	requireP2P bool
 }
 
 func main() {
@@ -94,7 +96,7 @@ func main() {
 	stop()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "fenjue-release:", err)
-		os.Exit(1)
+		os.Exit(exitCode(err))
 	}
 }
 
@@ -150,7 +152,17 @@ func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	c.ctx = ctx
 	c.out = stdout
 	c.proxyDescriptor = *proxyDescriptor
+	c.requireP2P = os.Getenv("FENJUE_RELEASE_REQUIRE_P2P") == "1"
 	return c.dispatch(f.Arg(0), f.Args()[1:])
+}
+
+const exitUploadConnectivity = 75
+
+func exitCode(err error) int {
+	if errors.Is(err, errUploadConnectivity) {
+		return exitUploadConnectivity
+	}
+	return 1
 }
 
 func applyDeadline(ctx context.Context, value string) (context.Context, context.CancelFunc, error) {
@@ -276,6 +288,9 @@ func (c *config) dispatch(command string, args []string) error {
 			}
 			if c.proxyDescriptor != "" {
 				return c.uploadWithDescriptor(m, dir, c.proxyDescriptor)
+			}
+			if c.requireP2P {
+				return errors.New("P2P strict mode requires an upload descriptor")
 			}
 			return c.upload(m, dir)
 		case "freeze":
@@ -481,6 +496,10 @@ func (c *config) upload(s signed, dir string) error {
 }
 
 func (c *config) uploadFiles(s signed, dir string, lease *uploadLease) error {
+	if c.requireP2P && lease == nil {
+		// 严格模式禁止绕过 descriptor 直连上传。
+		return errors.New("P2P strict mode forbids direct upload")
+	}
 	var m manifest
 	if err := json.Unmarshal(s.Raw, &m); err != nil {
 		return err
@@ -832,6 +851,10 @@ func (c *config) doContext(ctx context.Context, method, path string, data []byte
 	client := c.clientFor(method, path)
 	if client == nil {
 		return "", errors.New("http client is not configured")
+	}
+	if c.requireP2P && method == http.MethodPut && (path == "/upload" || strings.HasPrefix(path, "/upload?")) && client == c.client {
+		// 严格模式的上传 PUT 只能经 descriptor 建立的 P2P 代理。
+		return "", errors.New("P2P strict mode forbids direct upload")
 	}
 	if c.proxyDescriptor != "" && client != c.client {
 		// 代理只接受一次 CONNECT。断流后先由 Host 确认，再用持久 offset 续传。

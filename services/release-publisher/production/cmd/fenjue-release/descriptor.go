@@ -27,6 +27,8 @@ const (
 
 var (
 	errInvalidUploadLease = errors.New("release upload descriptor or lease is invalid")
+	// errUploadConnectivity 仅在 Host 确认纯连接故障后返回，交 supervisor 重建租约续传。
+	errUploadConnectivity = errors.New("release upload connectivity failure; rebuild lease and resume")
 	runIDPattern          = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 )
 
@@ -228,6 +230,9 @@ func isUploadConnectivityError(err error) bool {
 
 func (c *config) uploadPart(path string, part []byte, s signed, lease *uploadLease) (bool, error) {
 	if lease == nil {
+		if c.requireP2P {
+			return false, errors.New("P2P strict mode forbids direct upload")
+		}
 		_, err := c.do(http.MethodPut, path, part, s)
 		return false, err
 	}
@@ -238,12 +243,17 @@ func (c *config) uploadPart(path string, part []byte, s signed, lease *uploadLea
 	ctx, cancel := context.WithTimeout(lease.ctx, managedPutTimeout)
 	_, err = c.doContext(ctx, http.MethodPut, path, part, s)
 	cancel()
-	if err == nil || c.uploadClient == c.client || context.Cause(lease.ctx) != nil || !isUploadConnectivityError(err) {
+	if err == nil || context.Cause(lease.ctx) != nil || !isUploadConnectivityError(err) ||
+		(!c.requireP2P && c.uploadClient == c.client) {
 		return false, err
 	}
 	c.uploadClient.CloseIdleConnections()
 	if err := lease.confirmConnectivity(d); err != nil {
 		return false, err
+	}
+	if c.requireP2P {
+		// 严格模式不回落直连：Host 已确认连接故障，交 supervisor 重建租约续传。
+		return false, errUploadConnectivity
 	}
 	c.uploadClient = c.client
 	return true, nil
