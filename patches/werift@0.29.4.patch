@@ -1,0 +1,458 @@
+diff --git a/lib/sctp/src/sctp.js b/lib/sctp/src/sctp.js
+--- a/lib/sctp/src/sctp.js
++++ b/lib/sctp/src/sctp.js
+@@ -1001,6 +1001,7 @@
+         if (verificationTag !== expectedTag) {
+             return;
+         }
++        const resetPending = this.deferredReset !== undefined;
+         this.sackHasNewDataInPacket = false;
+         for (const chunk of chunks) {
+             await this.receiveChunk(chunk);
+@@ -1008,6 +1009,8 @@
+         // Messages of this packet are delivered by now, so the last message before
+         // the reset boundary reaches onReceive before onReconfigStreams.
+         await this.maybePerformDeferredReset();
++        if (this.tryDelayGapAck(chunks, resetPending)) return;
++        this.cancelGapAckTimer();
+         if (this.sackNeeded) {
+             // RFC 9260 delayed ACK guidance is per packet ("every second packet").
+             if (this.sackHasNewDataInPacket) {
+@@ -1018,6 +1021,49 @@
+             }
+             await this.scheduleSack();
+         }
++    }
++    enableGapAckDelay(delayMs, maxTsns) {
++      if (!Number.isInteger(delayMs) || delayMs < 1 || delayMs > 5 || !Number.isInteger(maxTsns) || maxTsns < 1 || maxTsns > 128) {
++        throw new RangeError("invalid SCTP gap ACK delay budget");
++      }
++      this.gapAckDelay ??= { delayMs, maxTsns, nativeAckAt: undefined, pending: undefined };
++    }
++    cancelGapAckTimer() {
++      const delay = this.gapAckDelay;
++      if (!delay?.pending) return;
++      clearTimeout(delay.pending.timer);
++      delay.pending = undefined;
++    }
++    tryDelayGapAck(chunks, resetPending) {
++      const delay = this.gapAckDelay;
++      if (!delay || this.isStopped || !this.sackNeeded || !this.sackMisOrdered.size) return false;
++      const cumulativeTsn = this.lastReceivedTsn;
++      if (delay.nativeAckAt === cumulativeTsn) return false;
++      const pending = delay.pending;
++      const count = (pending?.count ?? 0) + chunks.length;
++      if (this.sackTimeout || this.sackDuplicates.length || resetPending || this.deferredReset ||
++          !chunks.length || count > delay.maxTsns || chunks.some((chunk) => chunk.type !== 0) ||
++          this.sackMisOrdered.size > delay.maxTsns ||
++          [...this.sackMisOrdered].some((tsn) => tsnDistance(cumulativeTsn, tsn) > delay.maxTsns) ||
++          (pending && performance.now() >= pending.deadline)) {
++        delay.nativeAckAt = cumulativeTsn;
++        return false;
++      }
++      if (pending) {
++        pending.count = count;
++        return true;
++      }
++      const next = { count, deadline: performance.now() + delay.delayMs, timer: undefined };
++      next.timer = setTimeout(() => {
++        if (delay.pending !== next || this.isStopped) return;
++        delay.pending = undefined;
++        // 超时后当前缺口进入正常丢包反馈，后续 SACK 无需再等待同一缺口。
++        delay.nativeAckAt = this.lastReceivedTsn;
++        this.scheduleSack().catch((error) => log("send gap sack failed", error.message));
++      }, delay.delayMs);
++      next.timer.unref?.();
++      delay.pending = next;
++      return true;
+     }
+     async scheduleSack() {
+         if (this.isStopped)
+@@ -1064,13 +1110,22 @@
+         sack.advertisedRwnd = Math.max(0, this.advertisedRwnd);
+         sack.duplicates = [...this.sackDuplicates];
+         sack.gaps = gaps;
++        if (this.gapAckDelay) {
++            // 先认领此次 SACK，发送期间新 DATA 的反馈不能被旧回调清空。
++            this.sackDuplicates = [];
++            this.sackNeeded = false;
++            this.sackPacketCount = 0;
++            this.sackImmediate = false;
++        }
+         await this.sendChunk(sack).catch((err) => {
+             log("send sack failed", err.message);
+         });
+-        this.sackDuplicates = [];
+-        this.sackNeeded = false;
+-        this.sackPacketCount = 0;
+-        this.sackImmediate = false;
++        if (!this.gapAckDelay) {
++            this.sackDuplicates = [];
++            this.sackNeeded = false;
++            this.sackPacketCount = 0;
++            this.sackImmediate = false;
++        }
+     }
+     async receiveChunk(chunk) {
+         switch (chunk.type) {
+@@ -2364,6 +2419,7 @@
+         }
+         else if (state === const_1.SCTP_STATE.CLOSED) {
+             this.isClosed = true;
++            this.cancelGapAckTimer();
+             this.timer1Cancel();
+             this.timer2Cancel();
+             this.timer3Cancel();
+@@ -2392,6 +2448,7 @@
+             return;
+         }
+         this.isStopping = true;
++        this.cancelGapAckTimer();
+         this.transport.onData = undefined;
+         if (this.sackTimeout) {
+             clearTimeout(this.sackTimeout);
+diff --git a/lib/index.mjs b/lib/index.mjs
+--- a/lib/index.mjs
++++ b/lib/index.mjs
+@@ -34887,11 +34887,14 @@
+     if (verificationTag !== expectedTag) {
+       return;
+     }
++    const resetPending = this.deferredReset !== undefined;
+     this.sackHasNewDataInPacket = false;
+     for (const chunk of chunks) {
+       await this.receiveChunk(chunk);
+     }
+     await this.maybePerformDeferredReset();
++    if (this.tryDelayGapAck(chunks, resetPending)) return;
++    this.cancelGapAckTimer();
+     if (this.sackNeeded) {
+       if (this.sackHasNewDataInPacket) {
+         this.sackPacketCount++;
+@@ -34901,6 +34904,49 @@
+       }
+       await this.scheduleSack();
+     }
++  }
++  enableGapAckDelay(delayMs, maxTsns) {
++    if (!Number.isInteger(delayMs) || delayMs < 1 || delayMs > 5 || !Number.isInteger(maxTsns) || maxTsns < 1 || maxTsns > 128) {
++      throw new RangeError("invalid SCTP gap ACK delay budget");
++    }
++    this.gapAckDelay ??= { delayMs, maxTsns, nativeAckAt: undefined, pending: undefined };
++  }
++  cancelGapAckTimer() {
++    const delay = this.gapAckDelay;
++    if (!delay?.pending) return;
++    clearTimeout(delay.pending.timer);
++    delay.pending = undefined;
++  }
++  tryDelayGapAck(chunks, resetPending) {
++    const delay = this.gapAckDelay;
++    if (!delay || this.isStopped || !this.sackNeeded || !this.sackMisOrdered.size) return false;
++    const cumulativeTsn = this.lastReceivedTsn;
++    if (delay.nativeAckAt === cumulativeTsn) return false;
++    const pending = delay.pending;
++    const count = (pending?.count ?? 0) + chunks.length;
++    if (this.sackTimeout || this.sackDuplicates.length || resetPending || this.deferredReset ||
++        !chunks.length || count > delay.maxTsns || chunks.some((chunk) => chunk.type !== 0) ||
++        this.sackMisOrdered.size > delay.maxTsns ||
++        [...this.sackMisOrdered].some((tsn) => tsnDistance(cumulativeTsn, tsn) > delay.maxTsns) ||
++        (pending && performance.now() >= pending.deadline)) {
++      delay.nativeAckAt = cumulativeTsn;
++      return false;
++    }
++    if (pending) {
++      pending.count = count;
++      return true;
++    }
++    const next = { count, deadline: performance.now() + delay.delayMs, timer: undefined };
++    next.timer = setTimeout(() => {
++      if (delay.pending !== next || this.isStopped) return;
++      delay.pending = undefined;
++      // 超时后当前缺口进入正常丢包反馈，后续 SACK 无需再等待同一缺口。
++      delay.nativeAckAt = this.lastReceivedTsn;
++      this.scheduleSack().catch((error) => log34("send gap sack failed", error.message));
++    }, delay.delayMs);
++    next.timer.unref?.();
++    delay.pending = next;
++    return true;
+   }
+   async scheduleSack() {
+     if (this.isStopped) return;
+@@ -34940,13 +34986,22 @@
+     sack.advertisedRwnd = Math.max(0, this.advertisedRwnd);
+     sack.duplicates = [...this.sackDuplicates];
+     sack.gaps = gaps;
++    if (this.gapAckDelay) {
++      // 先认领此次 SACK，发送期间新 DATA 的反馈不能被旧回调清空。
++      this.sackDuplicates = [];
++      this.sackNeeded = false;
++      this.sackPacketCount = 0;
++      this.sackImmediate = false;
++    }
+     await this.sendChunk(sack).catch((err6) => {
+       log34("send sack failed", err6.message);
+     });
+-    this.sackDuplicates = [];
+-    this.sackNeeded = false;
+-    this.sackPacketCount = 0;
+-    this.sackImmediate = false;
++    if (!this.gapAckDelay) {
++      this.sackDuplicates = [];
++      this.sackNeeded = false;
++      this.sackPacketCount = 0;
++      this.sackImmediate = false;
++    }
+   }
+   async receiveChunk(chunk) {
+     switch (chunk.type) {
+@@ -36245,6 +36300,7 @@
+       this.heartbeatStart();
+     } else if (state2 === SCTP_STATE.CLOSED) {
+       this.isClosed = true;
++      this.cancelGapAckTimer();
+       this.timer1Cancel();
+       this.timer2Cancel();
+       this.timer3Cancel();
+@@ -36272,6 +36328,7 @@
+       return;
+     }
+     this.isStopping = true;
++    this.cancelGapAckTimer();
+     this.transport.onData = void 0;
+     if (this.sackTimeout) {
+       clearTimeout(this.sackTimeout);
+diff --git a/lib/polyfill/index.mjs b/lib/polyfill/index.mjs
+--- a/lib/polyfill/index.mjs
++++ b/lib/polyfill/index.mjs
+@@ -32025,11 +32025,14 @@
+     if (verificationTag !== expectedTag) {
+       return;
+     }
++    const resetPending = this.deferredReset !== undefined;
+     this.sackHasNewDataInPacket = false;
+     for (const chunk of chunks) {
+       await this.receiveChunk(chunk);
+     }
+     await this.maybePerformDeferredReset();
++    if (this.tryDelayGapAck(chunks, resetPending)) return;
++    this.cancelGapAckTimer();
+     if (this.sackNeeded) {
+       if (this.sackHasNewDataInPacket) {
+         this.sackPacketCount++;
+@@ -32039,6 +32042,49 @@
+       }
+       await this.scheduleSack();
+     }
++  }
++  enableGapAckDelay(delayMs, maxTsns) {
++    if (!Number.isInteger(delayMs) || delayMs < 1 || delayMs > 5 || !Number.isInteger(maxTsns) || maxTsns < 1 || maxTsns > 128) {
++      throw new RangeError("invalid SCTP gap ACK delay budget");
++    }
++    this.gapAckDelay ??= { delayMs, maxTsns, nativeAckAt: undefined, pending: undefined };
++  }
++  cancelGapAckTimer() {
++    const delay = this.gapAckDelay;
++    if (!delay?.pending) return;
++    clearTimeout(delay.pending.timer);
++    delay.pending = undefined;
++  }
++  tryDelayGapAck(chunks, resetPending) {
++    const delay = this.gapAckDelay;
++    if (!delay || this.isStopped || !this.sackNeeded || !this.sackMisOrdered.size) return false;
++    const cumulativeTsn = this.lastReceivedTsn;
++    if (delay.nativeAckAt === cumulativeTsn) return false;
++    const pending = delay.pending;
++    const count = (pending?.count ?? 0) + chunks.length;
++    if (this.sackTimeout || this.sackDuplicates.length || resetPending || this.deferredReset ||
++        !chunks.length || count > delay.maxTsns || chunks.some((chunk) => chunk.type !== 0) ||
++        this.sackMisOrdered.size > delay.maxTsns ||
++        [...this.sackMisOrdered].some((tsn) => tsnDistance(cumulativeTsn, tsn) > delay.maxTsns) ||
++        (pending && performance.now() >= pending.deadline)) {
++      delay.nativeAckAt = cumulativeTsn;
++      return false;
++    }
++    if (pending) {
++      pending.count = count;
++      return true;
++    }
++    const next = { count, deadline: performance.now() + delay.delayMs, timer: undefined };
++    next.timer = setTimeout(() => {
++      if (delay.pending !== next || this.isStopped) return;
++      delay.pending = undefined;
++      // 超时后当前缺口进入正常丢包反馈，后续 SACK 无需再等待同一缺口。
++      delay.nativeAckAt = this.lastReceivedTsn;
++      this.scheduleSack().catch((error) => log33("send gap sack failed", error.message));
++    }, delay.delayMs);
++    next.timer.unref?.();
++    delay.pending = next;
++    return true;
+   }
+   async scheduleSack() {
+     if (this.isStopped) return;
+@@ -32078,13 +32124,22 @@
+     sack.advertisedRwnd = Math.max(0, this.advertisedRwnd);
+     sack.duplicates = [...this.sackDuplicates];
+     sack.gaps = gaps;
++    if (this.gapAckDelay) {
++      // 先认领此次 SACK，发送期间新 DATA 的反馈不能被旧回调清空。
++      this.sackDuplicates = [];
++      this.sackNeeded = false;
++      this.sackPacketCount = 0;
++      this.sackImmediate = false;
++    }
+     await this.sendChunk(sack).catch((err6) => {
+       log33("send sack failed", err6.message);
+     });
+-    this.sackDuplicates = [];
+-    this.sackNeeded = false;
+-    this.sackPacketCount = 0;
+-    this.sackImmediate = false;
++    if (!this.gapAckDelay) {
++      this.sackDuplicates = [];
++      this.sackNeeded = false;
++      this.sackPacketCount = 0;
++      this.sackImmediate = false;
++    }
+   }
+   async receiveChunk(chunk) {
+     switch (chunk.type) {
+@@ -33383,6 +33438,7 @@
+       this.heartbeatStart();
+     } else if (state2 === SCTP_STATE.CLOSED) {
+       this.isClosed = true;
++      this.cancelGapAckTimer();
+       this.timer1Cancel();
+       this.timer2Cancel();
+       this.timer3Cancel();
+@@ -33410,6 +33466,7 @@
+       return;
+     }
+     this.isStopping = true;
++    this.cancelGapAckTimer();
+     this.transport.onData = void 0;
+     if (this.sackTimeout) {
+       clearTimeout(this.sackTimeout);
+diff --git a/lib/polyfill/dom.mjs b/lib/polyfill/dom.mjs
+--- a/lib/polyfill/dom.mjs
++++ b/lib/polyfill/dom.mjs
+@@ -32709,11 +32709,14 @@
+     if (verificationTag !== expectedTag) {
+       return;
+     }
++    const resetPending = this.deferredReset !== undefined;
+     this.sackHasNewDataInPacket = false;
+     for (const chunk of chunks) {
+       await this.receiveChunk(chunk);
+     }
+     await this.maybePerformDeferredReset();
++    if (this.tryDelayGapAck(chunks, resetPending)) return;
++    this.cancelGapAckTimer();
+     if (this.sackNeeded) {
+       if (this.sackHasNewDataInPacket) {
+         this.sackPacketCount++;
+@@ -32723,6 +32726,49 @@
+       }
+       await this.scheduleSack();
+     }
++  }
++  enableGapAckDelay(delayMs, maxTsns) {
++    if (!Number.isInteger(delayMs) || delayMs < 1 || delayMs > 5 || !Number.isInteger(maxTsns) || maxTsns < 1 || maxTsns > 128) {
++      throw new RangeError("invalid SCTP gap ACK delay budget");
++    }
++    this.gapAckDelay ??= { delayMs, maxTsns, nativeAckAt: undefined, pending: undefined };
++  }
++  cancelGapAckTimer() {
++    const delay = this.gapAckDelay;
++    if (!delay?.pending) return;
++    clearTimeout(delay.pending.timer);
++    delay.pending = undefined;
++  }
++  tryDelayGapAck(chunks, resetPending) {
++    const delay = this.gapAckDelay;
++    if (!delay || this.isStopped || !this.sackNeeded || !this.sackMisOrdered.size) return false;
++    const cumulativeTsn = this.lastReceivedTsn;
++    if (delay.nativeAckAt === cumulativeTsn) return false;
++    const pending = delay.pending;
++    const count = (pending?.count ?? 0) + chunks.length;
++    if (this.sackTimeout || this.sackDuplicates.length || resetPending || this.deferredReset ||
++        !chunks.length || count > delay.maxTsns || chunks.some((chunk) => chunk.type !== 0) ||
++        this.sackMisOrdered.size > delay.maxTsns ||
++        [...this.sackMisOrdered].some((tsn) => tsnDistance(cumulativeTsn, tsn) > delay.maxTsns) ||
++        (pending && performance.now() >= pending.deadline)) {
++      delay.nativeAckAt = cumulativeTsn;
++      return false;
++    }
++    if (pending) {
++      pending.count = count;
++      return true;
++    }
++    const next = { count, deadline: performance.now() + delay.delayMs, timer: undefined };
++    next.timer = setTimeout(() => {
++      if (delay.pending !== next || this.isStopped) return;
++      delay.pending = undefined;
++      // 超时后当前缺口进入正常丢包反馈，后续 SACK 无需再等待同一缺口。
++      delay.nativeAckAt = this.lastReceivedTsn;
++      this.scheduleSack().catch((error) => log34("send gap sack failed", error.message));
++    }, delay.delayMs);
++    next.timer.unref?.();
++    delay.pending = next;
++    return true;
+   }
+   async scheduleSack() {
+     if (this.isStopped) return;
+@@ -32762,13 +32808,22 @@
+     sack.advertisedRwnd = Math.max(0, this.advertisedRwnd);
+     sack.duplicates = [...this.sackDuplicates];
+     sack.gaps = gaps;
++    if (this.gapAckDelay) {
++      // 先认领此次 SACK，发送期间新 DATA 的反馈不能被旧回调清空。
++      this.sackDuplicates = [];
++      this.sackNeeded = false;
++      this.sackPacketCount = 0;
++      this.sackImmediate = false;
++    }
+     await this.sendChunk(sack).catch((err6) => {
+       log34("send sack failed", err6.message);
+     });
+-    this.sackDuplicates = [];
+-    this.sackNeeded = false;
+-    this.sackPacketCount = 0;
+-    this.sackImmediate = false;
++    if (!this.gapAckDelay) {
++      this.sackDuplicates = [];
++      this.sackNeeded = false;
++      this.sackPacketCount = 0;
++      this.sackImmediate = false;
++    }
+   }
+   async receiveChunk(chunk) {
+     switch (chunk.type) {
+@@ -34067,6 +34122,7 @@
+       this.heartbeatStart();
+     } else if (state2 === SCTP_STATE.CLOSED) {
+       this.isClosed = true;
++      this.cancelGapAckTimer();
+       this.timer1Cancel();
+       this.timer2Cancel();
+       this.timer3Cancel();
+@@ -34094,6 +34150,7 @@
+       return;
+     }
+     this.isStopping = true;
++    this.cancelGapAckTimer();
+     this.transport.onData = void 0;
+     if (this.sackTimeout) {
+       clearTimeout(this.sackTimeout);
+diff --git a/lib/sctp/src/sctp.d.ts b/lib/sctp/src/sctp.d.ts
+--- a/lib/sctp/src/sctp.d.ts
++++ b/lib/sctp/src/sctp.d.ts
+@@ -187,6 +187,8 @@
+     static client(transport: Transport, port?: number, options?: SCTPOptions): SCTP;
+     static server(transport: Transport, port?: number, options?: SCTPOptions): SCTP;
+     private handleData;
++    /** Enable bounded TSN-gap ACK delay for this receiver. */
++    enableGapAckDelay(delayMs: number, maxTsns: number): void;
+     private scheduleSack;
+     private sendSack;
+     private receiveChunk;

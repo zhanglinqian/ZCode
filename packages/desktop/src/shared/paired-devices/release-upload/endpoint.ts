@@ -30,6 +30,7 @@ export interface ReleaseUploadEndpointOptions extends Omit<
   }>;
   interfaceName: string;
   receiveUploads: boolean;
+  enableSctpGapAckDelay?: boolean;
   verifyRoute?: VerifyReleaseUploadRoute;
   verifyPhysicalSource?: typeof verifyReleaseUploadPhysicalSource;
 }
@@ -170,7 +171,15 @@ export function createReleaseUploadEndpoint(options: ReleaseUploadEndpointOption
         async beforeReady(signal) {
           dataStream = await watch(bytes, lifetime.signal, (error) => bytes.destroy(error));
           await currentPeer(peerDeviceId, peer.publicKey);
-          upstream = await openReleasePublisherSocket(AbortSignal.any([signal, lifetime.signal]));
+          const readySignal = AbortSignal.any([signal, lifetime.signal]);
+          upstream = await openReleasePublisherSocket(readySignal);
+          readySignal.throwIfAborted();
+          if (options.enableSctpGapAckDelay) {
+            const sctp = connections.get(bytes)?.connection.sctpTransport?.sctp;
+            if (!sctp) throw new Error("release-upload.connectionUnavailable");
+            // 短时乱序会让 SCTP 反复减窗，仅给当前已授权上传的缺口补齐时间。
+            sctp.enableGapAckDelay(5, 128);
+          }
         },
       });
       if (!upstream || !dataStream || result.head.length)

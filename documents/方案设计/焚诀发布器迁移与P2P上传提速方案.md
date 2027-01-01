@@ -129,7 +129,11 @@ Bulk association 单次只承载一个 CONNECT，不多路复用。帧 max 16 Ki
 
 ### 条件扩展 P2b：bulk-only SCTP receive adapter
 
-`pace.cjs` 只负责 A/B pacing 与接收乱序计数；C hook 位于 `order.cjs`，不能直接用于生产。仅当 initial G0b 默认 reliable ordered DataChannel 样本因慢流未过门槛、而其他正确性/安全项均过时才评估。Adapter 只能绑定独立 bulk association；必须先通过 TSN 回绕、duplicate、bundled/non-first DATA、非 DATA chunk、真实丢包、timer teardown、内存上限与普通会话隔离测试。任一语义无法从 werift 源码和集成证据证明，就不做 reorder，保持初次 G0b 失败结果并停止生产迁移。
+Windows 隔离 publisher 已复现真实慢流。首轮 256 MiB 走直连、64 个分片全部确认并封存，上传 0.282 MiB/s。接收端有 28.1% 的唯一 DATA 迟到，发送端出现 6,514 次重传、5,104 次减窗。`order.cjs` 的重排实验保留作因果证据。正式启用仍以默认 G0b 和 G0b-R 的完整证据为门禁，隔离环境可先实施并验证修复候选。
+
+候选修复仅在目标 Main 对当前 bulk association 完成设备认证和直连验证后，通过本机 `FENJUE_RELEASE_UPLOAD_SCTP_GAP_ACK=1` 显式启用。`release-upload` 负责准入和生命周期，`werift@0.29.4` 的版本锁定补丁提供实例级 SACK 策略接入点。SCTP 仍按原生流程校验、解析、接收和交付每个 chunk。策略只对纯 DATA 包产生的暂时缺口合并反馈。从首次缺口起最多等待 5 ms，后续包不续期。补齐、到期、出现重复或控制 chunk、缺口序号距离或累计处理 DATA 数超过 128 时，进入原生反馈。跨 TSN 回绕以模 2³² 序号计算。该策略不额外缓存 DATA、分配队列或修改发送端拥塞控制。
+
+SCTP association 持有单个缺口计时器及 SACK 状态。在发送前认领反馈快照，发送期间的新反馈继续由当前 association 持有。关闭、取消、撤销和换代清理计时，旧回调不访问新连接。应用信用额度、普通配对会话、鉴权、路由验证和 publisher 持久 offset 恢复沿用原有实现。验证须覆盖回绕、duplicate、bundled/non-first DATA、混合控制 chunk、真实丢包反馈、异步发送重叠、teardown、内存上限和普通会话隔离；任一语义未证实则保持默认关闭。
 
 ### G0b-R：conditional adapter 回归门禁
 
