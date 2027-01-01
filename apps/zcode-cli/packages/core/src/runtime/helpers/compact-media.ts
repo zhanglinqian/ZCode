@@ -11,6 +11,117 @@ import {
   officialCuaRasterUnavailableBlock,
 } from "./official-cua-media.js";
 
+const MAX_COMPACT_FILE_TEXT_CHARS = 8000;
+
+export interface CompactMediaSummaryProjection {
+  messages: ModelInputMessage[];
+  strippedMediaCount: number;
+  strippedMediaBytes: number;
+}
+
+export function projectCompactMediaForSummary(
+  messages: readonly ModelInputMessage[],
+): CompactMediaSummaryProjection {
+  let strippedMediaCount = 0;
+  let strippedMediaBytes = 0;
+  const projectedMessages = messages.map((message) => {
+    if (!Array.isArray(message.content)) return message;
+    let changed = false;
+    const content = message.content.map((block) => {
+      const projected = compactSummaryBlock(block);
+      if (!projected) return cloneCompactBlock(block);
+      changed = true;
+      strippedMediaCount++;
+      strippedMediaBytes += projected.bytes;
+      return { type: "text" as const, text: projected.text };
+    });
+    if (!changed) return message;
+    return {
+      ...message,
+      cacheControl: message.cacheControl ? { ...message.cacheControl } : undefined,
+      content,
+      toolCalls: message.toolCalls?.map((toolCall) => ({ ...toolCall })),
+    };
+  });
+  return { messages: projectedMessages, strippedMediaCount, strippedMediaBytes };
+}
+
+export function logCompactMediaSummaryProjection(
+  logger: Logger | undefined,
+  traceContext: TraceContext,
+  projection: CompactMediaSummaryProjection,
+): void {
+  if (projection.strippedMediaCount === 0) return;
+  logger?.debug("Compact summary media payloads replaced with attachment descriptions", {
+    ...traceContextToLogContext(traceContext),
+    event: "compact.request.media_summary_projection",
+    module: "core.runtime",
+    strippedMediaBytes: projection.strippedMediaBytes,
+    strippedMediaCount: projection.strippedMediaCount,
+    status: "completed",
+  });
+}
+
+function compactSummaryBlock(block: ModelMessageContentBlock):
+  | { text: string; bytes: number }
+  | undefined {
+  if (block.type === "image" || block.type === "video") {
+    return {
+      text: attachmentSummaryText(
+        block.mediaType,
+        undefined,
+        block.source?.sizeBytes ?? mediaPayloadBytes(block.dataUrl),
+      ),
+      bytes: block.source?.sizeBytes ?? mediaPayloadBytes(block.dataUrl),
+    };
+  }
+  if (block.type !== "file") return undefined;
+  const descriptor = attachmentSummaryText(
+    block.mediaType,
+    block.name,
+    block.source?.sizeBytes ?? (block.dataUrl ? mediaPayloadBytes(block.dataUrl) : undefined),
+  );
+  return {
+    text: block.text ? `${compactFilePreview(block.text)}\n${descriptor}` : descriptor,
+    bytes: block.dataUrl ? block.source?.sizeBytes ?? mediaPayloadBytes(block.dataUrl) : 0,
+  };
+}
+
+function compactFilePreview(text: string): string {
+  if (text.length <= MAX_COMPACT_FILE_TEXT_CHARS) return text;
+  const half = Math.floor(MAX_COMPACT_FILE_TEXT_CHARS / 2);
+  return `${text.slice(0, half)}\n[Attachment text preview truncated for compact summary.]\n${text.slice(-half)}`;
+}
+
+function attachmentSummaryText(
+  mediaType: string,
+  name: string | undefined,
+  sizeBytes: number | undefined,
+): string {
+  const details = [mediaType, name, sizeBytes === undefined ? undefined : formatCompactMediaSize(sizeBytes)]
+    .filter(Boolean)
+    .join(" · ");
+  return `[Attached ${details || "media"}; original media omitted from compact summary.]`;
+}
+
+function mediaPayloadBytes(dataUrl: string): number {
+  const payload = dataUrl.slice(dataUrl.indexOf(",") + 1);
+  const padding = payload.endsWith("==") ? 2 : payload.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor((payload.length * 3) / 4) - padding);
+}
+
+function formatCompactMediaSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} bytes`;
+  const units = ["KB", "MB", "GB"];
+  let value = bytes / 1024;
+  let unit = units[0]!;
+  for (let index = 1; value >= 1024 && index < units.length; index++) {
+    value /= 1024;
+    unit = units[index]!;
+  }
+  return `${value.toFixed(1).replace(/\.0$/u, "")}${unit}`;
+}
+
 export interface CompactMediaPlaceholderProjection {
   messages: ModelInputMessage[];
   replacedMediaCount: number;

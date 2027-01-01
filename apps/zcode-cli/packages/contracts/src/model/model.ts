@@ -48,6 +48,8 @@ export interface Model {
     readonly toolSearch?: ToolSearchCapability;
     /** 接受目标 Host 的原件引用，不表示模型原生支持 PDF/音视频推理。 */
     readonly attachmentReferences?: boolean;
+    /** 此模型只能通过 streamText 执行；调用方不可将 stream 故障降级到 generateText。 */
+    readonly streamingOnly?: boolean;
     /** 协议会把 tool result 与其后的 user 文本合成同一条消息时为 true，投影据此把紧随的提醒并入 tool result。 */
     readonly foldRemindersIntoToolResults?: boolean;
     /** 协议的请求不带没有工具调用、没有可见内容（只有思考和空白文字）的回复时为 true，投影第一步删除这类回复。 */

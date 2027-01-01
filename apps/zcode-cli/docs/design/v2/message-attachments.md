@@ -552,11 +552,12 @@ Compact 时：
 
 - summary 模型默认 `stripMedia: true`，不接收原始图片、PDF、二进制或大 base64。
 - compact 输入里的媒体替换为 `[Attached <mime>: <filename> <size>]`，文本大文件替换为 preview + truncated 标记。
-- compact boundary 记录 `attachmentMessageIds`、被 strip 的附件数量、总字节数和可恢复 artifact refs，便于 debug 和后续 fork。
-- compact boundary 之前的附件仍在 artifact store 中，但默认不重新进入 active model context；用户需要继续讨论时，模型应知道“之前有附件但媒体内容已从摘要上下文移除”。
-- compact boundary 之后的最近上下文附件仍按正常 block 保留，直到下一次 compact。
-- 如果 `stripMedia` 后仍超过模型上下文，返回稳定 compact failure reason，例如 `context_too_large_after_media_strip`，并提示用户缩小输入或重新开启会话。
-- provider context overflow 后的自动续跑可以再次用 `stripMedia` 重投影，并追加 synthetic user text 说明媒体已被移除；不要在错误恢复路径重新读取大文件。
+- compact summary request 默认 `stripMedia: true`，适用于 boundary 前的 user 与 tool-result 历史；请求副本中的 image、PDF、video 和二进制 file 统一变成稳定描述，不把原始 payload 或 artifact-only file block 交给 summary model。大文本附件保留既有 preview + truncated 标记。
+- 描述使用可用的持久化 MIME、filename、size 与 preview；工具结果媒体继续留在原工具结果角色和上下文位置，不升格为新 user 消息。若历史 hydration 已将缺失 artifact 转成 `[Missing attachment: ...]` fallback，摘要继续保留该说明；请求投影不额外探测 artifact，也不在 compact/overflow retry 中重新读取工作区文件。
+- 当前 CompactBoundary schema 可选 `attachmentMessageIds`，但运行时尚未为本次 strip 填充该字段。本次请求投影不伪造附件消息 ID、strip 数量/字节或 artifact ref；不扩展 boundary 写入路径。canonical FilePart/artifact 继续是附件恢复与 fork 的事实来源，boundary 附件审计字段另行立项。
+- compact boundary 之前的原始附件仍由 ArtifactStore/FilePart 生命周期持有，boundary 之后且位于保留段中的附件继续按正常 block 进入后续 active context。
+- 如果剥离媒体并按 compact summary token 预算重选旧轮次后仍超过模型上下文，返回稳定 compact failure reason，并提示用户缩小输入或重新开启会话；不得把超窗历史继续交给 provider 自行 remote compact。
+- provider context overflow 后的自动重试复用同一 strip 投影，不重新读取大文件；MediaRequest 事件记录的 provider-visible 消息必须与实际请求一致。
 - 上下文 token 估算不能按 base64 原文长度粗暴计算，图片 data URL 应使用固定或尺寸相关估算，PDF/大文本按 preview 和 provider-specific 估算。
 
 ## Rewind、Fork 与附件

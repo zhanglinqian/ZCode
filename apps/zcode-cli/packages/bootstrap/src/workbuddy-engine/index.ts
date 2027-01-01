@@ -63,6 +63,7 @@ export function createWorkbuddyEngineModel(options: CodexEngineOptions): Model {
     providerId: createModelProviderId("workbuddy-engine"),
     modelId: createModelId(options.modelId),
     displayName: "WorkBuddy CLI · " + options.modelId,
+    requestCapabilities: { streamingOnly: true },
     properties: {
       requiresMfjsToolSchema: false,
       contextWindow: workbuddyContextWindow(options.modelId),

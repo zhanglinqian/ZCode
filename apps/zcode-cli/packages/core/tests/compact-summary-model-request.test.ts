@@ -33,6 +33,19 @@ type CompactSummaryTestRequest = ModelRequest &
   };
 
 describe("runCompactSummaryModelRequest", () => {
+  it("does not fall back to generateText for a stream-only model", async () => {
+    const streamError = new Error("compact stream failed");
+    const { logger, warn } = createCapturingLogger();
+    const { modelExecutor, generateText } = createScriptedModelExecutor({ streamError });
+    const { request } = createRequest();
+
+    await expect(
+      runCompactSummaryModelRequest({ logger, modelExecutor, request, streamingOnly: true }),
+    ).rejects.toBe(streamError);
+    expect(generateText).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it("aggregates a successful hidden stream without calling non-stream generation", async () => {
     const { logger, warn } = createCapturingLogger();
     const { modelExecutor, generateText, streamText } = createScriptedModelExecutor({
@@ -831,10 +844,11 @@ function runCompactSummaryModelRequest(input: {
   logger?: Logger;
   modelExecutor: TestModelExecutor;
   request: CompactSummaryTestRequest;
+  streamingOnly?: boolean;
 }) {
   return runCompactSummaryModelRequestWithModel({
     logger: input.logger,
-    model: createTestModel(input.modelExecutor, input.request),
+    model: createTestModel(input.modelExecutor, input.request, {}, input.streamingOnly),
     request: input.request,
   });
 }
@@ -843,11 +857,13 @@ function createTestModel(
   modelExecutor: TestModelExecutor,
   request: CompactSummaryTestRequest,
   options: ModelOptions = {},
+  streamingOnly = false,
 ): Model {
   const maxOutputTokens = request.maxOutputTokens ?? 32_000;
   const model: Model = {
     providerId: MODEL.providerId,
     modelId: MODEL.modelId,
+    requestCapabilities: streamingOnly ? { streamingOnly: true } : undefined,
     properties: {
       contextWindow: 200_000,
       ...createTestModelFormatProperties(),
@@ -861,7 +877,7 @@ function createTestModel(
     },
     options: { maxOutputTokens, ...options },
     bind(nextOptions) {
-      return createTestModel(modelExecutor, request, { ...this.options, ...nextOptions });
+      return createTestModel(modelExecutor, request, { ...this.options, ...nextOptions }, streamingOnly);
     },
     generateText(request) {
       return modelExecutor.generateText(request);

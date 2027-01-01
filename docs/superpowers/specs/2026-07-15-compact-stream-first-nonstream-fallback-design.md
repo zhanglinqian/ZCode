@@ -13,9 +13,7 @@
 `modelAdapter.generateText(...)`。因此即使普通主请求使用 SSE，compact summary 仍固定走 HTTP
 non-stream 请求。
 
-目标行为是 compact summary 请求先尝试 streaming；streaming 在内部 retry 后仍失败时，可在尚未提交
-完整 assistant content block 的边界回退到 non-streaming。`thinking_delta` / `content_block_delta`
-仍是 in-flight 内容，`content_block_stop` 才是 commit boundary。
+目标行为是 compact summary 请求先尝试 streaming；streaming 在内部 retry 后仍失败时，支持非流式生成的模型可在尚未提交完整 assistant content block 的边界回退到 non-streaming。显式声明 `requestCapabilities.streamingOnly` 的引擎（Codex、DSH、WorkBuddy CLI、MiniMax Code）不具备该 fallback，必须直接抛出原 stream error。`thinking_delta` / `content_block_delta` 仍是 in-flight 内容，`content_block_stop` 才是 commit boundary。
 
 本设计只调整该 transport 顺序和安全边界，不改变 compact 的其他语义。
 
@@ -219,8 +217,7 @@ stream error（包括 `finish` 后的 iterator tail error）、iterator 未产�
 5. `streamFailurePhase=request_setup`：可先沿用既有 adapter/API retry；耗尽后只有真实
    `httpResponseStatus=404` 继续进入 non-stream fallback，其他 HTTP 4xx/5xx、同步 runtime/setup、
    provider/model/config/request 校验错误直接抛出；
-6. `streamFailurePhase=response_body` 的 SSE protocol/business error 不再做 inner SSE retry；只要还没有
-   committed block，允许 non-stream fallback。首 provider event 前的 `ECONNRESET` / `EPIPE` /
+6. `requestCapabilities.streamingOnly=true` 时直接抛出原 stream error，不尝试 `generateText`，不写 fallback warn；deterministic setup error 由其 CoreError `retryable=false` 语义阻止 auto compact 对同一请求做三次无效外层重试。其他模型中，`streamFailurePhase=response_body` 的 SSE protocol/business error 不再做 inner SSE retry；只要还没有 committed block，允许 non-stream fallback。首 provider event 前的 `ECONNRESET` / `EPIPE` /
    `ConnectionClosed` 与 stream idle watchdog 仍可先使用既有 SSE retry；caller 已取消时取消语义优先，
    不发布 retry；
 7. 在此前没有 committed block 时，raw message-block provenance 缺少 response start、delta/stop 找不到同 index start、delta 与 block 类型失配，或 clean finish 同时没有 committed block 与
@@ -291,6 +288,7 @@ module=core.runtime
 - HTTP 200 SSE body 的 logical 500/1234 error 不做第二次 SSE retry，并在 pre-commit 时 fallback；
 - stream finish 的空结果/tool call 返回给现有校验；
 - fallback success/failure 和请求对象复用；
+- `streamingOnly` 模型保留原 stream error、不调用 `generateText`；
 - tool call 去重、reasoning delta/commit 观察、usage/provider metadata 聚合。
 
 ### Adapter runner

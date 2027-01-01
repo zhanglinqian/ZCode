@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  CoreErrorType,
   createSessionId,
   type ModelInputMessage,
   type ModelMessageContentBlock,
@@ -113,6 +114,30 @@ describe("Codex multimodal history projection", () => {
         createCodexHistory({ messages: [{ role: "user", content: [block] }] }),
       ).rejects.toThrow();
   });
+  it("classifies an unavailable attachment original as deterministic and non-retryable", async () => {
+    await expect(
+      createCodexHistory({
+        messages: [
+          {
+            role: "user",
+            content: [
+              {
+                type: "file",
+                mediaType: "application/pdf",
+                dataUrl: "data:application/pdf;base64,YQ==",
+                source: { id: "missing", kind: "inline", uri: "zcode-artifact://missing/file" },
+              },
+            ],
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({
+      type: CoreErrorType.ModelError,
+      retryable: false,
+      context: { reason: "attachment_original_unavailable" },
+    });
+  });
+
   it("keeps resource and tool references as data in their original role", async () => {
     const result = await createCodexHistory({
       messages: [

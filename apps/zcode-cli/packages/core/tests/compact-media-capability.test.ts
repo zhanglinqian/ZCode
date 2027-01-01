@@ -5,6 +5,7 @@ import { createTestImageArtifactStore } from "./test-image-artifact-store.js";
 import { createTestSessionEventStore } from "./test-event-store.js";
 import { createTestInputFormat, createTestRuntimeModel } from "./test-runtime-model.js";
 import { DEFAULT_MODEL_REQUEST_MEDIA_BUDGET_BYTES } from "../src/runtime/helpers/media-budget.js";
+import { projectCompactMediaForSummary } from "../src/runtime/helpers/compact-media.js";
 
 const SHARED_MAX_IMAGE_DATA_URL = imageDataUrl(5 * 1024 * 1024);
 const RETAINED_IMAGE_COUNT = Math.floor(
@@ -13,6 +14,51 @@ const RETAINED_IMAGE_COUNT = Math.floor(
 const OVER_BUDGET_IMAGE_COUNT = RETAINED_IMAGE_COUNT + 2;
 
 describe("compact media policy projection", () => {
+  it("strips historical media payloads without changing canonical messages or tool roles", () => {
+    const messages: ModelInputMessage[] = [
+      {
+        role: "tool",
+        toolCallId: "read-1",
+        content: [
+          {
+            type: "image",
+            mediaType: "image/jpeg",
+            dataUrl: "data:image/jpeg;base64,private-payload",
+            source: { id: "artifact-1", kind: "inline", uri: "zcode-artifact://s/artifact-1", sizeBytes: 1234 },
+          },
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          {
+            type: "file",
+            mediaType: "application/pdf",
+            name: "report.pdf",
+            dataUrl: "data:application/pdf;base64,private-pdf",
+            text: "extracted preview",
+            source: { id: "artifact-2", kind: "inline", uri: "zcode-artifact://s/artifact-2", sizeBytes: 4096 },
+          },
+        ],
+      },
+    ];
+    const canonical = structuredClone(messages);
+
+    const projection = projectCompactMediaForSummary(messages);
+
+    expect(messages).toEqual(canonical);
+    expect(projection.strippedMediaCount).toBe(2);
+    expect(projection.strippedMediaBytes).toBe(5_330);
+    expect(projection.messages[0]).toMatchObject({ role: "tool", toolCallId: "read-1" });
+    const visibleText = requestTextBlocks(projection.messages).join("\\n");
+    expect(visibleText).toContain("image/jpeg");
+    expect(visibleText).toContain("report.pdf");
+    expect(visibleText).toContain("extracted preview");
+    expect(visibleText).not.toContain("private-payload");
+    expect(visibleText).not.toContain("private-pdf");
+    expect(visibleText).not.toContain("zcode-artifact://");
+  });
+
   it.each<{
     capabilities: ModelInputFormat;
     expectedFileCount: number;
@@ -23,26 +69,26 @@ describe("compact media policy projection", () => {
   }>([
     {
       capabilities: createTestInputFormat({ supportsImage: false }),
-      expectedFileCount: 1,
+      expectedFileCount: 0,
       expectedImageCount: 0,
-      expectedVideoCount: 1,
-      omittedText: "does not support image input",
+      expectedVideoCount: 0,
+      omittedText: "original media omitted from compact summary",
       unsupportedKind: "image",
     },
     {
       capabilities: createTestInputFormat({ supportsPdf: false }),
       expectedFileCount: 0,
-      expectedImageCount: RETAINED_IMAGE_COUNT,
-      expectedVideoCount: 1,
-      omittedText: "does not support PDF input",
+      expectedImageCount: 0,
+      expectedVideoCount: 0,
+      omittedText: "original media omitted from compact summary",
       unsupportedKind: "pdf",
     },
     {
       capabilities: createTestInputFormat({ supportsVideo: false }),
-      expectedFileCount: 1,
-      expectedImageCount: RETAINED_IMAGE_COUNT,
+      expectedFileCount: 0,
+      expectedImageCount: 0,
       expectedVideoCount: 0,
-      omittedText: "does not support video input",
+      omittedText: "original media omitted from compact summary",
       unsupportedKind: "video",
     },
   ])(

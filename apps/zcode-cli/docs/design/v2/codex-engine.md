@@ -118,7 +118,7 @@ Codex 工具完成 → adapter 保存完整 artifact → 有界结果事件 → 
 
 ## 连续对话线程续接
 
-压缩摘要请求独立使用临时 Codex thread，不读取或写入主会话绑定。主会话成功提交 clean 水位时记录最近的 compact boundary ID；下一轮若历史前缀仍匹配，优先按水位仅补入新增消息；只有新的明确压缩边界且旧水位不匹配时，才补入摘要及保留段一次。相同边界下的任意历史改写仍须保护性重建；旧格式无边界 ID 且无法匹配前缀时安全回退 fresh，不伪造已同步状态。
+压缩摘要请求独立使用临时 Codex thread，不读取或写入主会话绑定。Compact 先剥离摘要范围内的历史媒体 payload，并将附件变为明确描述；不得把无本地路径的 `zcode-artifact://` file/video block 交给 Codex，也不得在错误恢复中重读工作区文件。compact adapter 声明 stream-only；stream 失败保留原始错误，不尝试必然不可用的 generateText fallback。Codex 明确报告 remote compact/context-window overflow 时映射为共享 `ModelContextExceeded`，由 Core compact 重选旧轮次；其他失败不做超窗重试。主会话成功提交 clean 水位时记录最近的 compact boundary ID；下一轮若历史前缀仍匹配，优先按水位仅补入新增消息；只有新的明确压缩边界且旧水位不匹配时，才补入摘要及保留段一次。相同边界下的任意历史改写仍须保护性重建；旧格式无边界 ID 且无法匹配前缀时安全回退 fresh，不伪造已同步状态。
 
 主用户回合每轮仍使用独立 App Server 进程，线程连续性由会话级 `runtime/engine_thread_binding` entry 与 Codex `thread/resume` 承载，不再每轮无条件 `thread/start`。Runtime 是该 entry 的唯一所有者；Codex 适配器只通过私有 port 读取候选并上报本轮 thread，不直接访问 SessionStore。
 
