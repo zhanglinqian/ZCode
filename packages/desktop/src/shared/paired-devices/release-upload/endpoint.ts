@@ -1,4 +1,5 @@
 import type { PairedDeviceId, PairedDeviceRecord } from "@zcode/shared/paired-devices";
+import { Socket as UdpSocket } from "node:dgram";
 import { isIPv4, type Socket } from "node:net";
 import { networkInterfaces } from "node:os";
 import type { RTCPeerConnection } from "werift";
@@ -31,6 +32,7 @@ export interface ReleaseUploadEndpointOptions extends Omit<
   interfaceName: string;
   receiveUploads: boolean;
   enableSctpGapAckDelay?: boolean;
+  tuneUploadSocket?: boolean;
   verifyRoute?: VerifyReleaseUploadRoute;
   verifyPhysicalSource?: typeof verifyReleaseUploadPhysicalSource;
 }
@@ -40,6 +42,26 @@ export interface ReleaseUploadRun {
   peerDeviceId: PairedDeviceId;
   expiresAt: number;
   privateDirectory: string;
+}
+
+// 行渊实测上传突发流量使当前 UDP socket 出现 RcvbufErrors，独立上传连接单独扩容。
+function tuneUploadSocket(connection: RTCPeerConnection) {
+  const protocol = connection.sctpTransport?.dtlsTransport.iceTransport.connection.nominated?.protocol;
+  if (!protocol || !("transport" in protocol)) return;
+  const transport = protocol.transport;
+  if (!transport || typeof transport !== "object" || !("socket" in transport)) return;
+  const socket = transport.socket;
+  if (!(socket instanceof UdpSocket)) return;
+  const target = 2 * 1024 * 1024;
+  const previous = socket.getRecvBufferSize();
+  if (previous >= target) return;
+  try {
+    socket.setRecvBufferSize(target);
+  } catch (error) {
+    // 系统可能限制单个 socket 的接收缓存，保留可用的原始设置。
+    if (socket.getRecvBufferSize() < previous) throw error;
+  }
+  if (socket.getRecvBufferSize() < previous) throw new Error("release-upload.receiveBufferReduced");
 }
 
 interface ActiveRun {
@@ -144,6 +166,7 @@ export function createReleaseUploadEndpoint(options: ReleaseUploadEndpointOption
       throw new Error("release-upload.dataChannelClosed");
     }
     bytes.once("close", stop);
+    if (options.tuneUploadSocket) tuneUploadSocket(route.connection);
     return route.stream;
   }
 

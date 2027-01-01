@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -393,5 +395,146 @@ func TestDescriptorWatcherCancelsRevokedLease(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("descriptor removal did not cancel upload context")
+	}
+}
+
+func TestManagedUploadStrictP2PConnectivityFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		connectCode         int
+		hostCode            int
+		hostBody            string
+		wantHost, wantRetry bool
+	}{
+		{name: "confirmed connectivity", connectCode: 502, hostCode: 200, hostBody: `{"failure":"connectivity"}`, wantHost: true, wantRetry: true},
+		{name: "denied CONNECT", connectCode: 403},
+		{name: "denied status", connectCode: 502, hostCode: 403, wantHost: true},
+		{name: "missing status", connectCode: 502, hostCode: 404, wantHost: true},
+		{name: "unknown failure", connectCode: 502, hostCode: 200, hostBody: `{"failure":"other"}`, wantHost: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "descriptor.json")
+			var connects, checks atomic.Int32
+			var descriptor uploadDescriptor
+			host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Proxy-Authorization") != "Bearer "+descriptor.Capability || r.Header.Get("Authorization") != "" {
+					t.Error("missing or misplaced proxy authorization")
+				}
+				if r.Method == http.MethodConnect {
+					connects.Add(1)
+					w.WriteHeader(tc.connectCode)
+					return
+				}
+				checks.Add(1)
+				w.WriteHeader(tc.hostCode)
+				fmt.Fprint(w, tc.hostBody)
+			}))
+			defer host.Close()
+			descriptor = testDescriptor(host.URL)
+			replaceDescriptor(t, path, descriptor)
+
+			var publisherCalls []string
+			c := &config{
+				endpoint: mustURL(t, "https://"+descriptor.PublisherAuthority), out: io.Discard,
+				uploadClient: &http.Client{Transport: &http.Transport{}}, requireP2P: true,
+				client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					publisherCalls = append(publisherCalls, r.Method+" "+r.URL.RequestURI())
+					if r.Method != http.MethodGet {
+						t.Errorf("unexpected direct publisher request %s %s", r.Method, r.URL.RequestURI())
+					}
+					return fakeResponse(r, `{"offset":0}`), nil
+				})},
+			}
+			dir := t.TempDir()
+			payload := []byte("hello")
+			writeFile(t, filepath.Join(dir, "app.zip"), payload)
+			err := c.uploadWithDescriptor(signedManifestForPayload(t, "app.zip", payload), dir, path)
+			if tc.wantRetry {
+				if !errors.Is(err, errUploadConnectivity) || exitCode(err) != 75 {
+					t.Fatalf("expected retry error with exit 75, got %v (exit %d)", err, exitCode(err))
+				}
+			} else if err == nil || errors.Is(err, errUploadConnectivity) || exitCode(err) != 1 {
+				t.Fatalf("expected terminal error with exit 1, got %v (exit %d)", err, exitCode(err))
+			}
+			if !reflect.DeepEqual(publisherCalls, []string{"GET /status?file=0"}) || connects.Load() != 1 ||
+				(checks.Load() == 1) != tc.wantHost {
+				t.Fatalf("publisher requests %v, CONNECT %d, Host status %d", publisherCalls, connects.Load(), checks.Load())
+			}
+		})
+	}
+}
+
+func TestStrictP2PForbidsDirectUpload(t *testing.T) {
+	payload := []byte("hello")
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "app.zip"), payload)
+	calls := 0
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		return nil, errors.New("unexpected request")
+	})
+	c := &config{
+		endpoint: mustURL(t, "https://publisher.test"), out: io.Discard, requireP2P: true,
+		client:       &http.Client{Transport: transport},
+		uploadClient: &http.Client{Transport: transport},
+	}
+	err := c.upload(signedManifestForPayload(t, "app.zip", payload), dir)
+	if err == nil || exitCode(err) != 1 || calls != 0 {
+		t.Fatalf("direct upload was not rejected before network: err=%v exit=%d calls=%d", err, exitCode(err), calls)
+	}
+}
+
+func TestRunContextStrictP2PRequiresDescriptor(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("strict upload without descriptor issued %s %s", r.Method, r.RequestURI)
+	}))
+	defer server.Close()
+	caPath := writePEMCert(t, server.Certificate())
+	certPath, keyPath := writeClientKeyPair(t)
+	releaseKeyPath := writeReleaseKeySeed(t)
+	state := t.TempDir()
+	payload := []byte("hello")
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "app.zip"), payload)
+	cfg, err := newConfig("https://"+publisherAuthority, caPath, certPath, keyPath, releaseKeyPath, state, "fenjue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := signManifest(cfg.releaseKey, manifest{
+		Platform: "linux-x64", Version: "1",
+		Files: []artifact{{Path: "app.zip", Size: int64(len(payload)), SHA256: hex.EncodeToString(func() []byte {
+			sum := sha256.Sum256(payload)
+			return sum[:]
+		}())}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.save("linux-x64", "1", false, s); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FENJUE_RELEASE_REQUIRE_P2P", "1")
+	err = runContext(context.Background(), []string{
+		"-endpoint", "https://" + publisherAuthority,
+		"-ca", caPath, "-cert", certPath, "-key", keyPath,
+		"-release-key", releaseKeyPath, "-state", state,
+		"upload", "linux-x64", "1", dir,
+	}, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "descriptor") || errors.Is(err, errUploadConnectivity) || exitCode(err) != 1 {
+		t.Fatalf("strict upload without descriptor error = %v (exit %d)", err, exitCode(err))
+	}
+}
+
+func TestExitCodeDistinguishesConnectivityRetry(t *testing.T) {
+	if got := exitCode(errUploadConnectivity); got != 75 {
+		t.Fatalf("connectivity exit = %d, want 75", got)
+	}
+	if got := exitCode(fmt.Errorf("wrapped: %w", errUploadConnectivity)); got != 75 {
+		t.Fatalf("wrapped connectivity exit = %d, want 75", got)
+	}
+	for _, err := range []error{errors.New("terminal"), errInvalidUploadLease, context.Canceled, context.DeadlineExceeded} {
+		if got := exitCode(err); got != 1 {
+			t.Fatalf("exitCode(%v) = %d, want 1", err, got)
+		}
 	}
 }

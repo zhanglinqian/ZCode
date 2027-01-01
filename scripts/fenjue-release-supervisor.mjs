@@ -1,10 +1,13 @@
 import { execFile, spawn } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { constants, tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
+import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { constants, homedir, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
+import { openUploadHook } from "./fenjue-release-upload-hook.mjs";
 
 const execFileAsync = promisify(execFile);
 const MAX_DURATION_MS = 60 * 60_000;
@@ -12,6 +15,11 @@ const RENEW_INTERVAL_MS = 5_000;
 const DESCRIPTOR_PATH_ENV = "FENJUE_RELEASE_UPLOAD_DESCRIPTOR_PATH";
 const DEADLINE_ENV = "FENJUE_RELEASE_DEADLINE_AT";
 const PUBLISHER_BIN_ENV = "FENJUE_RELEASE_PUBLISHER_BIN";
+const CONTROL_DIR_ENV = "FENJUE_RELEASE_UPLOAD_CONTROL_DIR";
+const REQUIRE_P2P_ENV = "FENJUE_RELEASE_REQUIRE_P2P";
+const P2P_RELAY = "wss://47.93.185.158/paired-relay/v1/ws";
+const MAX_UPLOAD_ATTEMPTS = 3;
+const UPLOAD_CONNECTION_LOST = 75;
 
 class SupervisorError extends Error {
   constructor(message, exitCode = 1) {
@@ -29,6 +37,7 @@ function parseInvocation(argv) {
     args: argv.slice(0, separator),
     options: {
       "watch-stdin": { type: "boolean" },
+      "require-p2p": { type: "boolean" },
       "publisher-head": { type: "string" },
       "publisher-go": { type: "string" },
       "publisher-wrapper": { type: "string" },
@@ -65,9 +74,16 @@ function parseInvocation(argv) {
       "publisher build requires --publisher-head SHA and --publisher-go PATH",
     );
   }
+  const requireP2P = values["require-p2p"];
+  if (requireP2P && (!head || bridgeRequested)) {
+    throw new SupervisorError(
+      "--require-p2p requires a pinned publisher and manages its own bridge",
+    );
+  }
   return {
     command: argv.slice(separator + 1),
     watchStdin: values["watch-stdin"],
+    requireP2P,
     bridge: bridgeRequested ? bridge : undefined,
     publisher: head ? { head, go, wrapper } : undefined,
   };
@@ -158,12 +174,13 @@ async function stopWindowsJob(child, closed) {
   }
 }
 
-async function runChild(label, command, { env, signal, capture = false }) {
+async function runChild(label, command, { cwd, env, signal, capture = false }) {
   signal.throwIfAborted();
   const windows = process.platform === "win32";
   const [file, ...args] = command;
   // supervisor 留在 SSH 会话内，发布进程单独由 POSIX 进程组或 Windows Job 所有。
   const child = spawn(windows ? "pwsh" : file, windows ? windowsJobArgs(command) : args, {
+    cwd,
     env,
     detached: !windows,
     stdio: [windows ? "pipe" : "ignore", capture ? "pipe" : "inherit", "inherit"],
@@ -302,7 +319,155 @@ async function buildPublisher({ head, go }, path, env, signal) {
   await verifyHead();
 }
 
-async function supervise({ command, watchStdin, bridge, publisher }, deadline) {
+async function readHostConfig(base) {
+  let config;
+  try {
+    config = JSON.parse(await readFile(join(base, "config.json"), "utf8"));
+  } catch {
+    throw new SupervisorError("P2P Host config.json is missing or invalid");
+  }
+  if (
+    typeof config?.interfaceName !== "string" ||
+    !config.interfaceName.trim() ||
+    /[\r\n]/.test(config.interfaceName) ||
+    config.interfaceName.includes("\0") ||
+    typeof config.peerDeviceId !== "string" ||
+    !/^[a-f0-9]{32}$/.test(config.peerDeviceId)
+  ) {
+    throw new SupervisorError("P2P Host config.json requires interfaceName and peerDeviceId");
+  }
+  return config;
+}
+
+function startHost(base, config, env, controller) {
+  const windows = process.platform === "win32";
+  const child = spawn(
+    process.execPath,
+    [
+      join(base, "peer.mjs"),
+      "--role",
+      "host",
+      "--base",
+      base,
+      "--relay",
+      P2P_RELAY,
+      "--interface",
+      config.interfaceName,
+      "--control-dir",
+      env[CONTROL_DIR_ENV],
+    ],
+    {
+      env,
+      detached: !windows,
+      stdio: ["pipe", "pipe", "inherit"],
+      windowsHide: true,
+    },
+  );
+  const closed = new Promise((resolve) => child.once("close", resolve));
+  child.stdin.on("error", () => {
+    // Host 已退出时 stdin 可能已关闭，由进程事件报告退出。
+  });
+  let sawReady = false;
+  const ready = new Promise((resolve) => {
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    lines.on("line", (line) => {
+      if (line === "READY") {
+        sawReady = true;
+        resolve();
+      }
+    });
+  });
+  child.once("error", () => controller.abort(new SupervisorError("P2P Host failed to start")));
+  child.once("exit", () => {
+    controller.abort(
+      new SupervisorError(sawReady ? "P2P Host exited" : "P2P Host exited before READY"),
+    );
+  });
+  return {
+    ready,
+    async stop() {
+      child.stdin.end();
+      const timer = new AbortController();
+      try {
+        const exited = await Promise.race([
+          closed.then(() => true),
+          delay(2_000, false, { signal: timer.signal }),
+        ]);
+        if (!windows) await stopGroup(child.pid);
+        if (exited) return;
+        if (windows) child.kill();
+        const confirmed = await Promise.race([
+          closed.then(() => true),
+          delay(2_000, false, { signal: timer.signal }),
+        ]);
+        if (!confirmed) throw new SupervisorError("P2P Host did not exit");
+      } finally {
+        timer.abort();
+      }
+    },
+  };
+}
+
+async function waitForHost(host, signal) {
+  const timeout = AbortSignal.timeout(15_000);
+  const startup = AbortSignal.any([signal, timeout]);
+  startup.throwIfAborted();
+  let abort;
+  try {
+    await Promise.race([
+      host.ready,
+      new Promise((_, reject) => {
+        abort = () =>
+          reject(timeout.aborted ? new SupervisorError("P2P Host READY timed out") : signal.reason);
+        startup.addEventListener("abort", abort, { once: true });
+      }),
+    ]);
+  } finally {
+    startup.removeEventListener("abort", abort);
+  }
+  signal.throwIfAborted();
+}
+
+async function uploadWithLeaseRetry(args, cwd, peerDeviceId, env, signal) {
+  for (let attempt = 1; attempt <= MAX_UPLOAD_ATTEMPTS; attempt++) {
+    const bridge = { helper: env[PUBLISHER_BIN_ENV], peerDeviceId, runId: randomUUID() };
+    const lease = new AbortController();
+    const leaseSignal = AbortSignal.any([signal, lease.signal]);
+    let renewal;
+    let result;
+    let stopError;
+    signal.throwIfAborted();
+    try {
+      const descriptor = parseDescriptorPath(await runBridge(bridge, "prepare", env, leaseSignal));
+      renewal = renewLease(bridge, env, leaseSignal).catch((error) => lease.abort(error));
+      result = await runChild("publisher upload", [bridge.helper, ...args], {
+        cwd,
+        env: { ...env, [DESCRIPTOR_PATH_ENV]: descriptor },
+        signal: leaseSignal,
+      });
+      leaseSignal.throwIfAborted();
+    } finally {
+      lease.abort();
+      await renewal;
+      try {
+        await runBridge(bridge, "stop", env);
+      } catch (error) {
+        stopError = error;
+        console.error(`[release-supervisor] ${error.message}; Host will close`);
+      }
+    }
+    signal.throwIfAborted();
+    if (stopError) throw stopError;
+    if (result.code !== UPLOAD_CONNECTION_LOST || attempt === MAX_UPLOAD_ATTEMPTS)
+      return result.code;
+    // CLI 只在 Host 确认连接故障时返回 75。释放旧租约后由 CLI 重新查询持久 offset。
+    console.error(
+      `[release-supervisor] P2P disconnected; renewing upload path (${attempt + 1}/${MAX_UPLOAD_ATTEMPTS})`,
+    );
+  }
+}
+
+async function supervise({ command, watchStdin, requireP2P, bridge, publisher }, deadline) {
   const env = { ...process.env, [DEADLINE_ENV]: new Date(deadline).toISOString() };
   delete env[DESCRIPTOR_PATH_ENV];
   delete env[PUBLISHER_BIN_ENV];
@@ -330,22 +495,56 @@ async function supervise({ command, watchStdin, bridge, publisher }, deadline) {
   let prepareAttempted = false;
   let renewal;
   let publisherDir;
+  let controlDir;
+  let host;
+  let uploadHook;
   try {
     // 先让已关闭的 SSH stdin 发出 EOF，然后才启动 helper 或发布进程。
     if (watchStdin) await new Promise((resolve) => setImmediate(resolve));
     signal.throwIfAborted();
     if (publisher) {
-      if (
-        publisher.wrapper &&
-        !(await readFile(publisher.wrapper, "utf8")).includes(PUBLISHER_BIN_ENV)
-      ) {
-        throw new SupervisorError("release wrapper must support FENJUE_RELEASE_PUBLISHER_BIN");
+      if (publisher.wrapper) {
+        const wrapper = await readFile(publisher.wrapper, "utf8");
+        if (!wrapper.includes(PUBLISHER_BIN_ENV)) {
+          throw new SupervisorError("release wrapper must support FENJUE_RELEASE_PUBLISHER_BIN");
+        }
+        if (
+          requireP2P &&
+          !["FENJUE_RELEASE_UPLOAD_NODE", "FENJUE_RELEASE_UPLOAD_SCRIPT"].every((name) =>
+            wrapper.includes(name),
+          )
+        ) {
+          throw new SupervisorError("release wrapper must support the supervised P2P upload hook");
+        }
       }
       publisherDir = await mkdtemp(join(tmpdir(), "fenjue-release-publisher-"));
       const filename = process.platform === "win32" ? "fenjue-release.exe" : "fenjue-release";
       const path = join(publisherDir, filename);
       await buildPublisher(publisher, path, env, signal);
       env[PUBLISHER_BIN_ENV] = path;
+    }
+    if (requireP2P) {
+      const base = join(homedir(), ".fenjue-release", "p2p");
+      const config = await readHostConfig(base);
+      if (process.platform === "win32") {
+        const routeHelper = join(base, "fenjue-route-helper.exe");
+        await access(routeHelper).catch(() => {
+          throw new SupervisorError(
+            "P2P Host requires fenjue-route-helper.exe in its base directory",
+          );
+        });
+        env.FENJUE_RELEASE_UPLOAD_ROUTE_HELPER = routeHelper;
+      }
+      // Windows 从用户 profile 继承 DACL，Host 在写入 capability 前复核权限。
+      controlDir = await mkdtemp(join(homedir(), ".fenjue-release-control-"));
+      env[CONTROL_DIR_ENV] = controlDir;
+      env[REQUIRE_P2P_ENV] = "1";
+      signal.throwIfAborted();
+      host = startHost(base, config, env, controller);
+      await waitForHost(host, signal);
+      uploadHook = await openUploadHook((args, cwd) =>
+        uploadWithLeaseRetry(args, cwd, config.peerDeviceId, env, signal),
+      );
     }
     if (bridge) {
       prepareAttempted = true;
@@ -354,8 +553,23 @@ async function supervise({ command, watchStdin, bridge, publisher }, deadline) {
       );
       renewal = renewLease(bridge, env, signal).catch((error) => controller.abort(error));
     }
-    const result = await runChild("release command", command, { env, signal });
+    const result = await runChild("release command", command, {
+      env: { ...env, ...uploadHook?.env },
+      signal,
+    });
     signal.throwIfAborted();
+    if (uploadHook) {
+      const uploadExit = uploadHook.exitCode;
+      if (result.code === 0 && uploadExit === undefined) {
+        throw new SupervisorError("release command did not invoke the supervised P2P upload hook");
+      }
+      if (uploadExit && result.code !== uploadExit) {
+        throw new SupervisorError(
+          "release wrapper did not propagate the upload exit code",
+          uploadExit,
+        );
+      }
+    }
     return result.code;
   } finally {
     controller.abort();
@@ -368,16 +582,22 @@ async function supervise({ command, watchStdin, bridge, publisher }, deadline) {
         console.error(`[release-supervisor] ${error.message}; Host lease will expire`);
       }
     }
-    if (publisherDir) {
-      // 只删除本次 mkdtemp 产生的独立构建目录。
-      await rm(publisherDir, { recursive: true, force: true });
+    try {
+      await uploadHook?.close();
+      await host?.stop();
+      if (controlDir) await rm(controlDir, { recursive: true, force: true });
+    } finally {
+      if (publisherDir) {
+        // 只删除本次 mkdtemp 产生的独立构建目录。
+        await rm(publisherDir, { recursive: true, force: true });
+      }
+      if (watchStdin) {
+        process.stdin.pause();
+        process.stdin.off("end", onStdinEnd);
+        process.stdin.off("error", onStdinEnd);
+      }
+      for (const [name, listener] of signalHandlers) process.off(name, listener);
     }
-    if (watchStdin) {
-      process.stdin.pause();
-      process.stdin.off("end", onStdinEnd);
-      process.stdin.off("error", onStdinEnd);
-    }
-    for (const [name, listener] of signalHandlers) process.off(name, listener);
   }
 }
 

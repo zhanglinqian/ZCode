@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign as edSign, verify as edVerify } from "node:crypto";
 import { lstat, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { Socket as UdpSocket } from "node:dgram";
 import http from "node:http";
 import { registerHooks } from "node:module";
 import { createServer } from "node:net";
@@ -148,6 +149,7 @@ function createEndpointOptions(role, ownDevice, peerRecord, peerEndpoint, interf
     }),
     interfaceName,
     receiveUploads: true,
+    tuneUploadSocket: true,
     enableSctpGapAckDelay: role === "main",
     // 同机回归隔离 OS 物理网卡和路由探测，保留真实 ICE socket 绑定及候选检查。
     verifyPhysicalSource: async (name, source) =>
@@ -398,6 +400,12 @@ test(
         undefined,
         2,
       );
+    const tuned = new Set();
+    const setBuffer = UdpSocket.prototype.setRecvBufferSize;
+    t.mock.method(UdpSocket.prototype, "setRecvBufferSize", function (size) {
+      if (size === 2 * 1024 * 1024) tuned.add(this);
+      return setBuffer.call(this, size);
+    });
     const socket = await connectThroughProxy(descriptor.proxyEndpoint, descriptor.capability).catch(
       (error) => {
         throw new Error(`${error.message}; diagnostics=${diagnostics()}`);
@@ -405,6 +413,7 @@ test(
     );
     socket.on("error", (error) => sinkErrors.push(error));
     socket.on("data", (chunk) => receivedDown.push(chunk));
+    assert.equal(tuned.size, 2, "both dedicated upload sockets must request the receive buffer");
     socket.write(upload);
     await new Promise((resolve, reject) => {
       const poll = setInterval(() => {

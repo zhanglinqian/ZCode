@@ -143,9 +143,9 @@ manifest 走 HTTP 无 TLS，sha512 只保证传输完整；mac 自更新会执�
 
 **默认执行保存工作流 `fenjue-release`**（`.zcode/workflows/fenjue-release.dwf.ts`），阶段和构建机以 [fenjue-release 工作流手册](./fenjue-release-workflow.md) 为准：Mac 本机打 macOS（焚诀只构建 zip，不生成不发布的 dmg）与 Source Server，ROG-9 Windows 主检出打 Windows，ROG-9 WSL 主检出打 Linux 与 Android。开包前工作流先把本地改动提交、合并 `main` 并推送，再按顺序检查并对齐 Mac、ROG-9 Windows、ROG-9 WSL 三个源码 checkout 到同一个已推送 commit SHA；独立预检并行，之后四端应用并行构建，Mac 上 Source Server 与 macOS 应用串行（Linux 只打 AppImage；Android 与 Linux 复用同一 WSL checkout，写入面不相交）。Source Server 构建必须显式设置 `ZCODE_ENV=production ZCODE_FENJUE_IDENTITY=1`；四个归档与描述符每次构建并验包，逐个确认 `manifest.json.productId=fenjue`、含 `bin/fenjue` 且不含 `bin/zcode`，然后随应用平台进入单通道上传队列的末尾，封存到版本目录且不 promote。Source Server 未成功封存时不切换本轮任何应用入口；其余已封存应用平台完成 CAS promote 与远端复核。已封存 Source Server 版本不可通过标准发布器重封；既有版本修复须按单独授权的存储侧流程处理，不改变常规版本不可变保护。只有 workflow 不可用/失败或用户明确要求时才按本文下面的手工命令执行，并说明原因。
 
-ROG-9 WSL 的工具链与 Mac、ROG-9 Windows 一致，均由 mise 管理（Node/pnpm/Flutter/Android SDK/JDK），无需额外预配置；workflow 预检确认版本与 `apps/fenjue-mobile/android/local.properties` 的 WSL SDK 路径即可，并能只读读取 ROG-9 Windows 用户目录下现有发行 keystore；不把 keystore 从 Mac 复制过去。Android 只将已验 APK 回传 Mac，candidate 清单由 Mac 用现有更新私钥生成。预检发现版本/路径异常或签名材料缺失时停止，先处理再发包。
+ROG-9 WSL 的工具链与 Mac、ROG-9 Windows 一致，均由 mise 管理（Node/pnpm/Flutter/Android SDK/JDK），无需额外预配置；workflow 预检确认版本与 `apps/fenjue-mobile/android/local.properties` 的 WSL SDK 路径即可，并能只读读取 ROG-9 Windows 用户目录下现有发行 keystore；不把 keystore 从 Mac 复制过去。Android 的 APK 留在 WSL，candidate 清单由 WSL 用现有更新私钥生成，并由 WSL 的 `rog9-upload` 身份 stage/upload/seal，不回传 Mac。预检发现版本/路径异常或签名材料缺失时停止，先处理再发包。
 
-发布前也要核对 SSH 别名的实际主机身份与既有 `fenjue-releases` 目录；ROG-9 的 `aliyun-hz` 可能仍指向另一台旧服务器。发现不一致时，只在本次发布命令中显式指定正确目标与既有身份文件，不向错误主机写入，也不擅自改变该别名的其他用途。Windows 产物仍由 ROG-9 直接上传中枢殿。
+发布前也要核对 SSH 别名的实际主机身份与既有 `fenjue-releases` 目录；ROG-9 的 `aliyun-hz` 可能仍指向另一台旧服务器。发现不一致时，只在本次发布命令中显式指定正确目标与既有身份文件，不向错误主机写入，也不擅自改变该别名的其他用途。Windows 产物由 ROG-9 直接上传行渊。
 
 Windows 侧构建（与常规 fenjue 构建唯一差异是多一个环境变量）：
 
@@ -189,7 +189,7 @@ C:\Users\zhang\.fenjue-release\release-win.ps1 -Version 4.0.38
 
 ```bash
 ~/.fenjue-release-ca 下的 operator.pem/operator.key + manifest-private.pem
-fenjue-release -endpoint https://10.9.0.1:8443 ... -state <state 目录> \
+fenjue-release -endpoint https://10.9.0.6:8443 ... -state <state 目录> \
   promote -expected <切换前公网清单 sha256> <platform> <version>
 ```
 

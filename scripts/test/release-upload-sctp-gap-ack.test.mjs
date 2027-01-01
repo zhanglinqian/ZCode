@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const chunkModule = new URL("./sctp/src/chunk.js", import.meta.resolve("werift"));
-const { AbortChunk, DataChunk, HeartbeatChunk, parsePacket, serializePacket } = require(fileURLToPath(chunkModule));
+const { AbortChunk, DataChunk, HeartbeatChunk, SackChunk, parsePacket, serializePacket } = require(fileURLToPath(chunkModule));
 const { SCTP } = require(fileURLToPath(new URL("./sctp.js", chunkModule)));
 
 function data(tsn, sequence = 0) {
@@ -84,6 +84,54 @@ test("发布 SCTP 计时器回调尚未执行时也遵守缺口等待期限", as
   await tick(5);
   assert.equal(sacks().length, 1);
 });
+
+for (const fillGap of [true, false]) {
+  test(`发布 SCTP 正常处理反向纯 SACK 并继续原等待（${fillGap ? "补齐" : "到期"}）`, async (t) => {
+    let now = 0;
+    t.mock.method(performance, "now", () => now);
+    const { association, receive, sacks, tick } = fixture(t, { maxChunks: 2 });
+    const reverseSack = new SackChunk();
+    reverseSack.cumulativeTsn = association.lastSackedTsn;
+    await receive(reverseSack);
+    assert.equal(association.gapAckDelay.pending, undefined);
+
+    await receive(data(102, 1));
+    const pending = association.gapAckDelay.pending;
+    const { timer, deadline } = pending;
+    now = 4;
+    await tick(4);
+    reverseSack.cumulativeTsn = (reverseSack.cumulativeTsn + 1) >>> 0;
+    await receive(reverseSack);
+    assert.equal(association.lastSackedTsn, reverseSack.cumulativeTsn);
+    assert.equal(sacks().length, 0);
+    assert.equal(association.gapAckDelay.pending, pending);
+    assert.equal(pending.count, 1);
+    assert.equal(pending.timer, timer);
+    assert.equal(pending.deadline, deadline);
+
+    if (fillGap) await receive(data(101));
+    now = 5;
+    await tick(1);
+    assert.deepEqual(sacks().map((sack) => [sack.cumulativeTsn, sack.gaps]),
+      fillGap ? [[102, []]] : [[100, [[2, 2]]]]);
+  });
+}
+
+for (const mixed of [false, true]) {
+  test(`发布 SCTP 对${mixed ? "混合包" : "到期后到达的纯 SACK"}立即反馈缺口`, async (t) => {
+    let now = 0;
+    t.mock.method(performance, "now", () => now);
+    const { association, receive, sacks, tick } = fixture(t);
+    await receive(data(102, 1));
+    const reverseSack = new SackChunk();
+    reverseSack.cumulativeTsn = association.lastSackedTsn;
+    now = mixed ? 4 : 5;
+    await receive(reverseSack, ...(mixed ? [data(103, 2)] : []));
+    assert.deepEqual(sacks().map((sack) => sack.gaps), [[[2, mixed ? 3 : 2]]]);
+    await tick(5);
+    assert.equal(sacks().length, 1);
+  });
+}
 
 test("发布 SCTP 收到对端 ABORT 后取消待发 SACK", async (t) => {
   const { receive, sacks, tick, association } = fixture(t);
