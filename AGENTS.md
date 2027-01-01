@@ -92,7 +92,7 @@ App 业务单测已退役，不新增或恢复 App 业务单测 test/spec 或 `c
 
 ## Fen Jue 发布（增量更新）
 
-- **打包发布默认用保存工作流执行**：用户要求打包/发布焚诀（1 端或多端）时，默认运行项目保存工作流 `fenjue-release`（`.zcode/workflows/fenjue-release.dwf.ts`；参数 `platforms`、`channel`、`publish`；执行依据见 `docs/desktop/fenjue-release-workflow.md`）。只有工作流不可用、运行失败，或用户明确要求手工时，才按手册手工分阶段执行，并在汇报里说明原因。工作流唯一不做的前置是升版本号；**提交、合并 `main`、推送 `origin/main` 由工作流阶段 0 完成**：有未提交改动就按 Conventional Commits 提交（中文描述、首行 ≤ 50 字符、不跳过钩子、不加 co-author），不在 `main` 就切过去 `--no-ff` 合并，再推送。改动里出现凭据类文件、合并冲突或推送被拒时停下交还用户，不自动解决、不强推、不自动 rebase。
+- **打包发布默认用保存工作流执行**：用户要求打包/发布焚诀（1 端或多端）时，默认运行项目保存工作流 `fenjue-release`（`.zcode/workflows/fenjue-release.dwf.ts`；参数 `platforms`、`channel`、`publish`；执行依据见 `docs/desktop/fenjue-release-workflow.md`）。只有工作流不可用、运行失败，或用户明确要求手工时，才按手册手工分阶段执行，并在汇报里说明原因。工作流唯一不做的前置是升版本号；**提交、合并 `main`、推送 `origin/main` 由工作流阶段 0 完成**：有未提交改动就按 Conventional Commits 提交（中文描述、首行 ≤ 50 字符、不跳过钩子、不加 co-author），不在 `main` 就切过去 `--no-ff` 合并。主控抓取并合入远端 `main` 后核对本轮版本，再推送并复核完整 SHA。改动里出现凭据类文件、合并冲突或推送失败时停下交还用户，不自动解决、不强推、不自动 rebase。
 - **工作流支持 Mac 或 ROG-9 Windows 作为主控**：当前设备负责阶段 0、源码对齐、构建编排与上传；构建/签名/promote 按角色固定——macOS/Source Server/Android 上传与 operator promote 归 Mac，Windows 归 ROG-9，Linux/Android 构建归 WSL；WSL 不作主控。Mac 是发布锚点，不得把 operator/mac-upload 证书复制到 Windows/WSL。工作流文件在 `.zcode/workflows/`（`.gitignore` 忽略），跨设备需同步同一份脚本。
 - **新增依赖要先在构建机安装**：`pnpm bundle:desktop` 不会自动安装依赖。当版本变更了 `package.json` / `pnpm-lock.yaml`（新增或升级 npm 依赖）时，远程构建机（ROG-9 / WSL）构建前必须先 `pnpm install --frozen-lockfile`。
 - **四端默认构建机固定**：macOS 在本机 `/Volumes/data/GitHub/ZCode`；Windows 在 ROG-9 `E:\GitHub\ZCode`；Linux 与 Android 都在 ROG-9 Ubuntu WSL 主仓库 `/home/zhang/project/github/ZCode`（Android 工程为该仓库内 `apps/fenjue-mobile`）。不得复制源码到其他目录构建。
