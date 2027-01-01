@@ -263,12 +263,18 @@ export const pairedDeviceP2p: PairedDeviceP2pContract = {
     };
   },
   deriveSignalCipher,
-  createPeerConnection(stunUrls) {
+  createPeerConnection(stunUrls, localIPv4) {
     if (stunUrls.length > 4 || stunUrls.some((url) => !/^stun:[^\s]+$/i.test(url)))
       throw new Error("paired-device.p2p.invalidStunServer");
     return new RTCPeerConnection({
       iceServers: stunUrls.map((urls) => ({ urls })),
       iceTransportPolicy: "all",
+      ...(localIPv4 && {
+        iceInterfaceAddresses: { udp4: localIPv4 },
+        iceUseIpv6: false,
+        iceUseTcp: false,
+        iceUseDefaultStunServer: false,
+      }),
     });
   },
   createByteStream(channel, onClosed) {

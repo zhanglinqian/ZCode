@@ -13,13 +13,15 @@
  */
 import { BrowserWindow, ipcMain } from "electron";
 import type { UtilityProcess } from "electron";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { createCredentialService } from "@zcode/services/node";
 import {
+  HostMessageTypes,
   PlatformChannels,
   ZCODE_PRODUCT_FLAVOR,
   ZCODE_PRODUCT_ID,
   encodeUnifiedPairingCode,
+  hostPairedDeviceRevokedResultResponseSchema,
   type PairedDeviceRecord,
   type PairingRequest,
 } from "@zcode/shared";
@@ -36,11 +38,13 @@ import {
   type RelayClient,
 } from "../../shared/paired-devices/index.js";
 import { createLanDiscovery, type LanDiscovery } from "./lanDiscovery.js";
+import { createReleaseUploadEndpoint, type ReleaseUploadEndpoint } from "../../shared/paired-devices/release-upload/index.js";
 import { startInboundPairedDeviceAcceptor } from "./inboundAcceptor.js";
 import type { InboundAcceptorDependencies } from "./inboundAcceptor.js";
 import {
   PAIRED_DEVICE_RELAY_PRODUCT_ID,
   resolvePairedDeviceRecordProductId,
+  type PairedDeviceId,
 } from "@zcode/shared/paired-devices";
 import type { PairedDeviceInboundAcceptor } from "./contract.js";
 import {
@@ -54,6 +58,8 @@ export interface PairedDeviceServiceDependencies {
   onMobileSession?: InboundAcceptorDependencies["onMobileSession"];
   /** 主窗口 Host 的定位方式；入站挂载沿用 BrowserWindow.getAllWindows()[0] 的既有口径。 */
   getPrimaryHostProcess: (webContentsId: number) => UtilityProcess | undefined;
+  /** 本机存活 Window Host 列表；配对撤销只通知这些本机进程（docs/paired-devices §7.3.5）。 */
+  getLocalHostProcesses: () => Iterable<UtilityProcess>;
   logger: {
     info: (...args: unknown[]) => void;
     warn: (...args: unknown[]) => void;
@@ -105,6 +111,78 @@ export function createPairedDeviceService(
         win.webContents.send(PlatformChannels.PairedDeviceInboundPeersChanged);
     }
   }
+
+  const PAIRED_DEVICE_REVOKED_CONFIRM_TIMEOUT_MS = 5_000;
+
+  function notifyLocalHostPairedDeviceRevoked(
+    host: UtilityProcess,
+    deviceId: PairedDeviceId,
+    pairedAt: number,
+  ): Promise<void> {
+    if (!host.pid) return Promise.resolve();
+    const requestId = randomUUID();
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (error?: unknown) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        host.off("message", onMessage);
+        host.off("exit", onExit);
+        if (error) {
+          deps.logger.warn(
+            `[paired-devices] local host pid=${host.pid ?? "unknown"} did not confirm revocation device=${deviceId}`,
+            error,
+          );
+        }
+        resolve();
+      };
+      const onMessage = (raw: unknown) => {
+        const parsed = hostPairedDeviceRevokedResultResponseSchema.safeParse(raw);
+        if (
+          !parsed.success ||
+          parsed.data.requestId !== requestId ||
+          parsed.data.deviceId !== deviceId
+        ) {
+          return;
+        }
+        finish();
+      };
+      const onExit = () =>
+        finish(new Error("paired-device.hostExitedBeforeConfirm"));
+      timer = setTimeout(
+        () => finish(new Error("paired-device.hostConfirmTimeout")),
+        PAIRED_DEVICE_REVOKED_CONFIRM_TIMEOUT_MS,
+      );
+      timer.unref?.();
+      host.on("message", onMessage);
+      host.once("exit", onExit);
+      try {
+        host.postMessage({
+          type: HostMessageTypes.PairedDeviceRevoked,
+          requestId,
+          deviceId,
+          pairedAt,
+        });
+      } catch (error) {
+        finish(error);
+      }
+    });
+  }
+
+  async function notifyLocalHostsPairedDeviceRevoked(
+    deviceId: PairedDeviceId,
+    pairedAt: number,
+  ): Promise<void> {
+    // 只通知本机存活的 Window Host（入口注入 windowHostProcessMap），不涉及其它设备或远控连接。
+    const hosts = [...deps.getLocalHostProcesses()];
+    await Promise.all([
+      releaseUpload?.revokePeer(deviceId),
+      ...hosts.map((host) => notifyLocalHostPairedDeviceRevoked(host, deviceId, pairedAt)),
+    ]);
+  }
+
   function createPairedDeviceAcceptor(port: number): PairedDeviceInboundAcceptor {
     const acceptor = startInboundPairedDeviceAcceptor({
       // 手机 v2 会话依赖入口的手机会话管理，留在入口实现并注入（docs/paired-devices §7.3.1）。
@@ -124,6 +202,8 @@ export function createPairedDeviceService(
         }),
       onPairingRequest: (pending) =>
         presentIncomingPairedDevicePairing(pending.request, pending.resolve),
+      onPeerRevoked: (record) =>
+        notifyLocalHostsPairedDeviceRevoked(record.deviceId, record.pairedAt),
       getPrimaryHostProcess: () => {
         const [primaryWindow] = BrowserWindow.getAllWindows();
         return primaryWindow
@@ -203,6 +283,7 @@ export function createPairedDeviceService(
   );
   // 中枢殿中继客户端（Main 侧）：承担「被配对」与「被连接」的入站方向；发起方的出站连接由 Host 自己的客户端完成。
   let pairedDeviceRelay: RelayClient | undefined;
+  let releaseUpload: ReleaseUploadEndpoint | undefined;
   const pairedDeviceP2p: PairedDeviceP2pService = createPairedDeviceP2pService({
     role: "main",
     pairedDeviceProductId: ZCODE_PRODUCT_ID,
@@ -246,6 +327,8 @@ export function createPairedDeviceService(
   }
   function startPairedDeviceRelay(): void {
     pairedDeviceRelay?.stop();
+    void releaseUpload?.dispose();
+    releaseUpload = undefined;
     pairedDeviceRelay = undefined;
     void getPairedDeviceRelayUrl()
       .then((url) => {
@@ -270,6 +353,10 @@ export function createPairedDeviceService(
                 ),
               );
           },
+          onReleaseUploadCapability: (message) => releaseUpload?.handleCapability(message),
+          onReleaseUploadSignal: (message) => releaseUpload?.handleSignal(message),
+          onReleaseUploadError: (error) => releaseUpload?.handleError(error),
+          onOffline: () => releaseUpload?.resetRelay(),
           onP2PSignal: (message) => pairedDeviceP2p.handleSignal(message),
           onP2PError: (negotiationId, code) => pairedDeviceP2p.handleError(negotiationId, code),
           onIncomingStream: (stream) =>
@@ -305,25 +392,59 @@ export function createPairedDeviceService(
             deps.logger.info(
               `[paired-devices] pairing revoked by remote device=${byDeviceId}`,
             );
-            void pairedDeviceStore
-              .remove(byDeviceId)
-              .then(() =>
-                pairedDeviceInboundAcceptorRef.current.disconnectDevice(
-                  byDeviceId,
-                ),
-              )
-              .catch((error: unknown) => {
-                pairedDeviceInboundAcceptorRef.current.disconnectDevice(
-                  byDeviceId,
+            void (async () => {
+              // 目录是唯一事实源：先落盘删除，再断开入站连接并通知本机 Host 关闭 ordinary P2P owner。
+              let record: PairedDeviceRecord | undefined;
+              try {
+                record = await pairedDeviceStore.resolveRecord(byDeviceId);
+              } catch (error: unknown) {
+                deps.logger.warn(
+                  "[paired-devices] failed to read revoked pairing record",
+                  error,
                 );
+              }
+              try {
+                await pairedDeviceStore.remove(byDeviceId);
+              } catch (error: unknown) {
+                pairedDeviceInboundAcceptorRef.current.disconnectDevice(byDeviceId);
                 deps.logger.warn(
                   "[paired-devices] failed to apply remote revoke",
                   error,
                 );
-              });
+                return;
+              }
+              pairedDeviceInboundAcceptorRef.current.disconnectDevice(byDeviceId);
+              if (record) {
+                await notifyLocalHostsPairedDeviceRevoked(
+                  record.deviceId,
+                  record.pairedAt,
+                );
+              }
+            })().catch((error: unknown) => {
+              deps.logger.warn(
+                "[paired-devices] failed to propagate remote revoke",
+                error,
+              );
+            });
           },
         });
         pairedDeviceRelay = client;
+        const interfaceName = process.env.FENJUE_RELEASE_UPLOAD_INTERFACE;
+        if (ZCODE_PRODUCT_ID === "fenjue" && interfaceName && url.startsWith("wss://") &&
+            process.env.FENJUE_RELEASE_UPLOAD_RECEIVE === "1") {
+          releaseUpload = createReleaseUploadEndpoint({
+            role: "main", pairedDeviceProductId: ZCODE_PRODUCT_ID, relay: client,
+            getIdentity: getOrCreateDeviceIdentity, verifyPeerSignature: verifyDeviceMessage,
+            interfaceName, receiveUploads: true,
+            async resolvePeer(deviceId) {
+              return (await pairedDeviceStore.reload()).find((record) => record.deviceId === deviceId);
+            },
+            async getStunUrls() {
+              const stunUrl = createSelfHostedStunUrl(url);
+              return stunUrl ? [stunUrl] : [];
+            },
+          });
+        }
         client.start();
       })
       .catch((error: unknown) => {
@@ -499,18 +620,21 @@ export function createPairedDeviceService(
   ipcMain.handle(
     PlatformChannels.RemovePairedDevice,
     async (_event, payload: { deviceId: string }) => {
-      // 先经中继通知对端（它不在线时中继仍会删除配对关系，之后不再把双方视为已配对），
-      // 再做本机撤销与局域网通知；中继这一步失败不阻止本机撤销。
-      if (pairedDeviceRelay?.online) {
-        try {
-          pairedDeviceRelay.revoke(payload.deviceId);
-        } catch (error) {
-          deps.logger.warn("[paired-devices] relay revoke failed", error);
+      await revokePairedDevice(payload.deviceId, async (record) => {
+        pairedDeviceInboundAcceptorRef.current.disconnectDevice(payload.deviceId);
+        // 本机记录已先在 revokePairedDevice 内持久化失效，再经中继通知对端；
+        // 对端不在线时中继仍删除配对关系，中继这一步失败不阻止本机撤销。
+        if (pairedDeviceRelay?.online) {
+          try {
+            pairedDeviceRelay.revoke(payload.deviceId);
+          } catch (error) {
+            deps.logger.warn("[paired-devices] relay revoke failed", error);
+          }
         }
-      }
-      await revokePairedDevice(payload.deviceId, () =>
-        pairedDeviceInboundAcceptorRef.current.disconnectDevice(payload.deviceId),
-      );
+        if (record) {
+          await notifyLocalHostsPairedDeviceRevoked(record.deviceId, record.pairedAt);
+        }
+      });
     },
   );
   function presentIncomingPairedDevicePairing(
@@ -536,6 +660,8 @@ export function createPairedDeviceService(
   }
 
   function dispose(): void {
+    void releaseUpload?.dispose();
+    releaseUpload = undefined;
     pairedDeviceP2p.dispose();
     pairedDeviceLanDiscovery?.stop();
     // 修复原因（2026-12-20，方案 §8.4 D6）：此前中继客户端在退出时不停，连接靠进程退出回收。

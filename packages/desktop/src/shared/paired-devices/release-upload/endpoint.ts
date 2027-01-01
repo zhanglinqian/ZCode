@@ -1,0 +1,279 @@
+import type { PairedDeviceId, PairedDeviceRecord } from "@zcode/shared/paired-devices";
+import { isIPv4, type Socket } from "node:net";
+import { networkInterfaces } from "node:os";
+import type { RTCPeerConnection } from "werift";
+import { PairedDeviceP2pError, type PairedDeviceP2pByteStream } from "../p2p/index.js";
+import { authenticateReleaseUploadStream } from "./authenticate.js";
+import { createReleaseUploadProxy, type ReleaseUploadProxy } from "./connectProxy.js";
+import {
+  createReleaseUploadCreditStream,
+  ReleaseUploadCreditError,
+  type ReleaseUploadCreditStream,
+} from "./creditStream.js";
+import { monitorReleaseUploadRoute, type VerifyReleaseUploadRoute } from "./directRoute.js";
+import { createReleaseUploadLease, type ReleaseUploadLease } from "./lease.js";
+import {
+  createReleaseUploadNegotiator,
+  type ReleaseUploadNegotiatorDependencies,
+} from "./negotiation.js";
+import { verifyReleaseUploadPhysicalSource, verifyReleaseUploadPlatformRoute } from "./platformRoute.js";
+import { attachReleaseUploadTunnel, openReleasePublisherSocket } from "./tunnel.js";
+
+export interface ReleaseUploadEndpointOptions extends Omit<
+  ReleaseUploadNegotiatorDependencies,
+  "createStream" | "onIncomingStream" | "authorizeIncoming" | "getLocalDeviceId" | "resolveSourceIPv4"
+> {
+  getIdentity(): Promise<{
+    deviceId: PairedDeviceId;
+    privateKey: string;
+    productId?: "zcode" | "fenjue";
+  }>;
+  interfaceName: string;
+  receiveUploads: boolean;
+  verifyRoute?: VerifyReleaseUploadRoute;
+  verifyPhysicalSource?: typeof verifyReleaseUploadPhysicalSource;
+}
+
+export interface ReleaseUploadRun {
+  runId: string;
+  peerDeviceId: PairedDeviceId;
+  expiresAt: number;
+  privateDirectory: string;
+}
+
+interface ActiveRun {
+  run: ReleaseUploadRun;
+  lease: ReleaseUploadLease;
+  proxy?: ReleaseUploadProxy;
+}
+
+function classifyFailure(error: unknown): "terminal" | "connectivity" {
+  if (error instanceof PairedDeviceP2pError || error instanceof ReleaseUploadCreditError) {
+    return error.terminal ? "terminal" : "connectivity";
+  }
+  if (
+    error instanceof Error &&
+    ([
+      "release-upload.tunnelIdle",
+      "release-upload.tunnelClosed",
+      "release-upload.dataChannelClosed",
+      "release-upload.directRouteUnverified",
+      "release-upload.directRouteChanged",
+      "release-upload.nonDirectCandidatePair",
+      "release-upload.sourceInterfaceChanged",
+    ].includes(error.message) ||
+      ["ECONNRESET", "ETIMEDOUT", "EPIPE"].includes(String((error as NodeJS.ErrnoException).code)))
+  )
+    return "connectivity";
+  return "terminal";
+}
+
+export function createReleaseUploadEndpoint(options: ReleaseUploadEndpointOptions) {
+  const connections = new WeakMap<
+    PairedDeviceP2pByteStream,
+    { stream: ReleaseUploadCreditStream; connection: RTCPeerConnection }
+  >();
+  let disposed = false;
+  let activeRun: ActiveRun | undefined;
+  const negotiator = createReleaseUploadNegotiator({
+    ...options,
+    async getLocalDeviceId() {
+      return (await options.getIdentity()).deviceId;
+    },
+    async resolveSourceIPv4() {
+      const { interfaceName } = options;
+      const addresses = networkInterfaces()[interfaceName]?.filter(
+        ({ address, internal }) =>
+          !internal && isIPv4(address) && address !== "0.0.0.0" && !address.startsWith("10.9.0."),
+      );
+      const source = addresses?.[0];
+      if (source && addresses?.length === 1) {
+        const verify = options.verifyPhysicalSource ?? verifyReleaseUploadPhysicalSource;
+        const signal = AbortSignal.timeout(250);
+        if ((await verify(interfaceName, source.address, signal)) && !signal.aborted)
+          return source.address;
+      }
+      throw new PairedDeviceP2pError("release-upload.sourceInterfaceChanged", false);
+    },
+    authorizeIncoming: () => (options.receiveUploads ? "allow" : "unsupported"),
+    createStream(channel, connection, onClose) {
+      const stream = createReleaseUploadCreditStream(channel, onClose);
+      connections.set(stream, { stream, connection });
+      return stream;
+    },
+    onIncomingStream(stream, peerDeviceId, markAuthenticated) {
+      void accept(stream, peerDeviceId, markAuthenticated);
+    },
+  });
+
+  async function currentPeer(
+    peerDeviceId: PairedDeviceId,
+    expectedKey?: string,
+  ): Promise<PairedDeviceRecord> {
+    const peer = await options.resolvePeer(peerDeviceId);
+    if (
+      disposed ||
+      !peer ||
+      peer.clientRole === "controller" ||
+      peer.platform === "android" ||
+      (peer.productId ?? options.pairedDeviceProductId) !== options.pairedDeviceProductId ||
+      (expectedKey !== undefined && expectedKey !== peer.publicKey)
+    ) {
+      throw new PairedDeviceP2pError("release-upload.pairingChanged", true);
+    }
+    return peer;
+  }
+
+  async function watch(
+    bytes: PairedDeviceP2pByteStream,
+    signal: AbortSignal,
+    onLost: (error: Error) => void,
+  ) {
+    const route = connections.get(bytes);
+    if (!route) throw new Error("release-upload.connectionUnavailable");
+    const stop = await monitorReleaseUploadRoute({
+      connection: route.connection,
+      interfaceName: options.interfaceName,
+      signal,
+      verifyRoute: options.verifyRoute ?? verifyReleaseUploadPlatformRoute,
+      onLost,
+    });
+    if (bytes.destroyed) {
+      stop();
+      throw new Error("release-upload.dataChannelClosed");
+    }
+    bytes.once("close", stop);
+    return route.stream;
+  }
+
+  async function accept(
+    bytes: PairedDeviceP2pByteStream,
+    peerDeviceId: PairedDeviceId,
+    markAuthenticated: () => void,
+  ) {
+    const lifetime = new AbortController();
+    const abort = () => lifetime.abort();
+    bytes.once("close", abort);
+    let upstream: Socket | undefined;
+    let dataStream: ReleaseUploadCreditStream | undefined;
+    try {
+      if (!options.receiveUploads) throw new Error("release-upload.disabled");
+      const peer = await currentPeer(peerDeviceId);
+      const identity = await options.getIdentity();
+      const result = await authenticateReleaseUploadStream({
+        stream: bytes,
+        role: "responder",
+        identity,
+        peer,
+        signal: lifetime.signal,
+        markAuthenticated,
+        async beforeReady(signal) {
+          dataStream = await watch(bytes, lifetime.signal, (error) => bytes.destroy(error));
+          await currentPeer(peerDeviceId, peer.publicKey);
+          upstream = await openReleasePublisherSocket(AbortSignal.any([signal, lifetime.signal]));
+        },
+      });
+      if (!upstream || !dataStream || result.head.length)
+        throw new Error("release-upload.unexpectedData");
+      attachReleaseUploadTunnel(upstream, dataStream, Buffer.alloc(0), () => {});
+    } catch {
+      upstream?.destroy();
+      bytes.destroy();
+      abort();
+    }
+  }
+
+  async function openTunnel(
+    peerDeviceId: PairedDeviceId,
+    signal: AbortSignal,
+    reportFailure: (error: Error) => void,
+  ) {
+    const peer = await currentPeer(peerDeviceId);
+    const identity = await options.getIdentity();
+    const established = await negotiator.connect(peerDeviceId, signal);
+    try {
+      const bytes = established.stream;
+      const result = await authenticateReleaseUploadStream({
+        stream: bytes,
+        role: "initiator",
+        identity,
+        peer,
+        signal,
+        markAuthenticated: established.markAuthenticated,
+      });
+      if (result.head.length) throw new Error("release-upload.unexpectedData");
+      const dataStream = await watch(bytes, signal, (error) => {
+        reportFailure(error);
+        bytes.destroy(error);
+      });
+      await currentPeer(peerDeviceId, peer.publicKey);
+      signal.throwIfAborted();
+      return (socket: Parameters<typeof attachReleaseUploadTunnel>[0], head: Buffer) =>
+        attachReleaseUploadTunnel(socket, dataStream, head, reportFailure);
+    } catch (error) {
+      established.stream.destroy();
+      throw error;
+    }
+  }
+
+  return {
+    handleCapability: negotiator.handleCapability,
+    handleSignal: negotiator.handleSignal,
+    handleError: negotiator.handleError,
+    resetRelay: negotiator.resetRelay,
+    revokePeer(peerDeviceId: PairedDeviceId) {
+      negotiator.revokePeer(peerDeviceId);
+      if (activeRun?.run.peerDeviceId === peerDeviceId) return activeRun.lease.revoke();
+      return Promise.resolve();
+    },
+    async prepare(run: ReleaseUploadRun): Promise<string> {
+      if (disposed || options.role !== "host" || activeRun)
+        throw new Error("release-upload.unavailable");
+      const lease = await createReleaseUploadLease({
+        ...run,
+        close() {
+          owner.proxy?.close();
+          if (activeRun === owner) activeRun = undefined;
+        },
+      });
+      const owner: ActiveRun = { run, lease };
+      // 等待 ACL 时可能已关闭 endpoint，或另一请求已取得租约。
+      if (disposed || activeRun) {
+        await lease.revoke();
+        throw new Error("release-upload.unavailable");
+      }
+      activeRun = owner;
+      try {
+        await currentPeer(run.peerDeviceId);
+        const proxy = await createReleaseUploadProxy({
+          runId: run.runId,
+          capability: lease.getConnectCapability(),
+          signal: lease.signal,
+          isLeaseCurrent: lease.isCurrent,
+          classifyFailure,
+          openTunnel: (signal) =>
+            openTunnel(run.peerDeviceId, signal, (error) => owner.proxy?.reportFailure(error)),
+        });
+        owner.proxy = proxy;
+        return await lease.publish(proxy.endpoint);
+      } catch (error) {
+        await lease.revoke();
+        throw error;
+      }
+    },
+    async renew(runId: string): Promise<void> {
+      if (!activeRun) throw new Error("release-upload.leaseUnavailable");
+      await activeRun.lease.renew(runId);
+    },
+    async stop(runId: string): Promise<void> {
+      await activeRun?.lease.stop(runId);
+    },
+    async dispose(): Promise<void> {
+      disposed = true;
+      negotiator.dispose();
+      await activeRun?.lease.revoke();
+    },
+  };
+}
+
+export type ReleaseUploadEndpoint = ReturnType<typeof createReleaseUploadEndpoint>;

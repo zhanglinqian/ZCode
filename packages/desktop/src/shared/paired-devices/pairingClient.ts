@@ -256,7 +256,10 @@ export async function renamePairedDevice(deviceId: string, displayName: string):
 }
 
 /** 处理对端发来的撤销请求：验签通过后把对端从本机目录删除。 */
-export async function handleIncomingRevoke(rawFrame: unknown): Promise<boolean> {
+export async function handleIncomingRevoke(
+  rawFrame: unknown,
+  onLocalRevoke?: (record: PairedDeviceRecord) => void | Promise<void>,
+): Promise<boolean> {
   const frame = lanRevokeClientFrameSchema.safeParse(rawFrame);
   if (!frame.success) return false;
   const { deviceId, timestamp, signature } = frame.data;
@@ -270,6 +273,8 @@ export async function handleIncomingRevoke(rawFrame: unknown): Promise<boolean> 
     return false;
   }
   await store.remove(deviceId as PairedDeviceId);
+  // 目录已持久化失效后再关闭连接/通知，调用方据此向本机 Host 传播撤销。
+  await onLocalRevoke?.(record);
   return true;
 }
 
@@ -279,13 +284,13 @@ export async function handleIncomingRevoke(rawFrame: unknown): Promise<boolean> 
  */
 export async function revokePairedDevice(
   deviceId: string,
-  onLocalRevoke?: () => void,
+  onLocalRevoke?: (record: PairedDeviceRecord | undefined) => void | Promise<void>,
 ): Promise<void> {
   const store = createPairedDeviceStore();
   const record = (await store.list()).find((item) => item.deviceId === deviceId);
   // 目录是admission唯一事实源：先持久化失效，再关闭现有连接/通知，避免重连窗口。
   await store.remove(deviceId as PairedDeviceId);
-  onLocalRevoke?.();
+  await onLocalRevoke?.(record);
   if (record?.lanEndpoint) {
     try {
       const identity = await getOrCreateDeviceIdentity();

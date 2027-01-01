@@ -6,6 +6,7 @@ import {
   p2pSignalSigningPayload,
   type PairedDeviceId,
   type PairedDeviceP2PSignalKind,
+  type ReleaseUploadSignal,
 } from "@zcode/shared/paired-devices";
 import { pairedDeviceP2p } from "./p2p.js";
 import type { PairedDeviceP2pByteStream } from "./contract.js";
@@ -26,7 +27,7 @@ const MAX_SDP_BYTES = 64 * 1024;
 // 保留所有 ICE 输出至 128 项，仍受 SDP 字节上限和固定协商 deadline 约束。
 const MAX_CANDIDATES_PER_DESCRIPTION = 128;
 
-type NegotiationMessage = PairedDeviceP2pSignalMessage;
+type NegotiationMessage = PairedDeviceP2pSignalMessage | ReleaseUploadSignal;
 
 export class PairedDeviceP2pError extends Error {
   constructor(message: string, readonly terminal: boolean) {
@@ -118,7 +119,7 @@ export function createPairedDeviceP2pService(
 ): PairedDeviceP2pService {
   const negotiations = new Map<string, Negotiation>();
   const peerOwners = new Map<PairedDeviceId, string>();
-  const startingIds = new Set<string>();
+  const startingPeers = new Map<string, PairedDeviceId>();
   let disposed = false;
 
   function removeState(state: Negotiation): void {
@@ -153,7 +154,7 @@ export function createPairedDeviceP2pService(
     if (state.closed || state.authenticated) return;
     state.authenticated = true;
     clearTimeout(state.timer);
-    state.abortSignal?.removeEventListener("abort", state.abortHandler!);
+    if (!dependencies.release) state.abortSignal?.removeEventListener("abort", state.abortHandler!);
   }
 
   function createState(
@@ -240,6 +241,11 @@ export function createPairedDeviceP2pService(
         message.expiresAt < message.issuedAt || message.expiresAt - message.issuedAt > SIGNAL_TTL_MS) {
       throw terminalError("paired-device.p2p.signalIdentityInvalid");
     }
+    if (message.type === "release-upload-signal") {
+      if (!dependencies.release?.verifySignal(message, peer))
+        throw terminalError("paired-device.p2p.signalSignatureInvalid");
+      return peer;
+    }
     const fields = { ...signalPayload(message), productId: dependencies.relayProductId, role: expectedRole };
     const signed = p2pSignalSigningPayload(message.sourceDeviceId, message.targetDeviceId, fields);
     if (!dependencies.verifyPeerSignature(peer.publicKey, signed, message.signature))
@@ -271,7 +277,7 @@ export function createPairedDeviceP2pService(
   function installPeerConnection(state: Negotiation, pc: RTCPeerConnection): void {
     state.pc = pc;
     state.iceSubscription = pc.iceConnectionStateChange.subscribe((iceState) => {
-      if (!state.established && iceState === "failed")
+      if ((!state.established || dependencies.release) && iceState === "failed")
         closeState(state, connectivityError("paired-device.p2p.iceFailed"));
     });
     pc.onDataChannel.subscribe((channel) => installDataChannel(state, channel));
@@ -283,6 +289,10 @@ export function createPairedDeviceP2pService(
       return;
     }
     if (state.channel) {
+      closeState(state, terminalError("paired-device.p2p.unexpectedDataChannel"));
+      return;
+    }
+    if (dependencies.release && channel.label !== "release-upload") {
       closeState(state, terminalError("paired-device.p2p.unexpectedDataChannel"));
       return;
     }
@@ -328,6 +338,13 @@ export function createPairedDeviceP2pService(
     });
   }
 
+  function openStream(state: Negotiation, channel: RTCDataChannel): PairedDeviceP2pByteStream {
+    const onClose = () => closeState(state);
+    return dependencies.release
+      ? dependencies.release.createStream(channel, state.pc!, onClose)
+      : pairedDeviceP2p.createByteStream(channel, onClose);
+  }
+
   async function runInitiator(state: Negotiation): Promise<void> {
     state.localEphemeral = pairedDeviceP2p.createEphemeralKeyPair();
     state.initiatorNonce = state.localEphemeral.nonce;
@@ -356,9 +373,16 @@ export function createPairedDeviceP2pService(
     deriveCipher(state, "host", state.localEphemeral, accept.data.responderEphemeralPublicKey,
       state.initiatorNonce, state.responderNonce);
 
-    const pc = pairedDeviceP2p.createPeerConnection(await dependencies.getStunUrls());
+    const stunUrls = await dependencies.getStunUrls();
+    const localIPv4 = dependencies.release && !state.closed
+      ? await dependencies.release.resolveSourceIPv4()
+      : undefined;
+    // STUN 配置查询期间可能已撤销本次协商，此时不能再分配连接。
+    if (state.closed) return;
+    const pc = pairedDeviceP2p.createPeerConnection(stunUrls, localIPv4);
     installPeerConnection(state, pc);
-    const channel = pc.createDataChannel("zcode-paired-device-v1", { ordered: true });
+    const label = dependencies.release ? "release-upload" : "zcode-paired-device-v1";
+    const channel = pc.createDataChannel(label, { ordered: true });
     installDataChannel(state, channel);
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
@@ -376,7 +400,7 @@ export function createPairedDeviceP2pService(
     if (state.closed) return;
     state.channelSubscription?.unSubscribe();
     state.channelSubscription = undefined;
-    const stream = pairedDeviceP2p.createByteStream(openChannel, () => closeState(state));
+    const stream = openStream(state, openChannel);
     state.stream = stream;
     state.established = true;
     if (!state.resultSettled) {
@@ -394,7 +418,13 @@ export function createPairedDeviceP2pService(
     state.initiatorNonce = init.nonce;
     state.responderNonce = ephemeral.nonce;
     deriveCipher(state, "main", ephemeral, init.ephemeralPublicKey, init.nonce, ephemeral.nonce);
-    const pc = pairedDeviceP2p.createPeerConnection(await dependencies.getStunUrls());
+    const stunUrls = await dependencies.getStunUrls();
+    const localIPv4 = dependencies.release && !state.closed
+      ? await dependencies.release.resolveSourceIPv4()
+      : undefined;
+    // 响应端在配置查询完成后同样要确认自己仍持有协商。
+    if (state.closed) return;
+    const pc = pairedDeviceP2p.createPeerConnection(stunUrls, localIPv4);
     installPeerConnection(state, pc);
     const accept = {
       version: 1 as const,
@@ -419,7 +449,7 @@ export function createPairedDeviceP2pService(
     if (state.closed) return;
     state.channelSubscription?.unSubscribe();
     state.channelSubscription = undefined;
-    const stream = pairedDeviceP2p.createByteStream(channel, () => closeState(state));
+    const stream = openStream(state, channel);
     state.stream = stream;
     state.established = true;
     try {
@@ -441,6 +471,8 @@ export function createPairedDeviceP2pService(
       dependencies.pairedDeviceProductId,
       peer.productId,
     )) return;
+    if (startingPeers.get(message.negotiationId) !== message.sourceDeviceId) return;
+    if (message.type === "release-upload-signal" && !dependencies.release?.authorizeInit(message)) return;
     const state = createState(message.negotiationId, localDeviceId, message.sourceDeviceId, peer.publicKey);
     await verifySignal(state, message);
     if (message.kind !== "init" || message.sequence !== 0)
@@ -474,12 +506,19 @@ export function createPairedDeviceP2pService(
       return state.result;
     },
     handleSignal(message) {
-      if (disposed) return;
+      if (disposed || (message.type === "release-upload-signal") !== Boolean(dependencies.release)) return;
       const state = negotiations.get(message.negotiationId);
       if (state) {
-        if (state.established) return;
+        if (state.established && (!dependencies.release || message.kind !== "cancel")) return;
         state.signalQueue = state.signalQueue.then(async () => {
+          if (state.closed) return;
           await verifySignal(state, message);
+          if (dependencies.release && message.kind === "cancel") {
+            if (!state.cipher) throw terminalError("paired-device.p2p.signalOrderInvalid");
+            state.cipher.open("cancel", message.sequence, message.payload);
+            closeState(state, terminalError("paired-device.p2p.cancelled"));
+            return;
+          }
           queueMessage(state, message);
         }).catch((error: unknown) => {
           closeState(state, error instanceof Error ? error : terminalError("paired-device.p2p.signalInvalid"));
@@ -487,19 +526,27 @@ export function createPairedDeviceP2pService(
         return;
       }
       if (dependencies.role === "main" && message.kind === "init" &&
-          !startingIds.has(message.negotiationId) && !peerOwners.has(message.sourceDeviceId)) {
-        startingIds.add(message.negotiationId);
+          !startingPeers.has(message.negotiationId) && !peerOwners.has(message.sourceDeviceId)) {
+        startingPeers.set(message.negotiationId, message.sourceDeviceId);
         void startResponder(message).catch((error: unknown) => {
           const state = negotiations.get(message.negotiationId);
           if (state) closeState(state, error instanceof Error ? error : connectivityError("paired-device.p2p.failed"));
-        }).finally(() => startingIds.delete(message.negotiationId));
+        }).finally(() => startingPeers.delete(message.negotiationId));
       }
     },
     handleError(negotiationId, code) {
       const state = negotiations.get(negotiationId);
-      if (!state || state.established) return;
+      if (!state || (state.established && !dependencies.release)) return;
       const terminal = code === "AUTH_FAILED" || code === "NOT_PAIRED" || code === "REVOKED" || code === "PROTOCOL";
       closeState(state, new PairedDeviceP2pError(`paired-device.p2p.relay.${code}`, terminal));
+    },
+    closePeer(peerDeviceId) {
+      for (const [id, peer] of startingPeers) {
+        if (peer === peerDeviceId && !negotiations.has(id)) startingPeers.delete(id);
+      }
+      const id = peerOwners.get(peerDeviceId);
+      const state = id ? negotiations.get(id) : undefined;
+      if (state) closeState(state, terminalError("paired-device.p2p.revoked"));
     },
     dispose() {
       if (disposed) return;

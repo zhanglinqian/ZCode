@@ -51,12 +51,17 @@ func SealCandidate(root, web string, keys keyResolver, raw, sig []byte) error {
 	if err != nil {
 		return err
 	}
+	return sealFrozenCandidate(web, m, frozen)
+}
+
+// sealFrozenCandidate 把已校验的冻结候选原子改名为正式版本目录。
+func sealFrozenCandidate(web string, m releaseManifest, frozen string) error {
 	// 交接候选只用于签名往返，进入正式目录前必须由完整候选重新封存。
 	if m.Handoff {
 		return errors.New("handoff candidate is not releasable")
 	}
 	parent := filepath.Join(web, productPrefix(m.Product), m.Version)
-	if err = os.MkdirAll(parent, 0755); err != nil {
+	if err := os.MkdirAll(parent, 0755); err != nil {
 		return err
 	}
 	target := filepath.Join(parent, m.Platform)
@@ -74,6 +79,11 @@ func FreezeHandoff(root string, keys keyResolver, raw, sig []byte) error {
 	if err != nil {
 		return err
 	}
+	return recordFrozenHandoff(root, m, raw, sig)
+}
+
+// recordFrozenHandoff 在候选已冻结并校验后写入待签任务记录。
+func recordFrozenHandoff(root string, m releaseManifest, raw, sig []byte) error {
 	if !m.Handoff {
 		return errors.New("not a handoff candidate")
 	}
@@ -91,62 +101,79 @@ func FreezeHandoff(root string, keys keyResolver, raw, sig []byte) error {
 	return atomicFile(dir+".task", task, 0600)
 }
 
-// freezeCandidate 把上传目录改名为冻结目录后再核验内容；核验通过前不开放读权限。
-func freezeCandidate(root string, keys keyResolver, raw, sig []byte) (releaseManifest, string, error) {
+// parseCandidate 验签并校验清单，只做纯校验，不触碰 Root。
+// 需要在校验通过前保持活动候选可写，因此把解析与目录冻结拆开供冻结/封存共用。
+func parseCandidate(keys keyResolver, raw, sig []byte) (releaseManifest, error) {
 	var m releaseManifest
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return m, "", err
+		return m, err
 	}
 	if !versionName.MatchString(m.Version) || len(m.Files) == 0 {
-		return m, "", errors.New("invalid manifest")
+		return m, errors.New("invalid manifest")
 	}
 	product, productErr := productOf(m.Product)
 	if productErr != nil {
-		return m, "", productErr
+		return m, productErr
 	}
 	m.Product = product
 	// 按清单声明的产品取验签公钥；业务判断（平台、通道、文件）必须在验签通过之后。
 	key, keyErr := keys(product)
 	if keyErr != nil {
-		return m, "", keyErr
+		return m, keyErr
 	}
 	if err := verifyManifest(key, raw, sig); err != nil {
-		return m, "", err
+		return m, err
 	}
 	// source-server 平台只封存远端 Source Server 制品，没有 current 入口：
 	// /promote 找不到入口清单文件（entries 无此键）而拒绝，apply 也会以 invalid switch target 兜底。
 	if !releasePlatforms[m.Platform] {
-		return m, "", errors.New("invalid platform")
+		return m, errors.New("invalid platform")
 	}
 	normalizedChannel, channelErr := NormalizeChannel(m.Channel)
 	if channelErr != nil {
-		return m, "", channelErr
+		return m, channelErr
 	}
 	m.Channel = normalizedChannel
-	files := map[string]artifact{}
+	seen := map[string]bool{}
 	for _, f := range m.Files {
 		if !fs.ValidPath(f.Path) || f.Path == "." || f.Size < 0 {
-			return m, "", errors.New("invalid artifact")
+			return m, errors.New("invalid artifact")
 		}
-		if _, ok := files[f.Path]; ok {
-			return m, "", errors.New("duplicate artifact")
+		if seen[f.Path] {
+			return m, errors.New("duplicate artifact")
 		}
 		// 签名与入口清单要到签名之后才存在，交接候选里出现即说明调用方弄错了候选类型。
 		if m.Handoff && (f.Path == entries[m.Platform] || strings.HasSuffix(f.Path, ".sig")) {
-			return m, "", errors.New("handoff candidate must exclude signed artifacts")
+			return m, errors.New("handoff candidate must exclude signed artifacts")
 		}
-		files[f.Path] = f
+		seen[f.Path] = true
 	}
+	return m, nil
+}
+
+// freezeCandidateDir 把活动候选目录原子改名为冻结目录。
+// 调用方必须持有全局 s.writer（如适用）与 per-candidate lock，且在候选校验完成后调用。
+func freezeCandidateDir(root string, raw []byte) (string, error) {
 	id := hashBytes(raw)
+	frozen := filepath.Join(root, id+".frozen")
 	candidateLock.Lock()
 	defer candidateLock.Unlock()
-	frozen := filepath.Join(root, id+".frozen")
 	if _, err := os.Stat(frozen); os.IsNotExist(err) {
 		if err = os.Rename(filepath.Join(root, id), frozen); err != nil {
-			return m, "", err
+			return "", err
 		}
 	} else if err != nil {
-		return m, "", err
+		return "", err
+	}
+	return frozen, nil
+}
+
+// verifyFrozenCandidate 核验冻结目录内的文件摘要，通过后才开放静态读取权限。
+// 冻结后内容不可再被上传改写，因此核验可以在 per-candidate lock 之外执行，避免阻塞 /status。
+func verifyFrozenCandidate(frozen string, m releaseManifest) error {
+	files := map[string]artifact{}
+	for _, f := range m.Files {
+		files[f.Path] = f
 	}
 	err := filepath.WalkDir(frozen, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -167,13 +194,13 @@ func freezeCandidate(root string, keys keyResolver, raw, sig []byte) (releaseMan
 		return verifyArtifact(path, f.Size, f.SHA256)
 	})
 	if err != nil {
-		return m, "", err
+		return err
 	}
 	if len(files) > 0 {
-		return m, "", errors.New("missing artifacts")
+		return errors.New("missing artifacts")
 	}
 	// 验签和摘要校验完成后再开放静态读取权限，避免未验证内容被 Nginx 提供下载。
-	if err = filepath.WalkDir(frozen, func(path string, d fs.DirEntry, walkErr error) error {
+	return filepath.WalkDir(frozen, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -181,7 +208,20 @@ func freezeCandidate(root string, keys keyResolver, raw, sig []byte) (releaseMan
 			return os.Chmod(path, 0755)
 		}
 		return os.Chmod(path, 0644)
-	}); err != nil {
+	})
+}
+
+// freezeCandidate 把上传目录改名为冻结目录后再核验内容；核验通过前不开放读权限。
+func freezeCandidate(root string, keys keyResolver, raw, sig []byte) (releaseManifest, string, error) {
+	m, err := parseCandidate(keys, raw, sig)
+	if err != nil {
+		return m, "", err
+	}
+	frozen, err := freezeCandidateDir(root, raw)
+	if err != nil {
+		return m, "", err
+	}
+	if err = verifyFrozenCandidate(frozen, m); err != nil {
 		return m, "", err
 	}
 	return m, frozen, nil

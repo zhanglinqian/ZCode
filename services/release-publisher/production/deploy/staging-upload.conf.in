@@ -1,0 +1,29 @@
+# 仅用于隔离 staging。WireGuard 与 loopback 共用测试服务证书和校验规则。
+server {
+    listen @WG_IPV4@:8443 ssl;
+    listen 127.0.0.1:8443 ssl default_server;
+    server_name _;
+
+    ssl_certificate @TEST_TLS_DIR@/server.pem;
+    ssl_certificate_key @TEST_TLS_DIR@/server.key;
+    ssl_client_certificate @TEST_TLS_DIR@/client-ca.pem;
+    ssl_verify_client on;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    client_max_body_size 4m;
+
+    proxy_http_version 1.1;
+    proxy_request_buffering off;
+    proxy_set_header X-Publisher-Identity $ssl_client_serial;
+    proxy_read_timeout 180s;
+    proxy_send_timeout 180s;
+
+    location = /seal {
+        # 封存会把整个候选写入对象存储，允许 35 分钟的服务端预算完整执行。
+        proxy_read_timeout 40m;
+        proxy_pass http://unix:@TEST_SOCKET@;
+    }
+
+    location / {
+        proxy_pass http://unix:@TEST_SOCKET@;
+    }
+}

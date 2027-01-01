@@ -276,6 +276,31 @@ candidate 应含 `fenjue-mobile-<name>-<code>.apk`、`.apk.sha256`、`latest.jso
 - 构建失败的平台不入队，不影响其余平台上传。
 - 某端上传失败：停止队列，不 promote 任何平台；已封存的端保留，重跑时经 sealed-state 探针直接复用、不重传。
 
+### 执行端 supervisor 与 Windows runner 合同
+
+一个平台入队后，工作流只启动一次 `scripts/fenjue-release-supervisor.mjs`。Mac/WSL 在子进程组内运行既有 Unix wrapper；Windows 通过 `scripts/fenjue-release-windows-runner.ps1` 在 Job Object 内运行既有 `release-win.ps1`。Android 和 Source Server 各用一次受管 shell 串行执行 `mkdir`、`stage`、`upload`、`seal`，首个失败码终止后续步骤。
+
+```text
+DWF world.run（70 分钟） → Node launcher ─┬─ 本机控制管道 ─┐
+                                        └─ SSH stdin ───────┤
+                                                           ↓
+执行端 supervisor（60 分钟、取消状态） → 进程组 / Windows Job → wrapper / publisher CLI
+                  └─ 显式配置时 prepare / renew / stop → Host（15 秒租约、descriptor、CONNECT）
+```
+
+- `world.run` 不提供可保持打开的 stdin。`scripts/fenjue-release-launcher.mjs` 持有本机 supervisor 或 `ssh -T` 的独立输入管道，执行端用 `--watch-stdin` 监视该管道。取消 launcher 或断开 SSH 会关闭管道，由执行端 supervisor 清理。远程 supervisor 留在 SSH 会话内。本机 POSIX supervisor 使用独立进程组，以便在 DWF 强杀 launcher 后完成清理。Windows runner 另用父进程持有的本地管道侦测 supervisor 退出。真正的发布命令不消费控制管道。ROG-9 的 SSH 默认 shell 会把非零退出码归一为 1，launcher 用一次性标记回收 supervisor 已清理完成后的实际退出码。传输中断或缺少确认时按失败处理。
+- 调用形式为 `node scripts/fenjue-release-supervisor.mjs [--watch-stdin] [--publisher-head SHA --publisher-go PATH [--publisher-wrapper PATH]] [--bridge-helper PATH --run-id ID --peer-device-id ID] -- COMMAND [ARG ...]`。从执行端仓库根启动。supervisor 取启动时刻加 60 分钟与继承的 RFC3339 `FENJUE_RELEASE_DEADLINE_AT` 中较早者，把同一绝对时间传给 wrapper、全部 CLI 和 helper。DWF 每个受管平台调用至少预留 70 分钟，含清理余量。应用构建、进度查询和 promote 的预算独立。
+- DWF 传入本轮 pinned SHA。在执行端核对 HEAD，使用现有 Go 工具链将同一检出的 publisher 编译到本次调用的独立临时目录，再复核 HEAD。supervisor 只通过 `FENJUE_RELEASE_PUBLISHER_BIN` 给受管 wrapper 注入绝对路径，避免旧装机 CLI 忽略 deadline。Unix、Windows wrapper 仅在该变量显式设置时使用注入路径，原手工入口仍可使用装机 CLI。无法构建或校验新版 CLI 时本轮直接失败。
+- 现有生产 wrapper、publisher 路由及证书身份沿用直连。保存工作流本轮只接入直连监督，没有 P2P 参数，也不会自动提供 descriptor。supervisor 清除继承的 descriptor。兼容受管端点的手工或隔离调用可以在执行端直接运行 supervisor，显式给出 `--bridge-helper PATH --run-id ID --peer-device-id ID` 和执行端 `FENJUE_RELEASE_UPLOAD_CONTROL_DIR` 后才会启动 helper。先 `prepare`，成功后每 5 秒 `renew`，结束时有界 `stop`。prepare 的 stdout 只返回绝对 descriptor 路径，supervisor 用 `FENJUE_RELEASE_UPLOAD_DESCRIPTOR_PATH` 交给 wrapper，发布 CLI 仅在 `upload` 时使用。独立 Linux/WSL Host 可在执行端提供 POSIX 私有 descriptor。WSL 使用 Windows Host 时还须验证 Windows 私有 ACL、映射路径和 mirrored loopback 来源地址。当前 DrvFs 挂载无 `metadata`，隔离 fixture 只有当前 Windows 用户一条 ACL，映射文件却显示 `0777`。Unix CLI 会拒绝读取，因此该路径继续直连。bridge 部分配置、prepare 或 renew 失败终止整轮。
+- deadline、SSH EOF 或读取错误、信号和续租失败触发进程树清理。macOS/WSL 发 TERM、升级 KILL 并复核组内存活成员；Windows 在 Job 准入完成前拦住真正 wrapper，取消时终止 Job 并确认活动进程数归零，最后关闭句柄。正常退出也清理残余后代。保留 wrapper 的退出码；deadline 为 `124`，EOF/HUP 为 `129`，INT 为 `130`，TERM 为 `143`，supervisor/bridge 或清理失败为 `1`。`stop` 失败时由 Host 租约过期兜底。硬杀时 Host 不依赖 `stop` 撤销 CONNECT，受管 CLI 感知租约失效即退出。
+- 用隔离 fixture 验证各平台单次调用、阶段共用 deadline、非零码短路、桥接开关、真实 SSH stdin 保持与 EOF、Windows Job 和 POSIX 进程组清理。fixture 仅运行假 wrapper 和假 helper，无需发布凭据或制品。
+
+```bash
+node scripts/fenjue-release-supervisor.mjs -- node -p 'process.env.FENJUE_RELEASE_DEADLINE_AT'
+sleep 1 | node scripts/fenjue-release-supervisor.mjs --watch-stdin -- node -e 'setInterval(() => {}, 1000)'
+# 第二条命令应在 stdin 关闭后退出 129。
+```
+
 ### 实时上传进度与等待估算
 
 - 工作流在运行面板声明「上传进度」表格，逐平台更新当前阶段、队列位置、已落盘字节/总字节、百分比、实际传输速度、当前平台 ETA 与总耗时。`log` 同步报告开始上传、进入封存、失败或完成等阶段变化。
@@ -287,17 +312,19 @@ candidate 应含 `fenjue-mobile-<name>-<code>.apk`、`.apk.sha256`、`latest.jso
 ### macos
 
 ```bash
-/opt/homebrew/bin/bash build/release/fenjue-release-nix.sh <ver> macos-arm64 mac-upload <channel> <expectedSha> packages/desktop/dist-fenjue
+node scripts/fenjue-release-supervisor.mjs -- /opt/homebrew/bin/bash \
+  build/release/fenjue-release-nix.sh <ver> macos-arm64 mac-upload <channel> <expectedSha> packages/desktop/dist-fenjue
 ```
 
 该脚本完成签名 → 清单绝对化 + `fenjueSigUrl` → 本地门禁 → stage/upload/seal，归档到 `build/fenjue-releases/<ver>/macos-arm64/{release,dist,state}`。判成功：输出 `[gate] ok`、`[release] sealed macos-arm64 <ver>`、退出码 0。
 
 ### windows
 
-在 ROG-9 运行（主设备是 Windows 时本机，否则 `ssh rog9`；**pwsh 7**，不是 powershell 5.1）：
+在 ROG-9 仓库根本机运行（使用 **pwsh 7**）。从主控远程运行时使用前述 SSH launcher，并向 supervisor 传 `--watch-stdin`。
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File C:/Users/zhang/.fenjue-release/release-win.ps1 -Version <ver> -Channel <channel>
+node scripts/fenjue-release-supervisor.mjs -- pwsh -NoProfile -ExecutionPolicy Bypass `
+  -File C:/Users/zhang/.fenjue-release/release-win.ps1 -Version <ver> -Channel <channel>
 ```
 
 - 脚本在 ROG-9 本机自签（更新私钥 `%USERPROFILE%\.fenjue-release\secrets\fenjue-update-ed25519.md`）、写清单、本地门禁、stage/upload/seal；输出 `stage exit=0`、`upload exit=0 seconds=…`、`seal exit=0`，`[gate] ok`。上传约 10–15 分钟（上行窄）。
@@ -314,12 +341,13 @@ scp 'rog9:C:/Users/zhang/.fenjue-release/state/windows-x64-<ver>.sig'  build/fen
 在 WSL 主仓库根（主设备是 Windows/Mac 时 `ssh rog9-wsl`）：
 
 ```bash
-build/release/fenjue-release-nix.sh <ver> linux-x64 rog9-upload <channel> <expectedSha> \
+node scripts/fenjue-release-supervisor.mjs -- bash \
+  build/release/fenjue-release-nix.sh <ver> linux-x64 rog9-upload <channel> <expectedSha> \
   build/fenjue-releases/<ver>/linux-build \
   /mnt/c/Users/zhang/.fenjue-release/secrets/fenjue-update-ed25519.md
 ```
 
-- **必须显式传第 7 个参数**：WSL 没有自己的 `~/.fenjue-release/secrets/fenjue-update-ed25519.md`（首跑会 ENOENT），WSL 可只读访问 Windows 侧这份私钥（不要复制内容）。WSL 的 `build/release/fenjue-release-nix.sh` 应与 Mac 同版（带 bash 自检）；不同步时把 Mac 脚本 scp 过去。
+- **必须显式传第 7 个参数**：WSL 没有自己的 `~/.fenjue-release/secrets/fenjue-update-ed25519.md`（首跑会 ENOENT），WSL 可只读访问 Windows 侧这份私钥（不要复制内容）。WSL 的 `build/release/fenjue-release-nix.sh` 须支持 AppImage-only。工作流遇到仍为 deb 重排的旧版脚本会报错退出，由执行端维护者更新对应逻辑。
 - 判成功：`[gate] ok`、legacy 报告明确 AppImage-only 与 deb 手动迁移提示、`[release] sealed linux-x64 <ver>`、退出码 0。seal 后 state 必须汇聚到 Mac：主设备是 Windows 时先从 WSL 拉回主设备再推 Mac；主设备是 Mac 时按以下命令拉回：
 
 ```bash
@@ -333,15 +361,17 @@ scp 'rog9-wsl:/home/zhang/project/github/ZCode/build/fenjue-releases/<ver>/linux
 仅当本地四个归档均通过 `manifest.productId=fenjue`、`bin/fenjue` 存在且 `bin/zcode` 不存在的身份校验后，才可在 Mac 用发布器 CLI（线上授权的 `rog9-upload` 身份；`~/.fenjue-release/bin/fenjue-release`）上传本地 release 目录。`source-server` 没有 current 入口，只执行 stage/upload/seal，禁止 promote；已 seal 版本标准发布器拒绝重发，不得删除封存标记来绕过。
 
 ```bash
-CLI="$HOME/.fenjue-release/bin/fenjue-release"; ca="$HOME/.fenjue-release-ca"
-ver=<ver>
-release="build/fenjue-releases/$ver/source-server/release"
-state="build/fenjue-releases/$ver/source-server/state"
-mkdir -p "$state"
-p=(-endpoint https://10.9.0.1:8443 -ca "$ca/ca.pem" -cert "$ca/rog9-upload.pem" -key "$ca/rog9-upload.key" -release-key "$ca/manifest-private.pem" -state "$state")
-"$CLI" "${p[@]}" stage -channel <preview|stable> source-server "$ver" "$release"
-"$CLI" "${p[@]}" upload source-server "$ver" "$release"
-"$CLI" "${p[@]}" seal source-server "$ver"
+node scripts/fenjue-release-supervisor.mjs -- bash -e -c '
+  ver=$1 channel=$2
+  CLI="$HOME/.fenjue-release/bin/fenjue-release"; ca="$HOME/.fenjue-release-ca"
+  release="build/fenjue-releases/$ver/source-server/release"
+  state="build/fenjue-releases/$ver/source-server/state"
+  mkdir -p "$state"
+  p=(-endpoint https://10.9.0.1:8443 -ca "$ca/ca.pem" -cert "$ca/rog9-upload.pem" -key "$ca/rog9-upload.key" -release-key "$ca/manifest-private.pem" -state "$state")
+  "$CLI" "${p[@]}" stage -channel "$channel" source-server "$ver" "$release"
+  "$CLI" "${p[@]}" upload source-server "$ver" "$release"
+  exec "$CLI" "${p[@]}" seal source-server "$ver"
+' fenjue-release <ver> <channel>
 ```
 
 判成功：stage/upload/seal 均退出 0，state 内有 `source-server-<ver>.json|.sig`；再读取公网 `/<ver>/source-server/source-server-release.json` 并比对描述符字节，四个归档的 Range/总大小须与描述符一致。它们封存于 NAS 桶的 `/<ver>/source-server/`，不写入口清单。
@@ -351,15 +381,17 @@ p=(-endpoint https://10.9.0.1:8443 -ca "$ca/ca.pem" -cert "$ca/rog9-upload.pem" 
 在 Mac 用发布器 CLI（`mac-upload` 身份；主设备是 Mac 时本机执行，否则 `ssh mac`；`~/.fenjue-release/bin/fenjue-release` 或 `build/fenjue-publisher-bin.NLxO2a/darwin-arm64/fenjue-release`），对 candidate 目录 `<name>-<code>` 操作：
 
 ```bash
-CLI="$HOME/.fenjue-release/bin/fenjue-release"; ca="$HOME/.fenjue-release-ca"
-dir=<name>-<code>
-cand=build/fenjue-releases/$dir/android-arm64/candidate
-state=build/fenjue-releases/$dir/android-arm64/state
-mkdir -p "$state"
-p=(-endpoint https://10.9.0.1:8443 -ca "$ca/ca.pem" -cert "$ca/mac-upload.pem" -key "$ca/mac-upload.key" -release-key "$ca/manifest-private.pem" -state "$state")
-"$CLI" "${p[@]}" stage [-channel preview] android-arm64 "$dir" "$cand"   # preview 带 -channel preview；stable 不带
-"$CLI" "${p[@]}" upload android-arm64 "$dir" "$cand"
-"$CLI" "${p[@]}" seal android-arm64 "$dir"
+node scripts/fenjue-release-supervisor.mjs -- bash -e -c '
+  dir=$1 channel=$2
+  CLI="$HOME/.fenjue-release/bin/fenjue-release"; ca="$HOME/.fenjue-release-ca"
+  cand=build/fenjue-releases/$dir/android-arm64/candidate
+  state=build/fenjue-releases/$dir/android-arm64/state
+  mkdir -p "$state"
+  p=(-endpoint https://10.9.0.1:8443 -ca "$ca/ca.pem" -cert "$ca/mac-upload.pem" -key "$ca/mac-upload.key" -release-key "$ca/manifest-private.pem" -state "$state")
+  "$CLI" "${p[@]}" stage -channel "$channel" android-arm64 "$dir" "$cand"
+  "$CLI" "${p[@]}" upload android-arm64 "$dir" "$cand"
+  exec "$CLI" "${p[@]}" seal android-arm64 "$dir"
+' fenjue-release <name-code> <channel>
 ```
 
 判成功：stage/upload/seal 均退出 0，`state/android-arm64-<dir>.json|.sig` 生成。

@@ -2,6 +2,7 @@ import { mobilePluginDiscoveryTelemetrySchema, telemetryUiModeSchema } from "./t
 import { remoteConversationTelemetryEventSchema } from "./conversation-telemetry/remoteTelemetryEvent.js";
 import { databaseStartupControlSchema, databaseStartupStateSchema } from "./database-startup.js";
 import { mcpAppInstanceSchema } from "./mcp-apps/instance.js";
+import { pairedDeviceIdSchema } from "./paired-devices/contract.js";
 import {
   DATA_BASE_DIR_FORBIDDEN_WINDOWS_INSTALL_DIR_ERROR_CODE,
   DATA_BASE_DIR_MIGRATION_CORRUPT_ERROR_CODE,
@@ -1174,6 +1175,26 @@ export const hostReplyLanguageChangedMessageSchema = z
   })
   .strict();
 
+/** main → 本机 Window Host：该配对记录已撤销；pairedAt 是被删除记录的配对代次。 */
+export const hostPairedDeviceRevokedMessageSchema = z
+  .object({
+    type: z.literal("paired-device-revoked"),
+    requestId: z.uuid(),
+    deviceId: pairedDeviceIdSchema,
+    pairedAt: z.number().int().nonnegative(),
+  })
+  .strict();
+
+/** 本机 Window Host → main：配对撤销通知的处理结果；closed=false 表示已重新配对的新一代存在而忽略。 */
+export const hostPairedDeviceRevokedResultResponseSchema = z
+  .object({
+    type: z.literal("paired-device-revoked-result"),
+    requestId: z.uuid(),
+    deviceId: pairedDeviceIdSchema,
+    closed: z.boolean(),
+  })
+  .strict();
+
 export const hostProviderProvisioningExecuteMessageSchema = z
   .object({
     type: z.literal("provider-provisioning-execute"),
@@ -1294,6 +1315,7 @@ export const hostIncomingMessageSchema = z.discriminatedUnion("type", [
   hostOffPeakRunMessageSchema,
   hostBrowserExecuteResultMessageSchema,
   z.object({ type: z.literal("paired-system-resumed") }).strict(),
+  hostPairedDeviceRevokedMessageSchema,
   hostBrowserExtensionBackendsChangedMessageSchema,
   hostLocalMediaPreviewPathAuthorizeResultMessageSchema,
   hostCredentialCipherResultMessageSchema,
@@ -1983,6 +2005,7 @@ export const hostResponseMessageSchema = z.discriminatedUnion("type", [
   hostOffPeakRunResultResponseSchema,
   hostCronSchedulerWakeRequestResponseSchema,
   hostOffPeakSchedulerWakeRequestResponseSchema,
+  hostPairedDeviceRevokedResultResponseSchema,
 ]);
 
 export const zcodeTaskPersistStatusSchema = z.enum(["running", "completed", "error"]);

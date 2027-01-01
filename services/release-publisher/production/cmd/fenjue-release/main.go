@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/tls"
@@ -21,8 +22,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -69,23 +72,43 @@ type progressSnapshot struct {
 }
 
 type config struct {
-	endpoint   *url.URL
-	client     *http.Client
-	releaseKey ed25519.PrivateKey
-	state      string
-	out        io.Writer
+	endpoint *url.URL
+	// client 是控制面以及 /status、/artifact、/sidecar 使用的直连 transport。
+	client *http.Client
+	// uploadClient 只用于 /upload PUT；无 descriptor 时与 control 一样直连。
+	uploadClient *http.Client
+	// ctx 传播到每个 HTTP 请求，signal 或共享 deadlineAt 取消时立即中止在途请求。
+	ctx             context.Context
+	releaseKey      ed25519.PrivateKey
+	state           string
+	out             io.Writer
+	proxyDescriptor string
 	// product 标记本次发布的产品；空串或焚诀表示不上产品前缀（兼容旧行为）。
 	product string
 }
 
 func main() {
-	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
+	// SIGINT/SIGTERM 协作取消在途请求并以非零退出，不触发 status/fallback。
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := runContext(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "fenjue-release:", err)
 		os.Exit(1)
 	}
 }
 
 func run(args []string, stdout, stderr io.Writer) error {
+	return runContext(context.Background(), args, stdout, stderr)
+}
+
+func runContext(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(args) > 0 && args[0] == "bridge" {
+		return runBridge(ctx, args[1:], stdout, stderr)
+	}
 	f := flag.NewFlagSet("fenjue-release", flag.ContinueOnError)
 	f.SetOutput(stderr)
 	endpoint := f.String("endpoint", os.Getenv("FENJUE_RELEASE_ENDPOINT"), "发布服务地址（或 FENJUE_RELEASE_ENDPOINT）")
@@ -95,18 +118,51 @@ func run(args []string, stdout, stderr io.Writer) error {
 	releaseKey := f.String("release-key", os.Getenv("FENJUE_RELEASE_SIGNING_KEY"), "发布清单签名私钥（PKCS8 PEM 或 32/64 字节原始密钥）")
 	state := f.String("state", os.Getenv("FENJUE_RELEASE_STATE"), "保存候选清单与签名的本地目录")
 	product := f.String("product", os.Getenv("FENJUE_RELEASE_PRODUCT"), "发布的产品：fenjue（默认）或 yiyuan 等；非焚诀产品在键最前面加产品段")
+	deadlineAt := f.String("deadline-at", os.Getenv("FENJUE_RELEASE_DEADLINE_AT"), "可选的共享绝对截止时间（RFC3339），同一发布流程的所有调用共用")
+	f.StringVar(deadlineAt, "deadlineAt", os.Getenv("FENJUE_RELEASE_DEADLINE_AT"), "deadline-at 的别名")
+	proxyDescriptor := f.String("proxy-descriptor", "", "受管 Host 提供的私有 descriptor 文件（仅 upload）")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
+	var descriptorFlagSet bool
+	f.Visit(func(option *flag.Flag) { descriptorFlagSet = descriptorFlagSet || option.Name == "proxy-descriptor" })
+	if descriptorFlagSet && (f.Arg(0) != "upload" || *proxyDescriptor == "") {
+		return errors.New("-proxy-descriptor requires a file and the upload command")
+	}
+	if !descriptorFlagSet && f.Arg(0) == "upload" {
+		*proxyDescriptor = os.Getenv("FENJUE_RELEASE_UPLOAD_DESCRIPTOR_PATH")
+	}
+	ctx, cancelDeadline, err := applyDeadline(ctx, *deadlineAt)
+	if err != nil {
+		return err
+	}
+	defer cancelDeadline()
 	if *endpoint == "" || *ca == "" || *cert == "" || *key == "" {
 		return errors.New("endpoint, ca, cert and key are required")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	c, err := newConfig(*endpoint, *ca, *cert, *key, *releaseKey, *state, *product)
 	if err != nil {
 		return err
 	}
+	c.ctx = ctx
 	c.out = stdout
+	c.proxyDescriptor = *proxyDescriptor
 	return c.dispatch(f.Arg(0), f.Args()[1:])
+}
+
+func applyDeadline(ctx context.Context, value string) (context.Context, context.CancelFunc, error) {
+	if strings.TrimSpace(value) == "" {
+		return ctx, func() {}, nil
+	}
+	deadline, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(value))
+	if err != nil {
+		return nil, nil, fmt.Errorf("invalid deadline-at %q: %w", value, err)
+	}
+	deadlineCtx, cancel := context.WithDeadline(ctx, deadline)
+	return deadlineCtx, cancel, nil
 }
 
 func newConfig(endpoint, ca, cert, key, releaseKey, state, product string) (*config, error) {
@@ -126,8 +182,13 @@ func newConfig(endpoint, ca, cert, key, releaseKey, state, product string) (*con
 	if err != nil {
 		return nil, err
 	}
-	c := &config{endpoint: u, state: state, product: product, client: &http.Client{Timeout: 0,
-		Transport: &http.Transport{ResponseHeaderTimeout: 60 * time.Second, TLSClientConfig: &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}}}
+	c := &config{
+		endpoint:     u,
+		state:        state,
+		product:      product,
+		client:       newHTTPClient(pool, pair),
+		uploadClient: newHTTPClient(pool, pair),
+	}
 	if releaseKey != "" {
 		if c.releaseKey, err = loadReleaseKey(releaseKey); err != nil {
 			return nil, err
@@ -141,6 +202,23 @@ func newConfig(endpoint, ca, cert, key, releaseKey, state, product string) (*con
 		c.state = filepath.Join(dir, "fenjue-release")
 	}
 	return c, nil
+}
+
+// newHTTPClient 为 control 与 upload 各建一份独立 transport；Proxy 固定为 nil，
+// 不允许受 HTTP(S)_PROXY 环境变量影响。upload 的 CONNECT proxy 后续由 descriptor 单独注入。
+func newHTTPClient(pool *x509.CertPool, pair tls.Certificate) *http.Client {
+	return &http.Client{
+		Timeout: 0,
+		Transport: &http.Transport{
+			Proxy:                 nil,
+			ResponseHeaderTimeout: 60 * time.Second,
+			TLSClientConfig: &tls.Config{
+				RootCAs:      pool,
+				Certificates: []tls.Certificate{pair},
+				MinVersion:   tls.VersionTLS12,
+			},
+		},
+	}
 }
 
 func loadReleaseKey(path string) (ed25519.PrivateKey, error) {
@@ -166,6 +244,9 @@ func loadReleaseKey(path string) (ed25519.PrivateKey, error) {
 }
 
 func (c *config) dispatch(command string, args []string) error {
+	if err := c.requestContext().Err(); err != nil {
+		return err
+	}
 	switch command {
 	case "stage":
 		return c.stage(args)
@@ -192,6 +273,9 @@ func (c *config) dispatch(command string, args []string) error {
 			}
 			if command == "upload" && dir == "" {
 				return errors.New("usage: upload <platform> <version> <dir>")
+			}
+			if c.proxyDescriptor != "" {
+				return c.uploadWithDescriptor(m, dir, c.proxyDescriptor)
 			}
 			return c.upload(m, dir)
 		case "freeze":
@@ -393,53 +477,92 @@ func (c *config) load(args []string, handoff bool) (signed, error) {
 
 // upload 逐文件从服务端已持久化的偏移续传；进度只在分片落盘后才向前推进。
 func (c *config) upload(s signed, dir string) error {
+	return c.uploadFiles(s, dir, nil)
+}
+
+func (c *config) uploadFiles(s signed, dir string, lease *uploadLease) error {
 	var m manifest
 	if err := json.Unmarshal(s.Raw, &m); err != nil {
 		return err
 	}
 	for i, a := range m.Files {
-		path := filepath.Join(dir, filepath.FromSlash(a.Path))
-		body, err := c.do("GET", fmt.Sprintf("/status?file=%d", i), nil, s)
-		if err != nil {
+		if err := c.uploadFile(s, dir, i, a, lease); err != nil {
 			return err
 		}
-		var status struct{ Offset int64 }
-		if err = json.Unmarshal([]byte(body), &status); err != nil {
-			return err
-		}
-		if status.Offset > a.Size {
-			return fmt.Errorf("%s: server offset exceeds manifest size", a.Path)
-		}
-		// 服务端已持有完整文件（复用冻结待签件或此前上传），本地无需再读。
-		if status.Offset == a.Size {
-			fmt.Fprintf(c.out, "%s already complete (%d bytes)\n", a.Path, a.Size)
-			continue
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		if _, err = f.Seek(status.Offset, io.SeekStart); err != nil {
-			f.Close()
-			return err
-		}
-		offset := status.Offset
-		for offset < a.Size {
-			part := make([]byte, min(partSize, a.Size-offset))
-			if _, err = io.ReadFull(f, part); err != nil {
-				f.Close()
-				return err
-			}
-			if _, err = c.do("PUT", fmt.Sprintf("/upload?file=%d&offset=%d", i, offset), part, s); err != nil {
-				f.Close()
-				return err
-			}
-			offset += int64(len(part))
-		}
-		f.Close()
-		fmt.Fprintf(c.out, "%s %d\n", a.Path, offset)
 	}
 	return nil
+}
+
+func (c *config) uploadFile(s signed, dir string, index int, a artifact, lease *uploadLease) error {
+	if lease != nil {
+		if _, err := lease.refresh(); err != nil {
+			return err
+		}
+	}
+	offset, err := c.uploadOffset(s, index, a)
+	if err != nil {
+		return err
+	}
+	// 服务端已持有完整文件（复用冻结待签件或此前上传），本地无需再读。
+	if offset == a.Size {
+		fmt.Fprintf(c.out, "%s already complete (%d bytes)\n", a.Path, a.Size)
+		return nil
+	}
+	f, err := os.Open(filepath.Join(dir, filepath.FromSlash(a.Path)))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return err
+	}
+	for offset < a.Size {
+		if err := c.requestContext().Err(); err != nil {
+			return err
+		}
+		part := make([]byte, min(partSize, a.Size-offset))
+		if _, err := io.ReadFull(f, part); err != nil {
+			return err
+		}
+		path := fmt.Sprintf("/upload?file=%d&offset=%d", index, offset)
+		fallback, err := c.uploadPart(path, part, s, lease)
+		if err != nil {
+			return err
+		}
+		if fallback {
+			// PUT 的响应丢失时，只有服务端持久 offset 能确认写入进度。
+			resumeOffset, err := c.uploadOffset(s, index, a)
+			if err != nil {
+				return err
+			}
+			if resumeOffset < offset {
+				return fmt.Errorf("%s: persisted upload offset moved backwards", a.Path)
+			}
+			offset = resumeOffset
+			if _, err := f.Seek(offset, io.SeekStart); err != nil {
+				return err
+			}
+			continue
+		}
+		offset += int64(len(part))
+	}
+	fmt.Fprintf(c.out, "%s %d\n", a.Path, offset)
+	return nil
+}
+
+func (c *config) uploadOffset(s signed, index int, a artifact) (int64, error) {
+	body, err := c.do(http.MethodGet, fmt.Sprintf("/status?file=%d", index), nil, s)
+	if err != nil {
+		return 0, err
+	}
+	var status struct{ Offset *int64 }
+	if err := json.Unmarshal([]byte(body), &status); err != nil {
+		return 0, err
+	}
+	if status.Offset == nil || *status.Offset < 0 || *status.Offset > a.Size {
+		return 0, fmt.Errorf("%s: invalid persisted upload offset", a.Path)
+	}
+	return *status.Offset, nil
 }
 
 // hashOf 与服务端的候选编号一致：已签清单原始字节的 SHA256。
@@ -666,13 +789,36 @@ func (c *config) switchEntry(command string, args []string) error {
 	return errors.New("manifest has no entry file")
 }
 
+func (c *config) requestContext() context.Context {
+	if c.ctx != nil {
+		return c.ctx
+	}
+	return context.Background()
+}
+
+// clientFor 只有 /upload PUT 走 uploadClient；控制面与 /status 等查询始终走直连 control client。
+// uploadClient 为空时回退到 control client，保持现有无 descriptor 调用和手工构造配置的行为。
+func (c *config) clientFor(method, path string) *http.Client {
+	if method == http.MethodPut && (path == "/upload" || strings.HasPrefix(path, "/upload?")) && c.uploadClient != nil {
+		return c.uploadClient
+	}
+	return c.client
+}
+
 // do 发送带已签清单的请求并返回响应正文；非 200 一律报错并带上服务端的原因。
 func (c *config) do(method, path string, data []byte, s signed) (string, error) {
+	return c.doContext(c.requestContext(), method, path, data, s)
+}
+
+func (c *config) doContext(ctx context.Context, method, path string, data []byte, s signed) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	var body io.Reader
 	if data != nil {
 		body = bytes.NewReader(data)
 	}
-	req, err := http.NewRequest(method, c.endpoint.String()+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, c.endpoint.String()+path, body)
 	if err != nil {
 		return "", err
 	}
@@ -683,28 +829,38 @@ func (c *config) do(method, path string, data []byte, s signed) (string, error) 
 	if data != nil {
 		req.Header.Set("Content-Type", "application/octet-stream")
 	}
-	res, err := c.client.Do(req)
+	client := c.clientFor(method, path)
+	if client == nil {
+		return "", errors.New("http client is not configured")
+	}
+	if c.proxyDescriptor != "" && client != c.client {
+		// 代理只接受一次 CONNECT。断流后先由 Host 确认，再用持久 offset 续传。
+		req.GetBody = nil
+	}
+	res, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer res.Body.Close()
 	out, err := io.ReadAll(io.LimitReader(res.Body, 64<<10))
-	if err != nil {
-		return "", err
-	}
 	if res.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("%s %s: %d %s", method, path, res.StatusCode, strings.TrimSpace(string(out)))
+		// 已收到的拒绝状态优先于读取错误正文时发生的断流。
+		return "", &uploadHTTPError{status: res.StatusCode,
+			message: fmt.Sprintf("%s %s: %d %s", method, path, res.StatusCode, strings.TrimSpace(string(out)))}
 	}
-	return string(out), nil
+	return string(out), err
 }
 
 func (c *config) receive(method, path string, s signed, out string) error {
-	req, err := http.NewRequest(method, c.endpoint.String()+path, nil)
+	req, err := http.NewRequestWithContext(c.requestContext(), method, c.endpoint.String()+path, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("X-Manifest", base64.StdEncoding.EncodeToString(s.Raw))
 	req.Header.Set("X-Signature", base64.StdEncoding.EncodeToString(s.Sig))
+	if c.client == nil {
+		return errors.New("control http client is not configured")
+	}
 	res, err := c.client.Do(req)
 	if err != nil {
 		return err

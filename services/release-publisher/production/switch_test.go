@@ -1,6 +1,7 @@
 package publisher
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -14,14 +15,14 @@ func TestSwitchRecovery(t *testing.T) {
 	if e := atomicFile(p, []byte("one"), 0644); e != nil {
 		t.Fatal(e)
 	}
-	if e := s.apply(v, false); e != nil {
+	if e := s.apply(context.Background(), v, false); e != nil {
 		t.Fatal(e)
 	}
 	b, _ := json.Marshal(v)
 	if e := atomicFile(filepath.Join(s.Root, "pending-switch.json"), b, 0600); e != nil {
 		t.Fatal(e)
 	}
-	if e := s.Recover(); e != nil {
+	if e := s.Recover(context.Background()); e != nil {
 		t.Fatal(e)
 	}
 	v.Version = "2"
@@ -29,18 +30,18 @@ func TestSwitchRecovery(t *testing.T) {
 	if e := atomicFile(filepath.Join(s.Web, "2", v.Platform, entries[v.Platform]), []byte("two"), 0644); e != nil {
 		t.Fatal(e)
 	}
-	if s.apply(v, false) == nil {
+	if s.apply(context.Background(), v, false) == nil {
 		t.Fatal("stale switch accepted")
 	}
 	v.Expected = hashBytes([]byte("one"))
-	if e := s.apply(v, false); e != nil {
+	if e := s.apply(context.Background(), v, false); e != nil {
 		t.Fatal(e)
 	}
 	v.Expected = v.Digest
 	v.Version = "1"
 	v.Operation = "rollback"
 	v.Digest = hashBytes([]byte("one"))
-	if e := s.apply(v, false); e != nil {
+	if e := s.apply(context.Background(), v, false); e != nil {
 		t.Fatal(e)
 	}
 	got, e := os.ReadFile(filepath.Join(s.Web, "current", v.Platform, entries[v.Platform]))

@@ -802,6 +802,8 @@ export const HostMessageTypes = {
   BrowserExecuteResult: "browser-execute-result",
   /** main → host：Chrome 扩展 backend 列表变化（完整快照，Host 用于 interaction/browserList） */
   PairedSystemResumed: "paired-system-resumed",
+  /** main → 本机 Window Host：配对记录已撤销，按 pairedAt 代次关闭该 peer 的 ordinary P2P owner 并确认 */
+  PairedDeviceRevoked: "paired-device-revoked",
   BrowserExtensionBackendsChanged: "browser-extension-backends-changed",
   /** main → host：本地视频 canonical path 授权结果 */
   LocalMediaPreviewPathAuthorizeResult: "local-media-preview-path-authorize-result",
@@ -938,6 +940,8 @@ export const HostResponseTypes = {
   ProviderProvisioningExecutionResult: "provider-provisioning-execution-result",
   /** host → main：数据同步页按设备读取或重试 Provisioning lane。 */
   ProviderProvisioningLaneRequest: "provider-provisioning-lane-request",
+  /** host → main：已处理本机配对撤销通知；closed=false 表示已重新配对的新一代记录存在而忽略。 */
+  PairedDeviceRevokedResult: "paired-device-revoked-result",
 } as const;
 
 // ============================================================================

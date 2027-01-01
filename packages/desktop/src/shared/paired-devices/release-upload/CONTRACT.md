@@ -1,0 +1,15 @@
+# release-upload
+
+桌面发布上传以现有已配对设备、RelayClient 与 P2P 建链为依赖。模块持有上传用途协商、独立 association、信用额度、单次 CONNECT 监听和运行租约。Main/Host 注入当前设备身份、配对记录、信令和路由验证。固定 publisher upstream 的 mTLS 校验与写权限归 publisher。
+
+- 只有认证配对的桌面 peer、当前用途协商和可验证物理路径才能承载上传。控制端的运行租约不能授予目标端 publisher 写权限。
+- 同一 peer 的上传 association 与普通会话分别持有连接；配对撤销清理所有关联资源，迟到回调只能关闭自己的连接。
+- `release-upload` 在每次建链前从指定网卡取得唯一可用的本地 IPv4 并核验物理网卡。上传 ICE UDP socket 绑定该地址。没有唯一地址或系统无法验证接口时拒绝建链。连接建立后仍以选中候选和操作系统的实际出口决定是否承载上传。持续检查将 250 ms 总预算分给两段，最长 125 ms 等待下一次采样，最长 125 ms 查询路由。明确发现出口错误即关闭，连续两次缺样也关闭。
+- CONNECT 监听仅绑定本机 loopback，对精确 authority 与当前运行 capability 开放。失败状态也要求当前租约与 capability。
+- 仅明确连接性故障允许 CLI 查询持久 offset 后回固定 WireGuard 路径。无法验证租约、鉴权或用户取消终止当前发布。relay 的连接级 `AUTH_FAILED` 即使没有 `requestId` 也终止该连接上的上传协商。
+
+隔离环境由本机显式配置 `FENJUE_RELEASE_UPLOAD_INTERFACE` 和 Host 的 `FENJUE_RELEASE_UPLOAD_CONTROL_DIR`，目标 Main 另需 `FENJUE_RELEASE_UPLOAD_RECEIVE=1`。Host 在私有目录内独占创建 `control.json`，字段为 `endpoint` 与 `capability`，能力不出进程参数或日志。仅 `POST /prepare`、`/renew`、`/stop` 接受 `Authorization: Bearer`。prepare 的请求为 `{runId, peerDeviceId, expiresAt}`，只返回 `{descriptorPath}`；renew/stop 请求只含 `{runId}`。没有验证私有目录权限、已存在控制端点或 relay 不具备 WSS 时，保持上传桥关闭。
+
+Windows Host 启动控制端点、创建租约和每次写入租约描述符时验证目录 DACL。目录所有者和 Allow 规则均限于当前用户、SYSTEM（S-1-5-18）与 Administrators（S-1-5-32-544）。读取失败、空指针 DACL、无法解释的规则或其他主体的 Allow（含继承规则）均拒绝。验收覆盖用户 profile 下新建目录通过、授予 BUILTIN\Users 权限后拒绝以及撤销后恢复。
+
+协议与验收见 [配对设备 P2P 规格](../../../../../../docs/paired-devices/p2p-nat-traversal.md) 和 [发布器迁移与 P2P 上传提速方案](../../../../../../documents/方案设计/焚诀发布器迁移与P2P上传提速方案.md)。

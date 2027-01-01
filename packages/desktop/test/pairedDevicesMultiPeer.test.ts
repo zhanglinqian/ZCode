@@ -3,7 +3,15 @@ import { createHash, generateKeyPairSync } from "node:crypto";
 import type { UtilityProcess } from "electron";
 import { WebSocketServer } from "ws";
 import { describe, expect, it, vi } from "vitest";
-import type { PairedDeviceId, PairedDeviceRecord } from "@zcode/shared/paired-devices";
+import {
+  releaseUploadCapabilitySigningPayload,
+  releaseUploadSignalSigningPayload,
+  type PairedDeviceId,
+  type PairedDeviceRecord,
+  type RelayClientMessage,
+  type ReleaseUploadCapability,
+  type ReleaseUploadSignal,
+} from "@zcode/shared/paired-devices";
 
 class FakeMessagePort extends EventEmitter {
   public peer?: FakeMessagePort;
@@ -58,6 +66,7 @@ import {
   createMobileDeviceSessionHandshake,
   createRelayClient,
   encodeFrame,
+  verifyDeviceMessage,
   type ByteStream,
   type PairedDeviceIdentity,
   type PairedDevicePeerSession,
@@ -607,6 +616,233 @@ describe("配对设备多端并发互联", () => {
     } finally {
       client.stop();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
+    }
+  });
+});
+
+describe("relayClient release-upload 复用既有中继连接", () => {
+  const releaseNonce = "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ=";
+  const requestId = "87f0c157-7274-4610-a0cd-8202cacd7506";
+  const negotiationId = "123e4567-e89b-42d3-a456-426614174000";
+
+  async function startFakeRelay() {
+    const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    await new Promise<void>((resolve) => wss.once("listening", resolve));
+    const address = wss.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    const received: RelayClientMessage[] = [];
+    const sockets: import("ws").WebSocket[] = [];
+    wss.on("connection", (ws) => {
+      sockets.push(ws);
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(String(raw)) as { type?: string; deviceId?: string };
+        if (msg.type === "auth") {
+          ws.send(
+            JSON.stringify({
+              type: "auth_ack",
+              deviceId: msg.deviceId,
+              serverTs: Date.now(),
+            }),
+          );
+          return;
+        }
+        if (msg.type === "p2p-capability" || msg.type === "ping") return;
+        received.push(msg as RelayClientMessage);
+      });
+    });
+    return { wss, url: `ws://127.0.0.1:${port}`, received, sockets };
+  }
+
+  it("发送 capability/signal 时绑定本机源设备与 role，并按 release 签名载荷签名", async () => {
+    const self = makeTestIdentity("MacBook");
+    const peer = makeTestIdentity("行渊");
+    const relay = await startFakeRelay();
+    const client = createRelayClient({
+      url: relay.url,
+      role: "host",
+      identity: async () => self,
+      logger: { info: () => {}, warn: () => {} },
+    });
+    try {
+      client.start();
+      await client.whenOnline();
+
+      await client.sendReleaseUploadCapability(peer.deviceId, {
+        sourceDeviceId: self.deviceId,
+        role: "host",
+        applicationProductId: "fenjue",
+        nonce: releaseNonce,
+        issuedAt: 1_798_290_000_000,
+        expiresAt: 1_798_290_030_000,
+        requestId,
+        kind: "request",
+      });
+      await client.sendReleaseUploadSignal(peer.deviceId, {
+        sourceDeviceId: self.deviceId,
+        role: "host",
+        applicationProductId: "fenjue",
+        negotiationId,
+        nonce: releaseNonce,
+        kind: "init",
+        sequence: 0,
+        issuedAt: 1_798_290_000_000,
+        expiresAt: 1_798_290_030_000,
+        payload: "b3BhcXVl",
+      });
+      await waitFor(() => relay.received.length === 2);
+
+      const capability = relay.received[0] as unknown as ReleaseUploadCapability;
+      expect(capability).toMatchObject({
+        type: "release-upload-capability",
+        version: 1,
+        requestId,
+        sourceDeviceId: self.deviceId,
+        targetDeviceId: peer.deviceId,
+        role: "host",
+        relayProductId: "zcode",
+        applicationProductId: "fenjue",
+        purpose: "release-upload",
+        kind: "request",
+      });
+      expect(
+        verifyDeviceMessage(
+          self.publicKey,
+          releaseUploadCapabilitySigningPayload(capability),
+          capability.signature,
+        ),
+      ).toBe(true);
+
+      const signal = relay.received[1] as unknown as ReleaseUploadSignal;
+      expect(signal).toMatchObject({
+        type: "release-upload-signal",
+        transcriptVersion: 2,
+        negotiationId,
+        sourceDeviceId: self.deviceId,
+        targetDeviceId: peer.deviceId,
+        role: "host",
+        relayProductId: "zcode",
+        applicationProductId: "fenjue",
+        purpose: "release-upload",
+        kind: "init",
+      });
+      expect(
+        verifyDeviceMessage(
+          self.publicKey,
+          releaseUploadSignalSigningPayload(signal),
+          signal.signature,
+        ),
+      ).toBe(true);
+
+      await expect(
+        client.sendReleaseUploadCapability(peer.deviceId, {
+          sourceDeviceId: peer.deviceId,
+          role: "host",
+          applicationProductId: "fenjue",
+          nonce: releaseNonce,
+          issuedAt: 1_798_290_000_000,
+          expiresAt: 1_798_290_030_000,
+          requestId,
+          kind: "request",
+        }),
+      ).rejects.toThrow("paired-device.relay.sourceMismatch");
+      await expect(
+        client.sendReleaseUploadSignal(peer.deviceId, {
+          sourceDeviceId: self.deviceId,
+          role: "main",
+          applicationProductId: "fenjue",
+          negotiationId,
+          nonce: releaseNonce,
+          kind: "init",
+          sequence: 0,
+          issuedAt: 1_798_290_000_000,
+          expiresAt: 1_798_290_030_000,
+          payload: "b3BhcXVl",
+        }),
+      ).rejects.toThrow("paired-device.relay.roleMismatch");
+    } finally {
+      client.stop();
+      await new Promise<void>((resolve) => relay.wss.close(() => resolve()));
+    }
+  });
+
+  it("透传 release capability/signal 回调，并保留普通 onP2PError 同时提供 release error 关联", async () => {
+    const self = makeTestIdentity("行渊");
+    const peer = makeTestIdentity("MacBook");
+    const relay = await startFakeRelay();
+    const capabilities: ReleaseUploadCapability[] = [];
+    const signals: ReleaseUploadSignal[] = [];
+    const p2pErrors: Array<[string, string]> = [];
+    const releaseErrors: Array<{ requestId?: string; code: string; message: string }> = [];
+    const client = createRelayClient({
+      url: relay.url,
+      role: "main",
+      identity: async () => self,
+      onReleaseUploadCapability: (message) => capabilities.push(message),
+      onReleaseUploadSignal: (message) => signals.push(message),
+      onP2PError: (id, code) => p2pErrors.push([id, code]),
+      onReleaseUploadError: (error) => releaseErrors.push(error),
+      logger: { info: () => {}, warn: () => {} },
+    });
+    try {
+      client.start();
+      await client.whenOnline();
+      await waitFor(() => relay.sockets.length === 1);
+
+      const capability: ReleaseUploadCapability = {
+        type: "release-upload-capability",
+        version: 1,
+        requestId,
+        sourceDeviceId: peer.deviceId,
+        targetDeviceId: self.deviceId,
+        role: "host",
+        relayProductId: "zcode",
+        applicationProductId: "fenjue",
+        purpose: "release-upload",
+        nonce: releaseNonce,
+        issuedAt: 1_798_290_000_000,
+        expiresAt: 1_798_290_030_000,
+        kind: "request",
+        signature: "AAAA",
+      };
+      const signal: ReleaseUploadSignal = {
+        type: "release-upload-signal",
+        transcriptVersion: 2,
+        sourceDeviceId: peer.deviceId,
+        targetDeviceId: self.deviceId,
+        role: "host",
+        relayProductId: "zcode",
+        applicationProductId: "fenjue",
+        purpose: "release-upload",
+        negotiationId,
+        nonce: releaseNonce,
+        kind: "init",
+        sequence: 0,
+        issuedAt: 1_798_290_000_000,
+        expiresAt: 1_798_290_030_000,
+        payload: "b3BhcXVl",
+        signature: "AAAA",
+      };
+      relay.sockets[0]!.send(JSON.stringify(capability));
+      relay.sockets[0]!.send(JSON.stringify(signal));
+      relay.sockets[0]!.send(
+        JSON.stringify({
+          type: "error",
+          error: { code: "NOT_PAIRED", message: "not paired", requestId },
+        }),
+      );
+      await waitFor(
+        () => capabilities.length === 1 && signals.length === 1 && releaseErrors.length === 1,
+      );
+
+      expect(capabilities[0]).toEqual(capability);
+      expect(signals[0]).toEqual(signal);
+      expect(p2pErrors).toEqual([[requestId, "NOT_PAIRED"]]);
+      expect(releaseErrors).toEqual([
+        { code: "NOT_PAIRED", message: "not paired", requestId },
+      ]);
+    } finally {
+      client.stop();
+      await new Promise<void>((resolve) => relay.wss.close(() => resolve()));
     }
   });
 });

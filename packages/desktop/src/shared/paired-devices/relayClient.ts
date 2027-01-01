@@ -10,6 +10,8 @@ import {
   p2pSignalSigningPayload,
   relayAuthSigningPayload,
   relayServerMessageSchema,
+  releaseUploadCapabilitySigningPayload,
+  releaseUploadSignalSigningPayload,
   type PairedDeviceId,
   type PairedDeviceP2PSignalSigningFields,
   type RelayErrorCode,
@@ -17,6 +19,8 @@ import {
   type PairingRequest,
   type RelayClientMessage,
   type RelayServerMessage,
+  type ReleaseUploadCapability,
+  type ReleaseUploadSignal,
 } from "@zcode/shared/paired-devices";
 import { ZCODE_PRODUCT_ID } from "@zcode/shared";
 import { signDeviceMessage, verifyDeviceMessage } from "./deviceIdentity.js";
@@ -163,8 +167,15 @@ export interface RelayClientOptions {
   ) => void;
   /** P2P 信令发送失败；requestId 是 negotiationId，不含 SDP/ICE 内容。 */
   onP2PError?: (negotiationId: string, code: RelayErrorCode) => void;
+  /** 收到 relay 转来的 release-upload 能力请求/响应；调用方仍需按本地配对记录复核身份与授权。 */
+  onReleaseUploadCapability?: (message: ReleaseUploadCapability) => void;
+  /** 收到 relay 转来的 release-upload P2P 信令；调用方按 release owner 的协商代次复核。 */
+  onReleaseUploadSignal?: (message: ReleaseUploadSignal) => void;
+  /** relay 返回的 release-upload 关联错误；普通 onP2PError 路径保持不变，由 release owner 按 requestId 匹配。 */
+  onReleaseUploadError?: (error: Extract<RelayServerMessage, { type: "error" }>["error"]) => void;
   /** 每次鉴权成功后回调；调用方应在这里把本机配对目录全量 syncPair 一遍。 */
   onOnline?: () => void;
+  onOffline?: () => void;
   logger: {
     info: (...args: unknown[]) => void;
     warn: (...args: unknown[]) => void;
@@ -195,7 +206,27 @@ export interface RelayClient {
     targetDeviceId: PairedDeviceId,
     fields: Omit<PairedDeviceP2PSignalSigningFields, "productId" | "role">,
   ): Promise<void>;
+  /** Send an Ed25519-signed release-upload capability (request/ack/reject) on the existing relay connection. */
+  sendReleaseUploadCapability(
+    targetDeviceId: PairedDeviceId,
+    fields: ReleaseUploadCapabilityFields,
+  ): Promise<void>;
+  /** Send an Ed25519-signed release-upload P2P signal (transcript v2) on the existing relay connection. */
+  sendReleaseUploadSignal(
+    targetDeviceId: PairedDeviceId,
+    fields: ReleaseUploadSignalFields,
+  ): Promise<void>;
 }
+
+export type ReleaseUploadCapabilityFields = Omit<
+  ReleaseUploadCapability,
+  "type" | "version" | "purpose" | "relayProductId" | "targetDeviceId" | "signature"
+>;
+
+export type ReleaseUploadSignalFields = Omit<
+  ReleaseUploadSignal,
+  "type" | "transcriptVersion" | "purpose" | "relayProductId" | "targetDeviceId" | "signature"
+>;
 
 interface Pending {
   resolve(value: unknown): void;
@@ -204,6 +235,7 @@ interface Pending {
 
 export function createRelayClient(options: RelayClientOptions): RelayClient {
   let socket: WebSocket | undefined;
+  let authenticatedSocket: WebSocket | undefined;
   let stopped = true;
   let attempts = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -353,6 +385,12 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
       case "p2p-signal":
         options.onP2PSignal?.(message);
         return;
+      case "release-upload-capability":
+        options.onReleaseUploadCapability?.(message);
+        return;
+      case "release-upload-signal":
+        options.onReleaseUploadSignal?.(message);
+        return;
       case "revoked": {
         // 根因：此前撤销单台设备时直接清空全部 streams，多设备互联下会误杀其余在线设备。
         // 按 peerDeviceId 精准关闭被撤销设备的流，保持其他设备连接不断。
@@ -389,6 +427,7 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
         // 否则握手方只会等到超时（2026-11-29 真机：局域网配对的设备被拒 NOT_PAIRED 却表现为握手超时）。
         const requestId = message.error.requestId;
         if (requestId) options.onP2PError?.(requestId, message.error.code);
+        options.onReleaseUploadError?.(message.error);
         const stream = requestId ? streams.get(requestId)?.stream : undefined;
         if (stream && requestId) {
           streams.delete(requestId);
@@ -470,7 +509,9 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
         return;
       }
       authenticated = true;
+      if (socket !== current) return;
       if (parsed.data.type === "auth_ack") {
+        authenticatedSocket = current;
         // 能力只绑定刚完成鉴权的这条 WebSocket 代际，重连后重新签名声明。
         const capability = {
           type: "p2p-capability",
@@ -500,7 +541,9 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
       clearInterval(heartbeat);
       if (socket !== current) return;
       socket = undefined;
+      authenticatedSocket = undefined;
       failAll(new Error("paired-device.relay.disconnected"));
+      options.onOffline?.();
       if (stopped) return;
       const delay =
         Math.min(RECONNECT_BASE_MS * 2 ** attempts, RECONNECT_MAX_MS) *
@@ -511,6 +554,18 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
     };
     current.on("close", onDown);
     current.on("error", () => current.terminate());
+  };
+
+  const assertReleaseUploadSource = (
+    identity: PairedDeviceIdentity,
+    fields: { sourceDeviceId: PairedDeviceId; role: "main" | "host" },
+  ): void => {
+    if (fields.sourceDeviceId !== identity.deviceId) {
+      throw new Error("paired-device.relay.sourceMismatch");
+    }
+    if (fields.role !== options.role) {
+      throw new Error("paired-device.relay.roleMismatch");
+    }
   };
 
   const api: RelayClient = {
@@ -529,7 +584,9 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
       clearInterval(heartbeat);
       const current = socket;
       socket = undefined;
+      authenticatedSocket = undefined;
       failAll(new Error("paired-device.relay.stopped"));
+      if (current) options.onOffline?.();
       current?.terminate();
     },
     async whenOnline() {
@@ -645,6 +702,69 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
         signature: signDeviceMessage(
           identity.privateKey,
           p2pSignalSigningPayload(identity.deviceId, targetDeviceId, signedFields),
+        ),
+      });
+    },
+    async sendReleaseUploadCapability(targetDeviceId, fields) {
+      const connection = authenticatedSocket;
+      const identity = await options.identity();
+      if (!connection || connection !== authenticatedSocket || connection.readyState !== WebSocket.OPEN) {
+        throw new Error("paired-device.relay.disconnected");
+      }
+      assertReleaseUploadSource(identity, fields);
+      const unsigned = {
+        type: "release-upload-capability",
+        version: 1,
+        requestId: fields.requestId,
+        sourceDeviceId: identity.deviceId,
+        targetDeviceId,
+        role: options.role,
+        relayProductId: PAIRED_DEVICE_RELAY_PRODUCT_ID,
+        applicationProductId: fields.applicationProductId,
+        purpose: "release-upload",
+        nonce: fields.nonce,
+        issuedAt: fields.issuedAt,
+        expiresAt: fields.expiresAt,
+        kind: fields.kind,
+        ...(fields.reason !== undefined ? { reason: fields.reason } : {}),
+      } satisfies Omit<ReleaseUploadCapability, "signature">;
+      send({
+        ...unsigned,
+        signature: signDeviceMessage(
+          identity.privateKey,
+          releaseUploadCapabilitySigningPayload(unsigned),
+        ),
+      });
+    },
+    async sendReleaseUploadSignal(targetDeviceId, fields) {
+      const connection = authenticatedSocket;
+      const identity = await options.identity();
+      if (!connection || connection !== authenticatedSocket || connection.readyState !== WebSocket.OPEN) {
+        throw new Error("paired-device.relay.disconnected");
+      }
+      assertReleaseUploadSource(identity, fields);
+      const unsigned = {
+        type: "release-upload-signal",
+        transcriptVersion: 2,
+        sourceDeviceId: identity.deviceId,
+        targetDeviceId,
+        role: options.role,
+        relayProductId: PAIRED_DEVICE_RELAY_PRODUCT_ID,
+        applicationProductId: fields.applicationProductId,
+        purpose: "release-upload",
+        negotiationId: fields.negotiationId,
+        nonce: fields.nonce,
+        kind: fields.kind,
+        sequence: fields.sequence,
+        issuedAt: fields.issuedAt,
+        expiresAt: fields.expiresAt,
+        payload: fields.payload,
+      } satisfies Omit<ReleaseUploadSignal, "signature">;
+      send({
+        ...unsigned,
+        signature: signDeviceMessage(
+          identity.privateKey,
+          releaseUploadSignalSigningPayload(unsigned),
         ),
       });
     },

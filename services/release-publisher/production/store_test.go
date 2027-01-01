@@ -1,10 +1,14 @@
 package publisher
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 type fakeObject struct {
@@ -40,7 +45,8 @@ func (f *fakeStore) PutBytes(_ context.Context, key string, data []byte, content
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.failOn == key {
-		return os.ErrInvalid
+		// 模拟远端 4xx 明确拒绝：未提交且确定，调用方可据此清理已上传对象。
+		return &storeError{err: os.ErrInvalid}
 	}
 	f.objects[key] = fakeObject{body: append([]byte(nil), data...), contentType: contentType}
 	return nil
@@ -142,7 +148,11 @@ func TestS3StoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
+	if got := store.client.Transport.(*http.Transport).ResponseHeaderTimeout; got != 30*time.Second {
+		t.Fatalf("S3 response header timeout = %v", got)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	dir := t.TempDir()
 	local := filepath.Join(dir, "blob.bin")
 	payload := []byte("hello object storage")
@@ -282,8 +292,307 @@ func TestSourceServerPlatformSealsWithoutEntry(t *testing.T) {
 		t.Fatalf("source-server must not have a current entry")
 	}
 	s := &Service{Root: root, Web: filepath.Join(root, "web")}
-	err = s.apply(transition{Platform: "source-server", Version: "4.2.1", Channel: "stable"}, false)
+	err = s.apply(context.Background(), transition{Platform: "source-server", Version: "4.2.1", Channel: "stable"}, false)
 	if err == nil || err.Error() != "invalid switch target" {
 		t.Fatalf("expected invalid switch target, got %v", err)
+	}
+}
+
+// recordingStore 拦截写入前后的 Store 调用，测试只访问内存对象。
+type recordingStore struct {
+	*fakeStore
+	check func(context.Context, string)
+	put   func(context.Context, string) error
+}
+
+func (s *recordingStore) GetBytes(ctx context.Context, key string) ([]byte, error) {
+	s.check(ctx, "GET")
+	return s.fakeStore.GetBytes(ctx, key)
+}
+
+func (s *recordingStore) Exists(ctx context.Context, key string) (bool, error) {
+	s.check(ctx, "HEAD")
+	return s.fakeStore.Exists(ctx, key)
+}
+
+func (s *recordingStore) PutFile(ctx context.Context, key, path, contentType string) error {
+	s.check(ctx, "PUT file")
+	if err := s.put(ctx, key); err != nil {
+		return err
+	}
+	return s.fakeStore.PutFile(ctx, key, path, contentType)
+}
+
+func (s *recordingStore) PutBytes(ctx context.Context, key string, data []byte, contentType string) error {
+	s.check(ctx, "PUT bytes")
+	if err := s.fakeStore.PutBytes(ctx, key, data, contentType); err != nil {
+		return err
+	}
+	return s.put(ctx, key)
+}
+
+func (s *recordingStore) Delete(ctx context.Context, key string) error {
+	s.check(ctx, "DELETE")
+	return s.fakeStore.Delete(ctx, key)
+}
+
+func TestSwitchCancellationRetainsIntentAndBlocksReplay(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := signRelease(priv, "windows-x64", "1", false, map[string][]byte{"latest.yml": []byte("one")})
+	s := &Service{
+		Root: t.TempDir(), Web: t.TempDir(), Key: pub, Store: &StoreConfig{},
+		Identities: map[string][]string{"builder": {"windows-x64"}},
+		Operators:  map[string]map[string][]string{"builder": {"promote": {"windows-x64"}}},
+	}
+	if err := s.InitializeRecovery(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	stageTestCandidate(t, s, m.raw, m.sig)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var deadline time.Time
+	var operations []string
+	store := &recordingStore{
+		fakeStore: &fakeStore{objects: strictSwitchObjects(t, s, m, map[string][]byte{"latest.yml": []byte("one")})},
+		check: func(ctx context.Context, operation string) {
+			operations = append(operations, operation)
+			got, ok := ctx.Deadline()
+			if !ok || time.Until(got) > 2*time.Minute || time.Until(got) < time.Minute {
+				t.Fatalf("%s: missing or invalid control deadline %v", operation, got)
+			}
+			if deadline.IsZero() {
+				deadline = got
+			} else if got != deadline {
+				t.Fatalf("%s started a new budget", operation)
+			}
+		},
+		put: func(ctx context.Context, _ string) error {
+			// 模拟 current 已提交但响应丢失，取消必须传入原 Store 调用。
+			cancel()
+			if !errors.Is(ctx.Err(), context.Canceled) {
+				t.Fatalf("PUT context after request cancel: %v", ctx.Err())
+			}
+			return ctx.Err()
+		},
+	}
+	s.objects = store
+	r := httptest.NewRequest(http.MethodPost, "/promote?expected=none", nil).WithContext(ctx)
+	r.Header.Set("X-Publisher-Identity", "builder")
+	r.Header.Set("X-Manifest", base64.StdEncoding.EncodeToString(m.raw))
+	r.Header.Set("X-Signature", base64.StdEncoding.EncodeToString(m.sig))
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != http.StatusConflict || strings.Join(operations, ",") != "GET,PUT bytes" {
+		t.Fatalf("promote status = %d, operations = %v", w.Code, operations)
+	}
+	if _, err := os.Stat(filepath.Join(s.Root, pendingSwitchName)); err != nil {
+		t.Fatal("pending switch was not retained", err)
+	}
+	w = servePublisherRequest(s, http.MethodPost, "/promote?expected=none", nil, m.raw, m.sig)
+	if w.Code != http.StatusServiceUnavailable || len(operations) != 2 {
+		t.Fatalf("retry status = %d, operations = %v", w.Code, operations)
+	}
+	if code, offset := statusCall(s, m.raw, m.sig, 0); code != http.StatusOK || offset != 0 {
+		t.Fatalf("status after interruption = %d/%d", code, offset)
+	}
+}
+
+func TestSealCancellationSkipsStoreCleanup(t *testing.T) {
+	s, raw, sig, id := newUploadFixture(t, 3, []byte("abc"), false)
+	stageTestCandidate(t, s, raw, sig)
+	if code := uploadTestPart(s, raw, sig, 0, []byte("abc")); code != http.StatusOK {
+		t.Fatalf("upload status = %d", code)
+	}
+	if err := s.InitializeRecovery(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var deadline time.Time
+	var operations []string
+	s.Store = &StoreConfig{}
+	s.objects = &recordingStore{
+		fakeStore: &fakeStore{objects: map[string]fakeObject{}},
+		check: func(ctx context.Context, op string) {
+			operations = append(operations, op)
+			got, ok := ctx.Deadline()
+			if !ok || time.Until(got) > 35*time.Minute || time.Until(got) < 34*time.Minute {
+				t.Fatalf("%s: invalid seal deadline %v", op, got)
+			}
+			if deadline.IsZero() {
+				deadline = got
+			} else if got != deadline {
+				t.Fatalf("%s started a new seal budget", op)
+			}
+		},
+		put: func(ctx context.Context, key string) error {
+			if strings.HasSuffix(key, sealMarkerName) {
+				cancel()
+				return ctx.Err()
+			}
+			return nil
+		},
+	}
+	r := httptest.NewRequest(http.MethodPost, "/seal", nil).WithContext(ctx)
+	r.Header.Set("X-Publisher-Identity", "builder")
+	r.Header.Set("X-Manifest", base64.StdEncoding.EncodeToString(raw))
+	r.Header.Set("X-Signature", base64.StdEncoding.EncodeToString(sig))
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != http.StatusConflict || strings.Join(operations, ",") != "HEAD,PUT file,PUT bytes" {
+		t.Fatalf("seal status = %d, operations = %v", w.Code, operations)
+	}
+	if _, err := os.Stat(filepath.Join(s.Root, id+".frozen", "installer.exe")); err != nil {
+		t.Fatal("frozen artifact was not retained", err)
+	}
+	if w := servePublisherRequest(s, http.MethodPost, "/stage", nil, raw, sig); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("mutation after canceled seal = %d", w.Code)
+	}
+}
+
+func TestRecoverUsesBoundedStoreContext(t *testing.T) {
+	s := &Service{Root: t.TempDir(), Store: &StoreConfig{}}
+	intent, err := json.Marshal(transition{Version: "1", Platform: "windows-x64", Channel: "stable"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Root, pendingSwitchName), intent, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var observed bool
+	s.objects = &recordingStore{
+		fakeStore: &fakeStore{},
+		check: func(ctx context.Context, op string) {
+			observed = true
+			if deadline, ok := ctx.Deadline(); op != "GET" || !ok || time.Until(deadline) > 2*time.Minute {
+				t.Fatalf("Recover Store operation %s: deadline = %v", op, deadline)
+			}
+		},
+	}
+	if err := s.Recover(context.Background()); !observed || !errors.Is(err, errObjectNotFound) {
+		t.Fatalf("Recover observed Store = %v, error = %v", observed, err)
+	}
+}
+
+func TestStageStoreRespectsEarlierRequestDeadline(t *testing.T) {
+	s, raw, sig, _ := newUploadFixture(t, 3, []byte("abc"), false)
+	s.Store = &StoreConfig{}
+	deadline := time.Now().Add(10 * time.Second)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	var checked bool
+	s.objects = &recordingStore{
+		fakeStore: &fakeStore{},
+		check: func(ctx context.Context, op string) {
+			got, ok := ctx.Deadline()
+			if op != "HEAD" || !ok || got != deadline {
+				t.Fatalf("stage %s deadline = %v, want %v", op, got, deadline)
+			}
+			checked = true
+		},
+	}
+	r := httptest.NewRequest(http.MethodPost, "/stage", nil).WithContext(ctx)
+	r.Header.Set("X-Publisher-Identity", "builder")
+	r.Header.Set("X-Manifest", base64.StdEncoding.EncodeToString(raw))
+	r.Header.Set("X-Signature", base64.StdEncoding.EncodeToString(sig))
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if !checked || w.Code != http.StatusOK {
+		t.Fatalf("stage called HEAD = %v, status = %d", checked, w.Code)
+	}
+}
+
+// streamingStore 记录写入次数，证明制品以多次小写入参与摘要，而不是整件装入内存。
+type streamingStore struct {
+	fakeStore
+	chunks int
+}
+
+func (s *streamingStore) Head(ctx context.Context, key string) (int64, error) {
+	return s.fakeStore.Head(ctx, key)
+}
+
+func (s *streamingStore) GetTo(ctx context.Context, key string, out io.Writer) error {
+	b, err := s.fakeStore.GetBytes(ctx, key)
+	if err != nil {
+		return err
+	}
+	for len(b) > 0 {
+		n := 32
+		if n > len(b) {
+			n = len(b)
+		}
+		s.chunks++
+		if _, err = out.Write(b[:n]); err != nil {
+			return err
+		}
+		b = b[n:]
+	}
+	return nil
+}
+
+func TestVerifyStoredFileUsesStreamingDigest(t *testing.T) {
+	payload := bytes.Repeat([]byte("abc"), 64)
+	store := &streamingStore{fakeStore: fakeStore{objects: map[string]fakeObject{"obj": {body: payload}}}}
+	f := sealFile{Path: "obj", Key: "obj", Size: int64(len(payload)), SHA256: hashBytes(payload)}
+	ok, err := verifyStoredFile(context.Background(), store, "obj", f)
+	if err != nil || !ok || store.chunks < 4 {
+		t.Fatalf("verified = %v err = %v chunks = %d", ok, err, store.chunks)
+	}
+	store.objects["obj"] = fakeObject{body: append([]byte(nil), payload[:len(payload)-1]...)}
+	if _, err := verifyStoredFile(context.Background(), store, "obj", f); err == nil {
+		t.Fatal("accepted truncated object")
+	}
+	if ok, err := verifyStoredFile(context.Background(), store, "missing", f); err != nil || ok {
+		t.Fatalf("missing object = %v err = %v", ok, err)
+	}
+}
+
+func TestS3StoreHeadAndStream(t *testing.T) {
+	var mu sync.Mutex
+	objects := map[string][]byte{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		body, ok := objects[r.URL.Path]
+		mu.Unlock()
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+	store, err := newS3Store(StoreConfig{Endpoint: server.URL, Bucket: "bucket", Prefix: "pre", AccessKey: "a", SecretKey: "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	marker := []byte(`{"manifestId":"id"}`)
+	mu.Lock()
+	objects["/bucket/pre/1/windows-x64/.sealed.json"] = marker
+	mu.Unlock()
+	size, err := store.Head(ctx, "1/windows-x64/.sealed.json")
+	if err != nil || size != int64(len(marker)) {
+		t.Fatalf("HEAD size = %d err = %v", size, err)
+	}
+	if size, err := store.Head(ctx, "missing"); !errors.Is(err, errObjectNotFound) || size != 0 {
+		t.Fatalf("HEAD missing size = %d err = %v", size, err)
+	}
+	var out bytes.Buffer
+	if err := store.GetTo(ctx, "1/windows-x64/.sealed.json", &out); err != nil || !bytes.Equal(out.Bytes(), marker) {
+		t.Fatalf("GET stream = %q err = %v", out.String(), err)
+	}
+	if err := store.GetTo(ctx, "missing", &out); !errors.Is(err, errObjectNotFound) {
+		t.Fatalf("GET missing err = %v", err)
+	}
+	if got := store.physicalKey("1/windows-x64/app"); got != "pre/1/windows-x64/app" {
+		t.Fatalf("physical key = %q", got)
 	}
 }

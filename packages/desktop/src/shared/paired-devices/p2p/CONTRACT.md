@@ -10,4 +10,6 @@
 - STUN URL 只能来自同一自托管 relay 主机；不配置第三方、TURN 或任意候选地址。模块不打开监听端口。
 - Desktop Host 在 `connectPairedDevice` 中选择承载；Main 的协商生命周期由 `pairedDeviceService` 创建的服务实例持有。固定 5 秒期限从 init 开始，Host 与 acceptor 都只能在原有设备签名 hello 成功后调用 `markAuthenticated` 清除期限；session AEAD 仍由现有会话代码唯一完成。
 
+独立用途可创建独立服务实例，注入信令验证与有界 channel adapter，并决定入站是否能分配协商。该实例继续复用 peer/negotiation 所有权、ICE 和协商超时，建立后保留 abort、ICE failure 和认证 cancel。普通会话使用默认 v1 adapter。上传 adapter 可以在创建 PeerConnection 前提供已验证的本地 IPv4，P2P 层只将该地址交给 werift 绑定 UDP socket，并在异步取地址结束后重新核对协商是否仍活跃。配对撤销由 Main/Host 通知各实例关闭对应 peer。
+
 交集：模块只依赖 `@zcode/shared/paired-devices` 的严格信令合同与 `werift`；Host/Main 通过其既有配对设备适配层注入 identities、relay 信令和生命周期回调。详细时序与失败边界见 [P2P 安全规格](../../../../../../docs/paired-devices/p2p-nat-traversal.md)。
