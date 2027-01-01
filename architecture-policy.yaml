@@ -3107,7 +3107,15 @@ exceptions:
   - id: workflow-task-rows-unmanaged-new-files
     rule: unmanaged-new-file
     paths:
+      - apps/zcode-cli/packages/bootstrap/src/app/dynamic-workflow-run-progress-payload.ts
+      - apps/zcode-cli/packages/bootstrap/src/app/dynamic-workflow-run-roster-events.ts
+      - apps/zcode-cli/packages/dynamic-workflow/src/analysis/hole-splice.ts
+      - apps/zcode-cli/packages/dynamic-workflow/src/analysis/site-phases.ts
+      - apps/zcode-cli/packages/dynamic-workflow/src/engine/engine-phase-stamp.ts
       - apps/zcode-cli/packages/dynamic-workflow/src/engine/engine-task.ts
+      - apps/zcode-cli/packages/dynamic-workflow/src/engine/journal-read-types.ts
+      - apps/zcode-cli/packages/dynamic-workflow/src/engine/replay-order.ts
+      - packages/shared/src/zcode-protocol-v4/workflow-runs-started.ts
       - packages/shared/src/zcode-protocol-v4/workflow-runs-tasks.ts
       - packages/ui/src/app-shell/WorkflowRunTaskRow.tsx
-    reason: 动态工作流「具名任务行」（docs/dynamic-workflow/presentation.md「The spine」）：引擎的 task() 发布路径照 engine-report.ts 拆出以守住文件行数上限；shared 的 task-updated 归约规则照 workflow-runs-holes.ts 同族拆出，把 reducer 主 switch 的冲突面压到一行 case；UI 的任务行组件放在既有 app-shell 目录，复用现有状态灯词汇与 onOpenWorkspace 入口，不新增状态 owner。接管整个 zcode-cli、shared 与 ui 未受管模块不在本次范围内。
+    reason: 动态工作流「具名任务行」（docs/dynamic-workflow/presentation.md「The spine」）：新增的 task-updated 归约、任务行组件与 engine-task.ts 照既有同族文件拆分以守住文件行数上限和上游合并冲突面；其余 8 个是上游引入、本次为任务行做最小枚举点修改的文件（任务事件类型、出生阶段戳、站点阶段归属、重放读行豁免与协议剥行）。均在既有 dynamic-workflow、bootstrap、shared、ui/app-shell 边界内，不新增状态 owner；接管整个 zcode-cli、shared 与 ui 未受管模块不在本次范围内。
