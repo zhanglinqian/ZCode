@@ -11,6 +11,8 @@
 
 行渊 LAN 接收端只允许显式配置的 Linux 网桥与物理从端口组合，建立和持续核验期间要求直连路由、邻居和内核转发表一致。无法证明对端经指定物理口或发生换路时拒绝。独立服务每端只持有自己的私钥，按设备公钥、角色、产品和设备 ID 复核配对，撤销时关闭关联连接。验收覆盖断线、撤销、错误网卡、取消、全部分片来源和封存摘要。
 
+**暂时缺口 SACK 合并预算与遥测（2027-01-02）**：行渊接收端 peer 默认开启 gap-ack，豁免窗口预算可用 `FENJUE_RELEASE_UPLOAD_SCTP_GAP_ACK_MS` / `FENJUE_RELEASE_UPLOAD_SCTP_GAP_ACK_TSNS` 调整（上限 120ms/4096 TSN，缺省见 peer 部署记录）。每条上传连接结束时 peer 输出一行 `upload-stats {…}` 摘要到 stderr（行渊走 journald；构建机同时追加 `~/.fenjue-release/p2p/upload-stats.jsonl`）：接收端带缺口合并计数（延迟/窗口内补齐/到期转原生），发送端带 cwnd 采样与下降次数——cwnd 长期低位即为乱序减窗慢流的直接证据。
+
 > 2026-12-28｜对应保存工作流 `.zcode/workflows/fenjue-release.dwf.ts`（ZCode 项目作用域；本仓库 `.zcode/` 在 `.gitignore` 中，文件仅本机生效，跨机共享需另行同步）。Source Server 加速：Mac 应用构建成功时复用同一 pinned SHA 的 Agent bundle；未构建 Mac 时由 Source Server staging 完整构建一次。四个 OS/架构 target 在隔离的 release 与 `.components/<target>` 临时目录中并行 staging，全部通过后才收集归档并发布 descriptor。基础发布规则以 [fen-jue-product-identity.md](./fen-jue-product-identity.md) 为准，Android 见 [android-incremental-update.md](../../docs/mobile/android-incremental-update.md) 与 [apps/fenjue-mobile/README.md](../../apps/fenjue-mobile/README.md)。
 
 ## 默认执行方式

@@ -377,3 +377,13 @@ P2P 断开 → 关闭 tunnel → CLI 对同一行渊 endpoint 发 mTLS /status
 Windows 有一次未完成 body 的尝试：sink 在 58,408,960 bytes 后报告 request aborted，host 收到 `ECONNRESET`，不计成功。另有两轮 sink 收满 64 MiB 但 POC host 未收到完整 HTTP response；根因是临时 bridge 在 TCP close 时提前关闭 DataChannel，修正为按 Content-Length 收取 keep-alive response 后，最终 Windows 轮次完整通过。早期还复现 POC bridge 未限流时触发现有 `DataChannelByteStream` 8 MiB queue overflow；POC 加入发送队列 pacing，未修改产品 stream 实现。Windows 当前仅有一轮完整成功，0.262 MiB/s 与 Mac/WSL 差距明显；不能从单轮判定稳定吞吐或发布收益。
 
 **结论与边界**：G0a 的 direct reachability、现有配对 bearer/device hello、CONNECT authority/token gate、mTLS 与端到端摘要合同通过。它不证明生产 publisher 的 stage/upload/seal、offset 恢复、长期稳定性、Windows 4/5 成功率或 2×门槛；WSL mirrored loopback bridge 也未测。`createRelayClient` 本轮未直接使用，POC harness 通过现有 relay wire/signing schema 发 control messages；产品施工仍须复用已有 RelayClient/扩展点并在 P1/P2 核对接口。生产 publisher/config 未改；隔离 relay、WSS front、target process 已停止，临时测试文件与日志保留在 ignored `build/g0a-poc/` 和行渊 `/tmp/fenjue-g0a-20261231/`。
+
+## 15. 2027-01-02 gap-ack 预算放宽与双端遥测实施记录
+
+a.13 发布后 Windows/Linux 上传仍约 0.40 MiB/s（各仅 1 次换租约续传，重试只损失秒级协商，不解释慢流）。核对三台构建机与行渊 `peer.mjs`（01-01 21:24 版）均已含 iceStunGatherTimeout 与 5/128 gap-ack 修复，慢流仍是 KB 2026-12-31 记录的乱序减窗机制，轻量预算对 512KiB 连续突发不够。本次实施（未改发送端算法、未缓存 DATA、不动 wire 协议与普通配对会话）：
+
+- `patches/werift@0.29.4.patch`：`enableGapAckDelay` 上限放宽到 120ms/4096 TSN（缺省仍 5/128，语义不变）；新增实例级只增计数器 `gapsDelayed/gapsFilled/gapsExpired/chunksDelayed` 与 `sctpGapAckStats()` 只读快照，四个运行时产物与 sctp.d.ts 同步。
+- `endpoint.ts`：新增 `gapAckDelayMs/gapAckMaxTsns/onTelemetry`；接收端在连接结束时输出 gapAck 计数与字节摘要，发送端在 `openTunnel` 每秒采样 cwnd/重传计数并在结束时输出摘要。
+- `peer.ts`：读 `FENJUE_RELEASE_UPLOAD_SCTP_GAP_ACK_MS/_TSNS`（上限 120/4096），遥测写 stderr 与 `--base/upload-stats.jsonl`。单测 `release-upload-sctp-gap-ack.test.mjs` 扩至 28 用例全过；typecheck / lint 通过。
+
+**真实链路 A/B 探针结果（如实记录：结论为「不可判定」，未据此改默认值）**：以 esbuild 打包裸 DataChannel 探针（WSL 发送端 ↔ 行渊接收端，64 MiB，公网 srflx 路径）跑了 5/128、120/4096、关闭三组共 7 轮。凌晨该公网路径质量极差：所有轮次（含 gap-ack 关闭组）均在接收 3.7–20 MiB 后进入发送端 cwnd≈3480 字节冻结、rtx=0 的准停滞，TXPROG 显示发送端把最多 52 MiB 塞进 DataChannel 缓冲而 SCTP 以 KB/s 排空；部分轮次接收端 ICE 直接 failed。关闭组停滞最早，说明该停滞独立于 gap-ack 补丁；但该失败形态（硬冻结）与生产形态（稳定 0.40 MiB/s + 换租约）不同，探针不能代表生产行为，放宽预算的收益无法在当前路径上验证。**生产默认维持 5/128**；下一轮真实发布将首次产出双端 `upload-stats` 遥测，届时据 `gapsExpired` 占比与 cwnd 采样决定是否对行渊接收端设 120/4096 环境变量。探针进程与远端临时文件已清理。

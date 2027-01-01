@@ -1,5 +1,6 @@
 import { unwatchFile, watchFile, type Stats } from "node:fs";
-import { lstat, writeFile } from "node:fs/promises";
+import { appendFile, lstat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { verifyDeviceMessage } from "../../packages/desktop/src/shared/paired-devices/deviceIdentity.js";
 import { createRelayClient } from "../../packages/desktop/src/shared/paired-devices/relayClient.js";
 import { createReleaseUploadEndpoint } from "../../packages/desktop/src/shared/paired-devices/release-upload/index.js";
@@ -8,6 +9,13 @@ import { loadPeerConfig, parsePeerArgs, usage } from "./config.js";
 
 function log(message: string) {
   process.stderr.write(`fenjue-release-peer: ${message}\n`);
+}
+
+/** gap-ack 预算环境变量解析：非法或缺省返回 undefined（用 endpoint 默认 5/128）；越界截到补丁上限。 */
+function parseGapAckBudget(raw: string | undefined, max: number): number | undefined {
+  if (!raw) return undefined;
+  const value = Number(raw);
+  return Number.isInteger(value) && value > 0 ? Math.min(value, max) : undefined;
 }
 
 async function runPeer(options: ReturnType<typeof parsePeerArgs>) {
@@ -109,6 +117,16 @@ async function runPeer(options: ReturnType<typeof parsePeerArgs>) {
       interfaceName,
       receiveUploads: role === "main",
       enableSctpGapAckDelay: role === "main",
+      gapAckDelayMs: parseGapAckBudget(process.env.FENJUE_RELEASE_UPLOAD_SCTP_GAP_ACK_MS, 120),
+      gapAckMaxTsns: parseGapAckBudget(process.env.FENJUE_RELEASE_UPLOAD_SCTP_GAP_ACK_TSNS, 4096),
+      onTelemetry(sample) {
+        const line = JSON.stringify(sample);
+        log(`upload-stats ${line}`);
+        // 行渊接收端走 journald；构建机的 peer 有可写的 --base 目录，留一份跨轮可 grep 的文件。
+        void appendFile(join(base, "upload-stats.jsonl"), `${line}\n`, { flag: "a" }).catch(
+          () => {},
+        );
+      },
       tuneUploadSocket: true,
     });
 

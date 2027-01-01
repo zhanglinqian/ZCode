@@ -20,6 +20,33 @@ import {
 import { verifyReleaseUploadPhysicalSource, verifyReleaseUploadPlatformRoute } from "./platformRoute.js";
 import { attachReleaseUploadTunnel, openReleasePublisherSocket } from "./tunnel.js";
 
+/** gap-ack 策略的实例级计数快照（werift 补丁 `sctpGapAckStats()`）。 */
+export interface ReleaseUploadGapAckStats {
+  enabled: boolean;
+  delayMs: number;
+  maxTsns: number;
+  gapsDelayed: number;
+  gapsFilled: number;
+  gapsExpired: number;
+  chunksDelayed: number;
+}
+
+/** 一条上传连接结束时的单条遥测摘要；接收端带 gapAck，发送端带 sender 采样。 */
+export interface ReleaseUploadTelemetry {
+  role: "main" | "host";
+  durationMs: number;
+  dataBytes: number;
+  gapAck?: ReleaseUploadGapAckStats;
+  sender?: {
+    cwndMin: number;
+    cwndMax: number;
+    cwndLast: number;
+    cwndDrops: number;
+    retransmitCountLast: number;
+    samples: number;
+  };
+}
+
 export interface ReleaseUploadEndpointOptions extends Omit<
   ReleaseUploadNegotiatorDependencies,
   "createStream" | "onIncomingStream" | "authorizeIncoming" | "getLocalDeviceId" | "resolveSourceIPv4"
@@ -32,6 +59,11 @@ export interface ReleaseUploadEndpointOptions extends Omit<
   interfaceName: string;
   receiveUploads: boolean;
   enableSctpGapAckDelay?: boolean;
+  /** gap-ack 豁免窗口预算；默认 5ms/128 TSN（werift 补丁下限 1/1，上限 120ms/4096 TSN）。 */
+  gapAckDelayMs?: number;
+  gapAckMaxTsns?: number;
+  /** 每条上传连接结束时的遥测回调；只读采样，不改变传输行为。 */
+  onTelemetry?: (telemetry: ReleaseUploadTelemetry) => void;
   tuneUploadSocket?: boolean;
   verifyRoute?: VerifyReleaseUploadRoute;
   verifyPhysicalSource?: typeof verifyReleaseUploadPhysicalSource;
@@ -178,6 +210,7 @@ export function createReleaseUploadEndpoint(options: ReleaseUploadEndpointOption
     const lifetime = new AbortController();
     const abort = () => lifetime.abort();
     bytes.once("close", abort);
+    const startedAt = performance.now();
     let upstream: Socket | undefined;
     let dataStream: ReleaseUploadCreditStream | undefined;
     try {
@@ -200,8 +233,9 @@ export function createReleaseUploadEndpoint(options: ReleaseUploadEndpointOption
           if (options.enableSctpGapAckDelay) {
             const sctp = connections.get(bytes)?.connection.sctpTransport?.sctp;
             if (!sctp) throw new Error("release-upload.connectionUnavailable");
-            // 短时乱序会让 SCTP 反复减窗，仅给当前已授权上传的缺口补齐时间。
-            sctp.enableGapAckDelay(5, 128);
+            // 短时乱序会让 SCTP 反复减窗，仅给当前已授权上传的缺口补齐时间；
+            // 窗口预算可调（2027-01-02：发布上传的乱序深度常超 5ms/128，实测 0.4MiB/s）。
+            sctp.enableGapAckDelay(options.gapAckDelayMs ?? 5, options.gapAckMaxTsns ?? 128);
           }
         },
       });
@@ -212,6 +246,20 @@ export function createReleaseUploadEndpoint(options: ReleaseUploadEndpointOption
       upstream?.destroy();
       bytes.destroy();
       abort();
+    } finally {
+      // 连接结束（无论成败）都输出一条只读遥测，供跨轮对比乱序/减窗证据。
+      const sctp = connections.get(bytes)?.connection.sctpTransport?.sctp as
+        | { sctpGapAckStats?: () => ReleaseUploadGapAckStats }
+        | undefined;
+      const gapAck = typeof sctp?.sctpGapAckStats === "function" ? sctp.sctpGapAckStats() : undefined;
+      const dataBytes =
+        (dataStream as unknown as { receivedBytes?: number } | undefined)?.receivedBytes ?? 0;
+      options.onTelemetry?.({
+        role: "main",
+        durationMs: performance.now() - startedAt,
+        dataBytes,
+        ...(gapAck ? { gapAck } : {}),
+      });
     }
   }
 
@@ -240,6 +288,51 @@ export function createReleaseUploadEndpoint(options: ReleaseUploadEndpointOption
       });
       await currentPeer(peerDeviceId, peer.publicKey);
       signal.throwIfAborted();
+      // 发送端每秒采样一次 cwnd / 重传队列（只读）：窗口下降次数近似乱序触发的减窗事件。
+      const startedAt = performance.now();
+      const sctp = connections.get(bytes)?.connection.sctpTransport?.sctp as
+        | { cwnd?: number; retransmitCount?: number }
+        | undefined;
+      let cwndDrops = 0;
+      let cwndLast = 0;
+      let cwndMin = Number.POSITIVE_INFINITY;
+      let cwndMax = 0;
+      let samples = 0;
+      const sampler = sctp
+        ? setInterval(() => {
+            const cwnd = sctp.cwnd;
+            if (typeof cwnd !== "number") return;
+            if (cwndLast > 0 && cwnd < cwndLast) cwndDrops++;
+            cwndMin = Math.min(cwndMin, cwnd);
+            cwndMax = Math.max(cwndMax, cwnd);
+            cwndLast = cwnd;
+            samples++;
+          }, 1000)
+        : undefined;
+      sampler?.unref?.();
+      bytes.once("close", () => {
+        if (sampler) clearInterval(sampler);
+        const sentBytes =
+          (dataStream as unknown as { sentBytes?: number } | undefined)?.sentBytes ?? 0;
+        options.onTelemetry?.({
+          role: "host",
+          durationMs: performance.now() - startedAt,
+          dataBytes: sentBytes,
+          ...(sctp && samples > 0
+            ? {
+                sender: {
+                  cwndMin,
+                  cwndMax,
+                  cwndLast,
+                  cwndDrops,
+                  retransmitCountLast:
+                    typeof sctp.retransmitCount === "number" ? sctp.retransmitCount : 0,
+                  samples,
+                },
+              }
+            : {}),
+        });
+      });
       return (socket: Parameters<typeof attachReleaseUploadTunnel>[0], head: Buffer) =>
         attachReleaseUploadTunnel(socket, dataStream, head, reportFailure);
     } catch (error) {

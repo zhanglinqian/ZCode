@@ -18,7 +18,7 @@ function data(tsn, sequence = 0) {
   return chunk;
 }
 
-function fixture(t, { enabled = true, initialTsn = 100, maxChunks = 128 } = {}) {
+function fixture(t, { enabled = true, initialTsn = 100, maxChunks = 128, budgetMs = 5 } = {}) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const sent = [];
   const delivered = [];
@@ -32,10 +32,11 @@ function fixture(t, { enabled = true, initialTsn = 100, maxChunks = 128 } = {}) 
   association.lastReceivedTsn = initialTsn;
   association.onReceive.subscribe((_, __, bytes) => delivered.push(...bytes));
   t.after(() => association.stop());
-  if (enabled) association.enableGapAckDelay(5, maxChunks);
+  if (enabled) association.enableGapAckDelay(budgetMs, maxChunks);
   return {
     association, transport, sent, delivered,
     sacks: () => sent.filter((chunk) => chunk.type === 3),
+    stats: () => association.sctpGapAckStats(),
     async receive(...chunks) {
       const packet = serializePacket(5000, 5000, association.localVerificationTag, {
         bytes: Buffer.concat(chunks.map((chunk) => chunk.bytes)),
@@ -266,4 +267,93 @@ test("实际 werift DataChannel 丢失 DATA 后重传并完整交付", { timeout
   await finished;
   assert.equal(retransmissions, 1);
   assert.deepEqual(confirmations, Array.from({ length: 16 }, (_, index) => index));
+});
+
+test("放宽预算下缺口在窗口内补齐则全程不报缺口，计数器记录补齐", async (t) => {
+  const { receive, sacks, delivered, tick, stats } = fixture(t, { budgetMs: 120, maxChunks: 4096 });
+  await receive(data(102, 1));
+  await tick(100);
+  assert.equal(sacks().length, 0);
+  await receive(data(101));
+  assert.deepEqual(delivered, [0, 1]);
+  assert.equal(sacks().length, 1);
+  assert.deepEqual(sacks()[0].gaps, []);
+  assert.deepEqual(stats(), {
+    enabled: true, delayMs: 120, maxTsns: 4096,
+    gapsDelayed: 1, gapsFilled: 1, gapsExpired: 0, chunksDelayed: 1,
+  });
+});
+
+test("放宽预算下缺口到期仍转原生反馈，计数器记录到期", async (t) => {
+  const { receive, sacks, tick, stats } = fixture(t, { budgetMs: 120, maxChunks: 4096 });
+  await receive(data(102, 1));
+  await tick(119);
+  assert.equal(sacks().length, 0);
+  await tick(1);
+  assert.deepEqual(sacks().map((sack) => [sack.cumulativeTsn, sack.gaps]), [[100, [[2, 2]]]]);
+  assert.equal(stats().gapsExpired, 1);
+  assert.equal(stats().gapsFilled, 0);
+});
+
+test("未启用策略时快照为 enabled:false 全零", async (t) => {
+  const { stats } = fixture(t, { enabled: false });
+  assert.deepEqual(stats(), {
+    enabled: false, delayMs: 0, maxTsns: 0,
+    gapsDelayed: 0, gapsFilled: 0, gapsExpired: 0, chunksDelayed: 0,
+  });
+});
+
+for (const [delayMs, maxTsns] of [[121, 128], [5, 4097], [0, 128], [5, 0], [1.5, 128]]) {
+  test(`预算超出补丁上限或非法即拒绝 (${delayMs}/${maxTsns})`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const association = new SCTP({
+      type: "dtls",
+      async send() {},
+    });
+    assert.throws(() => association.enableGapAckDelay(delayMs, maxTsns), RangeError);
+  });
+}
+
+test("实际 werift DataChannel 放宽预算下丢失 DATA 仍重传并完整交付", { timeout: 15_000 }, async (t) => {
+  const { RTCPeerConnection } = await import("werift");
+  const config = { iceServers: [], iceAdditionalHostAddresses: ["127.0.0.1"], iceUseIpv6: false };
+  const host = new RTCPeerConnection(config);
+  const target = new RTCPeerConnection(config);
+  t.after(() => Promise.all([host.close(), target.close()]));
+  const incoming = new Promise((resolve) => target.onDataChannel.subscribe(resolve));
+  const outgoing = host.createDataChannel("release-upload", { ordered: true });
+  const opened = outgoing.stateChange.watch((state) => state === "open", 10_000);
+  await host.setLocalDescription(await host.createOffer());
+  await target.setRemoteDescription(host.localDescription);
+  await target.setLocalDescription(await target.createAnswer());
+  await host.setRemoteDescription(target.localDescription);
+  const remote = await incoming;
+  await opened;
+  target.sctpTransport.sctp.enableGapAckDelay(120, 4096);
+
+  const carrier = host.sctpTransport.sctp.transport;
+  const send = carrier.send.bind(carrier);
+  let droppedTsn;
+  let retransmissions = 0;
+  carrier.send = async (packet) => {
+    const [chunk] = parsePacket(packet)[3];
+    if (chunk?.type === 0 && droppedTsn === undefined) {
+      droppedTsn = chunk.tsn;
+      return;
+    }
+    if (chunk?.type === 0 && chunk.tsn === droppedTsn) retransmissions++;
+    await send(packet);
+  };
+  const confirmations = [];
+  const finished = new Promise((resolve) => remote.onMessage.subscribe((bytes) => {
+    confirmations.push(bytes[0]);
+    if (confirmations.length === 16) resolve();
+  }));
+  for (let index = 0; index < 16; index++) outgoing.send(Buffer.alloc(512, index));
+  await finished;
+  assert.ok(retransmissions >= 1);
+  assert.deepEqual(confirmations, Array.from({ length: 16 }, (_, index) => index));
+  const stats = target.sctpTransport.sctp.sctpGapAckStats();
+  assert.equal(stats.delayMs, 120);
+  assert.equal(stats.maxTsns, 4096);
 });
