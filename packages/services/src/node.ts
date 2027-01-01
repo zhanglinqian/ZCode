@@ -3643,6 +3643,8 @@ export async function migrateApplicationStorage(
 export {
   bindRemoteProjectIdentities,
   createRemoteIdentityRegistrationCache,
+  isPairedDeviceServerId,
+  rebasePairedNativeProjectService,
 } from "#src/project/index.js";
 
 export { startupStorage } from "#src/startup-storage/index.js";

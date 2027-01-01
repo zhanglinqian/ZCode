@@ -31,3 +31,7 @@ readDirectory 是项目选目录的 Host 路由入口：未指定 path 返回所
 ## 2026-10-24 彻底删除数据
 
 `measureProjectData` / `deleteProjectData` 只在本机 Host 执行（远程与 Source Server 报 `project.data-local-only`，旧单 root 只读）。副作用经装配层注入的 `ProjectDataPort`：会话与记忆交给 CLI 的 `v4/storage/sessionData/*`（按 cwd 交给已有 Agent 进程，否则管理面进程），检查点目录由 Host 删除。`deleteProjectData` 只接受已软删除项目；目录在删任务索引行之前计算，保留（运行中 / 附件被引用）或失败会话的 cwd 不删记忆与检查点；目录全部删除成功后才删已删会话的任务索引行，项目不再被任务、自动化、闲时任务引用时删除项目行；有目录失败时只把这些行标为 CLI 已删除，项目保持软删除以便重试。目录 = roots ∪ 会话 cwd，扣除范围外项目（含已软删除、可恢复的项目）的 roots 与范围外未删除任务（`tasks.deleted=0`，含已软删除项目的任务：移除项目不改任务行）的 cwd。规则见 `docs/superpowers/specs/2026-10-24-project-management.md`「彻底删除数据」。
+
+## 2027-01-01 配对原生项目行的控制端视图
+
+`resolveHost` 路由返回的项目服务在配对设备（serverId `paired-device-` 前缀）路由上必须保证 `readProjects` / `readTree` 返回行的 `hostId` 已是控制端 hostId（raw `local` 由 desktop host 读取适配重写，意外源身份拒绝）；本合同所有按行消费 `hostId` 的入口都以该视图为准。写入路径不重写 hostId。配对 WSL 与普通 Source 保留各自 Source 身份，不适用本规则。

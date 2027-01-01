@@ -74,6 +74,8 @@ sequenceDiagram
 | 设备目录与连接状态的**单一写入方是切换器**，侧栏与弹窗只读 | store 的 `devices` / `connectionStatus` |
 | 对端工作区内模型目录、档位、默认模型、额度与套餐身份**一律以对端为准** | §3.7；`isPairedDeviceWorkspaceIdentity` + `useModelFactsServices` |
 
+**配对原生项目行的 hostId 重写归控制端 Window Host 项目路由所有（2027-01-01）**：对端项目库合法返回 `hostId: "local"`；控制端 `resolveProjectHostService` 对确认为配对设备的路由（serverId 前缀 `paired-device-`），在 `readProjects` / `readTree` 返回边界把 `local` 行（项目、任务、已删除任务）重写为控制端设备 hostId，其他源身份报 `project.source-identity-invalid`。写入路径不重写。侧栏 `mergeProjectTrees` 的既有重写因此成为幂等兜底而非唯一转换点；任何消费者不得拿目标端原始行与控制端 hostId 严格比较（2026-12-31 新建任务复检因此误报 `project.not-found`，与 §9 设备页过滤是同一类错误）。配对 WSL 保留 Ubuntu Source 身份，不走该重写。
+
 配对设备 host 的判定用 `isPairedDeviceServerTarget(host.target)`；hostId 由 `pairedDeviceHostId(device)` 推导（与 Host 侧同一规则）。
 
 ### 设备任务状态数量（2026-12-01，随 4.0.11 发布）

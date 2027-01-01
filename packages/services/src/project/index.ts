@@ -437,3 +437,7 @@ export function createRemoteIdentityRegistrationCache(): (
     return flight;
   };
 }
+export {
+  isPairedDeviceServerId,
+  rebasePairedNativeProjectService,
+} from "./pairedNativeProjectView.js";

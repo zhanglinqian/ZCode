@@ -212,5 +212,6 @@
   "packages/desktop/test/mobileSessionEndpoints.test.ts",
   "packages/desktop/test/sourceServerReleaseLayout.test.ts",
   "packages/desktop/test/manifestUpdateRequestMode.test.ts",
-  "packages/desktop/test/projectSidebarDeviceView.test.ts"
+  "packages/desktop/test/projectSidebarDeviceView.test.ts",
+  "packages/services/test/pairedNativeProjectView.test.ts"
 ]

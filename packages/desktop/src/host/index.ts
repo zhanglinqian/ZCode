@@ -96,6 +96,8 @@ import {
   remoteProjectHostIdForTarget,
   prepareRemoteServerConnection,
   bindRemoteProjectIdentities,
+  isPairedDeviceServerId,
+  rebasePairedNativeProjectService,
   createRemoteIdentityRegistrationCache,
   getOffPeakRequestAuthBuilder,
   disposeServiceResources,
@@ -174,6 +176,7 @@ import {
 import type { IRemoteBackend } from "@zcode/server/remote";
 import type { BrowserBackendDescriptor, Locale, RemoteTarget } from "@zcode/shared";
 import { wrapElectronPort } from "./electronPort.js";
+
 import { createTaskRealtimeBridgeForHostInit } from "./taskRealtimeBridge.js";
 import { resolveRpcLogLevel } from "./rpcLogLevel.js";
 import { createHostWorkspaceTaskTracker } from "./hostWorkspaceTaskTracker.js";
@@ -5150,7 +5153,7 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
                   // Registry handle 跨 Source 重连不换代；必须按物理连接去重，Core 重启后才会重新登记。
                   const physicalConnection =
                     registered.capabilities?.physicalOwner?.() ?? registered.services;
-                  return bindRemoteProjectIdentities(
+                  const routedProjectService = bindRemoteProjectIdentities(
                     registered.services.get(IProjectService),
                     (workspacePath) =>
                       registryProjectIdentityRegistrations(
@@ -5169,6 +5172,11 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
                         },
                       ),
                   );
+                  // 配对桌面原生路由在读取边界重写 raw local 行（docs/paired-devices §3.6、
+                  // project CONTRACT 2027-01-01）；普通 Source 与配对 WSL 保留源身份。
+                  return isPairedDeviceServerId(serverId)
+                    ? rebasePairedNativeProjectService(routedProjectService, hostId)
+                    : routedProjectService;
                 }
                 const source = sourceServerConnectionManager?.listStates().find(
                   (state) =>

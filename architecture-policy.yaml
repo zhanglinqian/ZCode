@@ -267,7 +267,8 @@ modules:
     roots:
       - packages/services/src/project
     managed: true
-    requires: [ project-storage, services, shared ]
+    # paired-devices：配对原生项目行的控制端视图需要识别 paired-device- serverId 前缀。
+    requires: [ paired-devices, project-storage, services, shared ]
     publicEntrypoints:
       - packages/services/src/project/index.ts
       - packages/services/src/project/contract.ts

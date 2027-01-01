@@ -124,6 +124,8 @@ flowchart TD
 - 依据：登记写入 Server Core 进程内的 stable → canonical 映射表。该表随进程存活，只增不删。Core 重启一定会断开连接，Host 因此得到新的物理连接对象，旧结果自然失效。不使用超时。
 - 不受影响：工作区打开（admission）的目录检查与身份登记不使用这个去重，打开时仍按 [R3 §9.2](../architecture/r3-source-server-remote-architecture.md) 惰性合并旧版本客户端写出的变体。去重后，侧栏读取不再触发这类合并；合并发生在下次打开该工作区或下次连接时。
 
+**项目归属复验使用控制端视图的行（2027-01-01）**：`attachRemoteProjectWorkspace` 的 `validateMembership` 等项目校验读取的 `readProjects` / `readTree` 必须是经控制端项目路由重写后的行——配对原生 raw `local` 已映射为控制端 hostId（docs/paired-devices §3.6）。禁止绕过该边界拿目标端原始行与控制端身份比较；项目匹配按 `(hostId, projectId)` 加未删除与唯一 root 路径，成员与物理连接代际复验沿用既有规则。
+
 ```text
 物理连接 G1：readTree / resolveSessionDirectories ── 路径首次 ──SSH──▶ Core resolveWorkspace → 映射表登记
                                                 └─ 已登记 ──▶ 直接返回 stable identity（0 次往返）

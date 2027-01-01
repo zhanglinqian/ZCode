@@ -346,6 +346,10 @@ export type {
 
 export { IProjectService, LEGACY_SINGLE_ROOT_PROJECT_PREFIX } from "#src/project/contract.js";
 export {
+  isPairedDeviceServerId,
+  rebasePairedNativeProjectService,
+} from "#src/project/pairedNativeProjectView.js";
+export {
   IManagedWorktreeInventoryService,
   IManagedWorktreeService,
   type ManagedWorktreeWorkspace,
