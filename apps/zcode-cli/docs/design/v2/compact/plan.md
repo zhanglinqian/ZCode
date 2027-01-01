@@ -178,7 +178,7 @@ shouldCompact = activeTokenEstimate >= autoThreshold
 验收：
 
 - `compact.started`、`compact.completed`、`compact.failed` 都带 pre/post token、threshold、willRetriggerNextTurn。
-- auto compact 失败时当前 turn 可以继续使用原 messages，除非 provider 后续真实返回 context overflow。
+- 普通 auto compact 失败时当前 turn 可以继续使用原 messages；但 compact 已确认 summary request 超过模型上下文，且 compact 内部历史重选/截断耗尽时，必须以稳定 `ModelContextExceeded` 失败当前 turn，禁止将原超长 messages 再发送给主模型。网络、setup 和 summary 格式失败继续按普通 auto compact failure 策略处理。
 
 ### M3: Prompt-too-long 与 overflow 兜底
 

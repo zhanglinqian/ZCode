@@ -17,6 +17,7 @@ import {
   throwIfTurnAborted,
   createTurnFailureError,
   isTurnCancellationError,
+  isModelContextExceededError,
   appendTurnOutcomeEvent,
   buildRuntimeProviderRequestMessages,
   hasEnoughRuntimeEntriesToCompact,
@@ -301,6 +302,9 @@ export async function autoCompactIfNeeded(
       phase: context.phase,
       ...autoCompactDecisionLogContext(decision),
     });
+    // 普通 auto compact 失败仍可继续；但 summary 已确认超窗且内部重选耗尽时，
+    // 继续主请求会把同一份超长历史送回 provider，无法推进且会产生第二个超窗错误。
+    if (isModelContextExceededError(error)) throw error;
     return "failed";
   }
 }

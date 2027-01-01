@@ -6450,6 +6450,61 @@ describe("AgentRuntime manual compact", () => {
     expect(requests.some((content) => content.includes("create a detailed summary"))).toBe(false);
   });
 
+  it("fails closed when auto compact exhausts context-window retries", async () => {
+    const sessionId = createSessionId("runtime-auto-compact-context-exceeded");
+    let compactAttempts = 0;
+    let normalAttempts = 0;
+    const runtime = createTestAgentRuntime(
+      sessionId,
+      {
+        compact: {
+          bufferTokens: 20,
+          contextWindow: 20,
+          summaryReserveTokens: 0,
+        },
+        systemPrompt: "You are an auto compact context overflow test agent.",
+      },
+      {
+        eventStore: createTestSessionEventStore(),
+        modelFactory: createTestModelFactory(
+          withStreamTextFromGenerateText({
+            async generateText(request) {
+              const lastContent = providerContentToText(request.messages.at(-1)?.content);
+              if (lastContent.includes("create a detailed summary")) {
+                compactAttempts++;
+                throw createContextExceededError("Codex exceeded context while summarizing");
+              }
+              normalAttempts++;
+              return {
+                finishReason: "stop",
+                text: `normal response ${normalAttempts}`,
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              };
+            },
+          }) as never,
+        ),
+      },
+    );
+
+    let error: unknown;
+    for (const prompt of [
+      "first context overflow setup",
+      "second context overflow setup",
+      "third context overflow setup",
+    ]) {
+      error = await runtime
+        .executeTurn(prompt)
+        .then(() => null)
+        .catch((caught: unknown) => caught);
+      if (error) break;
+    }
+
+    expect(error).toMatchObject({ type: CoreErrorType.ModelContextExceeded });
+    expect((error as Error).message).toContain("Conversation too long to compact automatically");
+    expect(compactAttempts).toBeGreaterThan(0);
+    expect(normalAttempts).toBeLessThan(3);
+  });
+
   it("stops retrying auto compact after consecutive failures reach the circuit breaker", async () => {
     const sessionId = createSessionId("runtime-auto-compact-circuit-breaker");
     const eventStore = createTestSessionEventStore();
