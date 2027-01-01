@@ -1,6 +1,6 @@
 import { createHash, createPrivateKey, sign } from "node:crypto";
 import { readFile, writeFile, mkdir, copyFile } from "node:fs/promises";
-import { createReadStream } from "node:fs";
+import { createReadStream, existsSync, readdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, resolve, basename } from "node:path";
 import { homedir } from "node:os";
@@ -63,6 +63,22 @@ export function signManifest(manifest, key) {
   const bytes = Buffer.from(JSON.stringify(manifest) + "\n");
   return { bytes, signature: sign(null, bytes, key).toString("base64") };
 }
+function resolveAndroidBuildTools() {
+  const configured = process.env.FENJUE_ANDROID_BUILD_TOOLS;
+  if (configured) return configured;
+  const sdk = process.env.ANDROID_HOME || join(homedir(), "Library/Android/sdk");
+  const root = join(sdk, "build-tools");
+  const preferred = join(root, "36.1.0");
+  if (existsSync(join(preferred, "aapt")) && existsSync(join(preferred, "apksigner"))) return preferred;
+  // 不同构建机的 build-tools 次版本不完全一致（WSL 为 36.0.0），缺默认目录时选本机最新可用版本。
+  const available = existsSync(root)
+    ? readdirSync(root)
+        .filter((name) => existsSync(join(root, name, "aapt")) && existsSync(join(root, name, "apksigner")))
+        .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+    : [];
+  return available[0] ? join(root, available[0]) : preferred;
+}
+
 async function main() {
   const [apkArg, baseArg, outputArg] = process.argv.slice(2);
   if (!apkArg || !baseArg || !outputArg)
@@ -72,12 +88,7 @@ async function main() {
   const apk = resolve(apkArg),
     output = resolve(outputArg),
     base = new URL(baseArg.endsWith("/") ? baseArg : baseArg + "/");
-  const tools =
-    process.env.FENJUE_ANDROID_BUILD_TOOLS ||
-    join(
-      process.env.ANDROID_HOME || join(homedir(), "Library/Android/sdk"),
-      "build-tools/36.1.0",
-    );
+  const tools = resolveAndroidBuildTools();
   const badging = execFileSync(join(tools, "aapt"), ["dump", "badging", apk], {
     encoding: "utf8",
   });

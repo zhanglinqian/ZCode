@@ -269,6 +269,9 @@ export const pairedDeviceP2p: PairedDeviceP2pContract = {
     return new RTCPeerConnection({
       iceServers: stunUrls.map((urls) => ({ urls })),
       iceTransportPolicy: "all",
+      // 行渊跨网接收接口不能直连 STUN 时，werift 默认 STUN gather 5s 与协商超时 5s 同值，
+      // setLocalDescription 会被协商超时抢先关闭。收紧 STUN 等待，让本地 host candidate 在超时内完成。
+      iceStunGatherTimeout: 2,
       ...(localIPv4 && {
         iceInterfaceAddresses: { udp4: localIPv4 },
         iceUseIpv6: false,
