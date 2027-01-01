@@ -42,6 +42,14 @@ export const WORKFLOW_RUNS_LIMITS = {
    * journal 里（`dwf_node.kind = "report"`），只是不进这条高频状态键。
    */
   maxReports: 64,
+  /**
+   * 一条 run 记得的**具名任务行**条数（`task(name, status, detail)`；docs/dynamic-workflow/
+   * presentation.md）。界是**名字数**：任务行按名字 upsert，一个上传循环里同一行每 10 秒更新
+   * 一次也只占一行。超出拒新仍更新已有（触界语义与 actors/nodes 同族）。
+   */
+  maxTasks: 64,
+  /** 任务行的名字与状态说明的展示上界；引擎侧已按同值截断，这里是线上的第二道闸。 */
+  maxTaskDetailLength: 200,
   maxReportPreviewLength: 2_048,
   maxResultPreviewLength: 2_048,
   maxErrorLength: 2_048,
@@ -357,6 +365,24 @@ export const workflowRunReportSchema = z.object({
 export type WorkflowRunReport = z.infer<typeof workflowRunReportSchema>;
 
 /**
+ * 阶段卡上的一行**具名任务**（脚本 `task(name, status, detail)`；docs/dynamic-workflow/
+ * presentation.md「Named task rows」）。身份是 `(phaseName, name)`：同一行随进度反复更新，
+ * 表里只留**最新**的一条。与 report 一样不进 `nodes[]`、不计步。
+ *
+ * `status` 是闭集；`skipped` 只由归约写（run-settled 时清算未终态行、run-started 重臂时剥掉
+ * 非终态行），脚本写不出这个值以外的路径。`phaseName` 是该 task 调用的**词法出生阶段**——
+ * 并发 future 里发射时刻的 currentPhase 不可信，引擎按站点出生表打戳，缺席 = 出生在任何
+ * `phase()` 标记之前或旧 CLI。
+ */
+export const workflowRunTaskSchema = z.object({
+  name: z.string().min(1).max(WORKFLOW_RUNS_LIMITS.maxPhaseNameLength),
+  status: z.enum(["queued", "running", "done", "failed", "skipped"]),
+  detail: z.string().min(1).max(WORKFLOW_RUNS_LIMITS.maxTaskDetailLength).optional(),
+  phaseName: z.string().min(1).max(WORKFLOW_RUNS_LIMITS.maxPhaseNameLength).optional(),
+});
+export type WorkflowRunTask = z.infer<typeof workflowRunTaskSchema>;
+
+/**
  * 一个**停驻中**的升级问题：某个 actor 撞上真阻塞
  * （坏门、指令自相矛盾、缺关键事实），把问题升级给主代理，并停在自己那次 ask 里等答案。
  *
@@ -454,6 +480,12 @@ export const workflowRunSchema = z.object({
    * 必填意味着任何一个不发 reports 的旧 CLI 都会触发那一档；optional 让它退化成「少一个键」。
    */
   reports: z.array(workflowRunReportSchema).max(WORKFLOW_RUNS_LIMITS.maxReports).optional(),
+  /**
+   * 阶段卡上的具名任务行，按首次出现顺序（同一行 upsert 不移位）。**零条时整个键缺席**，
+   * 与 `reports` 同规。optional 的理由与 `reports` 逐字相同：往已有状态键上追加字段，旧 CLI
+   * 不发它时少一个键是退化，不是整帧被丢。
+   */
+  tasks: z.array(workflowRunTaskSchema).max(WORKFLOW_RUNS_LIMITS.maxTasks).optional(),
   /**
    * 停驻中的升级问题，按提问顺序。**零条时整个键缺席**（不是空数组），与 `reports` 同一条
    * 惯例：侧栏据此整区不渲染，而不是给一个没人提问的 run 留一节空壳。

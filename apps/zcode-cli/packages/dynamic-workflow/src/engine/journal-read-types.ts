@@ -25,6 +25,7 @@ const NODE_KIND_SET: Record<NodeKind, true> = {
   "world-read": true,
   "world-run": true,
   report: true,
+  task: true,
   artifact: true,
 };
 

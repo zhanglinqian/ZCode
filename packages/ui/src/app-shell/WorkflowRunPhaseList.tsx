@@ -18,6 +18,7 @@ import { WorkflowMoreRow } from "@/components/workflow-timeline/WorkflowMoreRow.
 import { WorkflowRoll } from "@/components/workflow-timeline/WorkflowRoll.js";
 import { RosterMeter } from "@/components/workflow-timeline/WorkflowRosterParts.js";
 import { WorkflowRunQuestionRow } from "@/app-shell/WorkflowRunQuestionRow.js";
+import { WorkflowRunTaskRow } from "@/app-shell/WorkflowRunTaskRow.js";
 import {
   AvatarCluster,
   Rounds,
@@ -384,6 +385,20 @@ export const WorkflowRunPhaseList = memo(function WorkflowRunPhaseList({
                         />
                       ) : null}
                     </>
+                  )}
+                  {/* 具名任务行（脚本 `task()`）：本阶段的按端进度，排在子代理药丸之下——谁在做在上，做到哪在下。 */}
+                  {station.tasks.length === 0 ? null : (
+                    <div className="flex flex-col gap-1" data-testid="workflow-run-tasks">
+                      {station.tasks.map((task) => (
+                        <WorkflowRunTaskRow
+                          key={task.name}
+                          task={task}
+                          {...(onOpenWorkspace === undefined
+                            ? {}
+                            : { onOpenScript: () => onOpenWorkspace(station.id) })}
+                        />
+                      ))}
+                    </div>
                   )}
                 </div>
               ) : null}

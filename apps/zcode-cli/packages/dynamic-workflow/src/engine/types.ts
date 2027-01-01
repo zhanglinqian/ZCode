@@ -270,6 +270,16 @@ export interface WorkflowHostApi {
    */
   report(siteId: string, item: unknown, artifactId?: string): void;
   /**
+   * 更新一行**具名任务**（`task(name, status, detail?)`）。与 report 同一副姿态：同步、无
+   * 返回值、却有站点、要落 journal——阶段卡上的任务行在 resume 之后不能重复也不能漂移，
+   * 所以 replay 按 site × ordinal 去重。无 driver 往返。
+   *
+   * 行的身份是**名字**（同一阶段内按名字 upsert）；`inputHash` 刻意只覆盖名字而不覆盖
+   * status/detail——两者是同一调用点上随进度变化的易变文本，进哈希会让逐字节相同脚本的
+   * resume 在缓存命中处大声失败（engine-task.ts 文件头）。
+   */
+  task(siteId: string, name: string, status: TaskStatus, detail?: string): void;
+  /**
    * 控制流经过了一个 `phase("…")` 标记。同步、无返回值、无 driver 往返、**不落 journal 行**：
    * 引擎只发一条 `phase-entered` 事件就结束。`name` 由 lowering 从字面量取出并去两端空白。
    */
@@ -476,7 +486,20 @@ export interface WorkflowReportSink {
  * `report` 同族地有行无节点：交付物不是别人能等的一步。⚠ 与 `RunSettlement.artifact`
  * （顶层返回值）无关。
  */
-export type NodeKind = "ask" | "world-read" | "world-run" | "report" | "artifact";
+export type NodeKind = "ask" | "world-read" | "world-run" | "report" | "artifact" | "task";
+
+/**
+ * 具名任务行的状态闭集（facade `task()` 第二实参）。reducer/UI 都按这个闭集归约与渲染，
+ * 不接受开放字符串——一条任务行要么在这五个词里，要么整行不值得上线。
+ */
+export type TaskStatus = "queued" | "running" | "done" | "failed" | "skipped";
+export const TASK_STATUSES: readonly TaskStatus[] = [
+  "queued",
+  "running",
+  "done",
+  "failed",
+  "skipped",
+];
 
 /**
  * 一个 world-read / world-run 节点的**有界**输入（`dwf_node.input_json`）。`args` 按位置原样
@@ -746,6 +769,23 @@ export type RunEvent =
    * 给该产物的 `itemCount` 加一，看板 hook 以计数变化为增量取数的信号。
    */
   | { type: "report"; instance: InstanceRef; item: unknown; artifactId?: string }
+  /**
+   * 一行**具名任务**的状态更新（engine-task.ts）。与 report 同规：每个未被跳过的 task 调用
+   * 恰好一次（replay 命中即静默跳过、不重发），走与其他 run 事件完全相同的两条轨。
+   *
+   * **不进 `nodes[]`、不计步**：任务行是阶段卡上的进度文本，不是别人能等的一步——
+   * 与 report / artifact 豁免同一 doctrine。`phaseName` 是该实例的**词法出生阶段**
+   * （`nextOrdinal` 的 sitePhases 打戳，经 record 漏斗补上）：并发 future 里的 task 调用
+   * 因此归属它出生的阶段，而不是发射时刻的 currentPhase。
+   */
+  | {
+      type: "task-updated";
+      instance: InstanceRef;
+      name: string;
+      status: TaskStatus;
+      detail?: string;
+      phaseName?: string;
+    }
   /**
    * 一个**用户面产物**的新版本已就位：内容成员每成功发布一次一条，预置成员每次真正落下
    * 声明（幂等 no-op 不发）一条。与 report 同规——replay 命中不重发，冷恢复从 journal 读。

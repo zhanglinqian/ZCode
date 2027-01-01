@@ -36,6 +36,12 @@ export function stampBirthPhase(event: RunEvent, instancePhases: InstancePhases)
     const phaseName = instancePhases.get(refToString(event.instance));
     return phaseName === undefined ? event : { ...event, phaseName };
   }
+  // task 的更新也是一次出生（engine-task.ts）：task 没有后续事件可以携带或改写它的阶段
+  // 坐标，行归属完全由这条事件携带——并发 future 里发射时刻的 currentPhase 不可信。
+  if (event.type === "task-updated") {
+    const phaseName = instancePhases.get(refToString(event.instance));
+    return phaseName === undefined ? event : { ...event, phaseName };
+  }
   if (event.type === "node-dispatched" && event.actor !== undefined) {
     const phaseName = instancePhases.get(refToString(event.instance));
     const actorPhaseName = instancePhases.get(refToString(event.actor));

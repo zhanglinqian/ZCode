@@ -227,6 +227,13 @@ function __report(siteId, item, artifactId) {
   __emit({ kind: "event", type: "report", siteId: siteId, item: item, artifactId: artifactId });
 }
 
+function __task(siteId, name, status, detail) {
+  // 具名任务行与 report 同一条通道、同一副即发即忘：脚本从不 await 它；父进程按 siteId ×
+  // ordinal 落一行 journal，到达顺序承重（同一条 FIFO）。detail 缺席时 JSON.stringify 把
+  // 这个键整个丢掉，线上因此就是"没有 detail"。
+  __emit({ kind: "event", type: "task", siteId: siteId, name: name, status: status, detail: detail });
+}
+
 // —— 运行实参（Boundary A 的 args）——
 // 与预算一样在 context **内**用 JSON.parse 构造，所以脚本拿到的是 context-native 对象，
 // 外层 realm 的 intrinsics 一点都不掺进来（本文件顶部的跨 realm 收敛约束）。
@@ -245,6 +252,7 @@ globalThis.__host = {
   publishArtifact: __publishArtifact,
   declareArtifact: __declareArtifact,
   report: __report,
+  task: __task,
   log: __log,
   enterPhase: __enterPhase,
   hole: __hole,

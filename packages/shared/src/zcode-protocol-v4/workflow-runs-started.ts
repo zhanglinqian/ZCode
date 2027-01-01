@@ -9,6 +9,7 @@
 import { reduceRunStartedConcurrency } from "./workflow-runs-concurrency.js";
 import { workflowRunTablesForNewLife } from "./workflow-runs-eviction.js";
 import { withoutWaitingHoles } from "./workflow-runs-holes.js";
+import { withoutRunningTasks } from "./workflow-runs-tasks.js";
 import { readRunIdField } from "./workflow-runs-lineage.js";
 import { WORKFLOW_RUNS_LIMITS, type WorkflowRunState } from "./workflow-runs.js";
 
@@ -78,7 +79,7 @@ export function reduceRunStarted(
   // 一条 `hole-reached`；补上了的留白是接进 run 的代码，跨世保留。
   return reduceRunStartedConcurrency(
     {
-      ...withoutWaitingHoles(rebased as WorkflowRunState),
+      ...withoutRunningTasks(withoutWaitingHoles(rebased as WorkflowRunState)),
       ...(resumedFrom === undefined ? {} : { resumedFrom }),
       ...(subagentModel === undefined ? {} : { subagentModel }),
       status: "running",

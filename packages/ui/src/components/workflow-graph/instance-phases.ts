@@ -16,7 +16,10 @@ export function runHasPhaseVocabulary(run: WorkflowRunState | undefined): boolea
   if (run === undefined) return false;
   return (
     run.actors.some((actor) => actor.phaseName !== undefined) ||
-    run.nodes.some((node) => node.phaseName !== undefined)
+    run.nodes.some((node) => node.phaseName !== undefined) ||
+    // 任务行也带出生阶段戳：构建阶段开头先发 queued 任务行、再派发子代理时，
+    // 任务行是这一站唯一的带戳事实——不认它会让「无戳 ↔ 无名」把行广播到所有阶段。
+    (run.tasks ?? []).some((task) => task.phaseName !== undefined)
   );
 }
 

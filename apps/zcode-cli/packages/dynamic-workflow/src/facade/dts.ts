@@ -82,6 +82,22 @@ declare function report(item: unknown, artifactId?: string): void;
 `;
 
 /**
+ * 具名任务行：task()。阶段内按名字 upsert 的进度状态（run 侧板的阶段卡上一行），
+ * journal 化（site × ordinal 去重 replay）；snippet 刻意不含——片段没有 run 可挂状态行。
+ */
+const FACADE_TASK_SEGMENT = String.raw`
+/**
+ * Update one named task row on the current phase's card (closed status set; detail ≤ 200
+ * chars). Rows key by name, land in the lexically enclosing phase, and replay-dedupe.
+ */
+declare function task(
+  name: string,
+  status: "queued" | "running" | "done" | "failed" | "skipped",
+  detail?: string,
+): void;
+`;
+
+/**
  * 产物：artifact.*。脚本交给**用户**的产出——
  * 内容成员（`file` / `markdown`）是效应，预置成员（`chart` / `table` / `metrics` / `board`）
  * 是声明。snippet 刻意不含：片段是世界读取 + 纯逻辑的工作台，没有 run 可以往上挂交付物，
@@ -325,6 +341,7 @@ export const FACADE_DTS =
   FACADE_RUN_SEGMENT +
   FACADE_LOG_SEGMENT +
   FACADE_REPORT_SEGMENT +
+  FACADE_TASK_SEGMENT +
   FACADE_ARTIFACT_SEGMENT +
   FACADE_PHASE_SEGMENT +
   // 留白段只进完整 facade（docs/dynamic-workflow/authoring.md「Holes」）：片段没有 run，也就

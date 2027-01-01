@@ -535,6 +535,8 @@ function handleChildMessage(message: ChildMessage, deps: MessageDeps): void {
       // 异步化会让到达顺序与 journal 顺序脱钩。
       if (message.type === "report") {
         engine.report(message.siteId, message.item, message.artifactId);
+      } else if (message.type === "task") {
+        engine.task(message.siteId, message.name, message.status, message.detail);
       } else if (message.type === "declare-artifact") {
         engine.declareArtifact(message.siteId, message.op, message.args);
       } else if (message.type === "phase-entered") {

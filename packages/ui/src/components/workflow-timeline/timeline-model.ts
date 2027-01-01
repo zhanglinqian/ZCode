@@ -1,4 +1,4 @@
-import type { WorkflowRunState } from "@zcode/shared/zcode-protocol-v4";
+import type { WorkflowRunState, WorkflowRunTask } from "@zcode/shared/zcode-protocol-v4";
 import { laneRefsById, type LaneRef } from "@/components/workflow-graph/lane-name.js";
 import {
   collapseStatuses,
@@ -104,6 +104,8 @@ export interface TimelineStation {
   id: string;
   naming: PhaseNaming;
   pills: TimelinePill[];
+  /** 本阶段卡上的具名任务行（`task()`；按 (phaseName, name) 归属，首次出现序）。 */
+  tasks: WorkflowRunTask[];
   /** 成员 step 状态的折叠；无 run 时 undefined。 */
   status: StepRunStatus | undefined;
   /** 投影里存在任一节点落在该站的站点上。 */
@@ -285,6 +287,11 @@ function computeWorkflowTimeline(
   const stations: TimelineStation[] = phases.map((phase, i) => {
     const memberSteps = members.get(phase.id) ?? [];
     const unlisted = stationUnlisted(run, binder, phase.id);
+    // 本阶段的任务行：同一份 (phaseName → 阶段) 划分，与节点的出生戳同一条规则。
+    const stationTasks =
+      run === undefined
+        ? []
+        : (run.tasks ?? []).filter((task) => binder.has(phase.id, task.phaseName));
     const observed = observePhase(
       run,
       siteIdsOf(memberSteps),
@@ -360,6 +367,7 @@ function computeWorkflowTimeline(
       id: phase.id,
       naming: { id: phase.id, ...(phase.name === undefined ? {} : { name: phase.name }) },
       pills,
+      tasks: stationTasks,
       status: waiting
         ? "running"
         : stationStatus(run, nodeStatus, isCurrentPhase(run, phase.name), observed.entered),

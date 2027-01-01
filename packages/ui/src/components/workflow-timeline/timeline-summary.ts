@@ -200,6 +200,17 @@ export function workflowSummaryParts(
   // 步数走 @zcode/shared 的唯一实现：表内 + 表外（撞界后没进表的实例仍算步数）。
   const { settled, total } = workflowRunStepCounts(run);
   parts.push(format({ id: "chat.toolCall.workflow.card.steps" }, { done: settled, total }));
+  // 具名任务行（脚本 `task()`）的进度：按「已过手的 / 全部」数，与步数同一副口径（终态含
+  // failed / skipped）。没有任务行的 run 不出这一段。
+  const tasks = run.tasks ?? [];
+  if (tasks.length > 0) {
+    const handled = tasks.filter(
+      (task) => task.status !== "queued" && task.status !== "running",
+    ).length;
+    parts.push(
+      format({ id: "chat.toolCall.workflow.card.tasks" }, { done: handled, total: tasks.length }),
+    );
+  }
   if (options.tokens !== false) {
     parts.push(
       format(

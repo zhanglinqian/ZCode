@@ -26,7 +26,7 @@ The split with `concurrency.md` is exact: that document owns how a request is re
 | Subagent | The runtime session behind an `agent(...)` value. Code identifiers keep the older word `actor`; prose uses subagent. |
 | Ask | One `x.ask(...)` instance: a message to a subagent and the result it settles with. |
 | World read | A journaled call into the workspace: `files.*`, `git.*`, or `world.run`. |
-| Node | The journal row for one instance of an ask, world read, `world.run`, `report`, or artifact publish. |
+| Node | The journal row for one instance of an ask, world read, `world.run`, `report`, `task`, or artifact publish. |
 | Journal | The durable record of a run: `dwf_run`, `dwf_actor`, `dwf_node`, `dwf_event`. |
 | Settlement | The moment a run reaches a terminal state; also the record of how it ended. |
 | Artifact (settlement) | The script's top-level return value, `RunSettlement.artifact`. Distinct from the user-facing artifacts of `artifact.*`, which `authoring.md` owns. |
@@ -49,6 +49,7 @@ export interface WorkflowHostApi {
   ask(siteId: string, actor: ActorId, instructions: string): Promise<unknown>;
   worldRead(siteId: string, op: WorldReadOp, args: unknown[]): Promise<unknown>;
   report(siteId: string, item: unknown, artifactId?: string): void;
+  task(siteId: string, name: string, status: TaskStatus, detail?: string): void;
   enterPhase(name: string): void;
   hole(siteId: string, name: string, prompt?: string): Promise<{ code: string }>;
   publishArtifact(siteId: string, op: string, args: unknown[]): Promise<ArtifactRef>;
@@ -67,6 +68,7 @@ Lowering runs after the analyzer has accepted the script. It works in two passes
 | `x.ask<T>(message)` | `__host.ask(siteId, x, message)`; an optional chain on `x` keeps its nullish guard |
 | `files.glob/read/grep(...)`, `git.changedFiles/diff/status/log(...)`, `world.run(...)` | `__host.worldRead(siteId, op, [args...])`, with `op` taken from the world-read registry |
 | `report(item, tag?)` | `__host.report(siteId, item, tag?)` |
+| `task(name, status, detail?)` | `__host.task(siteId, name, status, detail?)` |
 | `artifact.file(...)`, `artifact.markdown(...)` | `__host.publishArtifact(siteId, op, [args...])` |
 | `artifact.chart(...)` and the other declared kinds | `__host.declareArtifact(siteId, op, [args...])` |
 | `phase("name")` | `__host.enterPhase("name")`; no site; a missing name lowers to `void 0` |
@@ -124,7 +126,7 @@ The child and the harness exchange newline-delimited JSON over stdio.
 | child → parent | `create-actor` | `agent(...)` was called. Handled synchronously: the harness maps the child's local handle `local#N` to an engine `ActorId` before any later message can refer to it. |
 | child → parent | `request` with `ask`, `world-read`, or `publish-artifact` | A promise-returning facade call. The harness answers with a `response`. |
 | child → parent | `request` with `hole` | The script reached an open hole (`siteId`, `name`, `prompt?`). The harness answers with a `response` whose value is `{code}` once the main agent has filled it; the branch is parked until then, siblings run on. |
-| child → parent | `event` with `log`, `report`, `declare-artifact`, or `phase-entered` | A fire-and-forget facade call; dispatched synchronously in order. |
+| child → parent | `event` with `log`, `report`, `task`, `declare-artifact`, or `phase-entered` | A fire-and-forget facade call; dispatched synchronously in order. |
 | child → parent | `complete` | The async function body returned (`ok: true`, with the value) or threw (`ok: false`, with name, message, stack). |
 | parent → child | `response` | Resolves or rejects one `request`. A rejection carries `code`, `message`, and where present `violations` and `finalText`, so the script's `catch` sees the same `WorkflowError` shape the engine raised. |
 
@@ -152,7 +154,7 @@ The birth phase is **lexical first, dynamic second**. `EngineConfig.sitePhases` 
 
 ### Journal decisions and the input hash
 
-Each instance has an `inputHash`: FNV-1a over the canonical JSON of its input. For an ask it is the instructions alone (the subagent is fixed by the ask's position in its FIFO); for a world read it is `{op, args}`; for a `report` it is the item alone. The hash is what replay compares against. When a replayed instance's hash differs from the journaled one, the run fails with `InputHashMismatch` and the message names the instance and both hashes: the script is not deterministic, so the journal cannot be replayed. The error carries `mismatch: {expected, got}`.
+Each instance has an `inputHash`: FNV-1a over the canonical JSON of its input. For an ask it is the instructions alone (the subagent is fixed by the ask's position in its FIFO); for a world read it is `{op, args}`; for a `report` it is the item alone; for a `task` it is `{name}` alone (status and detail are volatile progress text). The hash is what replay compares against. When a replayed instance's hash differs from the journaled one, the run fails with `InputHashMismatch` and the message names the instance and both hashes: the script is not deterministic, so the journal cannot be replayed. The error carries `mismatch: {expected, got}`.
 
 A node row is written when the instance goes live (`status: "running"`), and again when it settles (`completed` with `result`, or `failed` with `error`). Ask rows carry the subagent's site and ordinal and the `actorSeq`, the position of the ask in that subagent's own sequence. World-read rows carry a bounded copy of the input, `{op, args, truncated?}`, capped at 4,096 bytes, for display only; the hash is computed over the unbounded input.
 
@@ -202,6 +204,7 @@ Every event goes through one function, `record`: append to `dwf_event`, then han
 | `import-cache-closed` | `instance`, `cause: mutating-tool \| world-run`, `actorName?` | The first workspace write of an amended run (see "Amend-resume"); at most once per run |
 | `phase-entered` | `name`, `ordinal` | `phase(...)` |
 | `report` | `instance`, `item`, `artifactId?` | `report(...)` |
+| `task-updated` | `instance`, `name`, `status`, `detail?`, `phaseName?` | `task(...)` — a named task row update; not a step (no `node-*` lifecycle, not counted) |
 | `artifact-published`, `artifact-failed` | see `authoring.md` | `artifact.*` |
 | `hole-reached` | `instance`, `name`, `prompt?`, `phaseName?` | The script reached an open hole; no node row (see "Holes") |
 | `hole-filled` | `siteId`, `filledAt`, `filledBy?`, `phaseNames`, `holes?`, `scriptPath?` | `fillHole`: the effective script was written and the parked branch released. `scriptPath` is present when the fill minted the run's draft (a run that had none), so a cold read after a restart recovers the path: the last `hole-filled.scriptPath` wins over `run-launched.scriptPath`. `phaseNames` is the effective script's phase table, holes included by name in their place, and `holes` the indexes into it that are still open holes, aligned like the alongside table, so the sidebar rail redraws its stations without the display payload |

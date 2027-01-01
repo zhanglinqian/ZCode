@@ -3104,3 +3104,10 @@ exceptions:
       - packages/ui/src/settings/codex-cli/DshEnginePanel.tsx
       - packages/ui/src/settings/codex-cli/EngineUpdateNotice.tsx
     reason: 执行引擎版本检查与用户确认更新（documents/方案设计/焚诀执行引擎版本检查与用户确认更新方案.md）：bootstrap 的 engine-update 只读查询各 npm 包 latest，复用既有引擎发现与下载源；UI 的检查 hook、提示组件与 DSH 面板放在既有 hooks/codex-cli 目录，复用 manageCodex 与既有状态卡，不新增状态 owner；仅为守住文件行数上限从 CodexCliSettingsSection 拆出 DSH 面板，接管整个 bootstrap 与 ui 未受管模块不在本次范围内。
+  - id: workflow-task-rows-unmanaged-new-files
+    rule: unmanaged-new-file
+    paths:
+      - apps/zcode-cli/packages/dynamic-workflow/src/engine/engine-task.ts
+      - packages/shared/src/zcode-protocol-v4/workflow-runs-tasks.ts
+      - packages/ui/src/app-shell/WorkflowRunTaskRow.tsx
+    reason: 动态工作流「具名任务行」（docs/dynamic-workflow/presentation.md「The spine」）：引擎的 task() 发布路径照 engine-report.ts 拆出以守住文件行数上限；shared 的 task-updated 归约规则照 workflow-runs-holes.ts 同族拆出，把 reducer 主 switch 的冲突面压到一行 case；UI 的任务行组件放在既有 app-shell 目录，复用现有状态灯词汇与 onOpenWorkspace 入口，不新增状态 owner。接管整个 zcode-cli、shared 与 ui 未受管模块不在本次范围内。

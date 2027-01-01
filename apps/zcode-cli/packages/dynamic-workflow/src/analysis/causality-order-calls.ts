@@ -93,6 +93,13 @@ export function walkCall(
     issue(state, read, chain);
     return;
   }
+  // 具名任务调用点：claim-only——记下此刻阶段供 site-phases.ts 打出生戳，不发 issue 事件
+  // （task 不是一步，不进步计数、流图与因果图）。
+  const task = state.taskByCall.get(node);
+  if (task !== undefined) {
+    state.taskClaims.push({ phase: state.currentPhase, site: task });
+    return;
+  }
   const actor = state.actorByCall.get(node);
   if (actor !== undefined) {
     state.events.push({ actor, at: "actor", phase: state.currentPhase, regions: chain });

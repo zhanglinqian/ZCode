@@ -72,6 +72,7 @@ function everySite(table: SiteTable): LocatedSite[] {
     ...table.worldReads,
     ...table.joins,
     ...table.reports,
+    ...table.tasks,
     ...table.artifacts,
     ...table.holes,
   ].map((site) => ({ id: site.id, loc: site.loc }));

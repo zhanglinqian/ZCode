@@ -66,14 +66,17 @@ Which calls are sites, and what each one is in the graphs:
 | `Promise.all`, `Promise.allSettled` | `join#N` | relay node | values flow through it |
 | a promoted iteration | `fan-out#N` | relay node | values flow through it |
 | `report(...)` | `report#N` | no | emits progress; nothing can wait for it |
+| `task(...)` | `task#N` | no | a named progress row; not a step (claim-only phase site) |
 | `artifact.*(...)` | `artifact#N` | no | a deliverable, not a step |
 | `phase("...")` | none | none | a marker; lowering rewrites it to `__host.enterPhase` |
 | `log(...)` | none | none | no identity at all |
 | `channel(...)`, `future(...)` | none | none | sandbox-local promise machinery; a channel is a container the analysis sees through (below) |
 
-`report` and `artifact` need ids for lowering and journal dedupe, but their arguments are
+`report`, `task` and `artifact` need ids for lowering and journal dedupe, but their arguments are
 not taint sinks and they draw no edges. `phase` consumes no counter at all, so adding a
-marker moves no id and no serialization line.
+marker moves no id and no serialization line. `task` is a site but not a step: the walk
+records its phase in the trace's `taskClaims` instead of pushing an `issue` event, so it
+enters `collectSitePhases` without entering the steps counter or either graph.
 
 World-read membership is resolved from a registry keyed by declaring container and member
 (`facade/registry.ts`), never by name. `git.log` and the top-level `log()` share a name and
@@ -757,7 +760,9 @@ a `phase-entered` event at runtime so an empty phase still lights up.
 for the engine's birth-phase stamp (the engine document, "Identity: sites, ordinals,
 phases"): every `issue` event of a step and every `actor` event of a lane carries the phase
 current where it was evaluated, and a site whose events all fall in one named phase is
-listed under that name. A site with issues in two phases, or only in `unphased`, is absent,
+listed under that name. `task` sites have no `issue` event (not steps) but are claimed the
+same way from `trace.taskClaims`, which the walk fills with the phase current at each task
+call site. A site with claims in two phases, or only in `unphased`, is absent,
 and the engine falls back to its dynamic current phase for it. The table is derived from the
 trace rather than from the projected graphs so that helper inlining, callback placement and
 future bodies are read exactly as the confirmation graph reads them.

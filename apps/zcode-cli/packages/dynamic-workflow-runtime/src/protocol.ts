@@ -103,6 +103,7 @@ export interface RequestMessage {
 export type EventMessage =
   | LogEventMessage
   | ReportEventMessage
+  | TaskEventMessage
   | DeclareArtifactEventMessage
   | PhaseEnteredEventMessage;
 
@@ -152,6 +153,21 @@ export interface DeclareArtifactEventMessage {
   op: ArtifactPresetOp;
   /** 位置实参数组（`[id, spec]`），lowering 原样打包、本层原样透传。 */
   args: unknown[];
+}
+
+/**
+ * 一次**具名任务行**的状态更新（`task(name, status, detail?)`）。走事件通道而不是
+ * request/response，因为脚本从不 await 它；与 `report` 不同，父进程会按 `siteId` × ordinal
+ * 把它落成一行 `dwf_node`，到达顺序同样是承重的。
+ */
+export interface TaskEventMessage {
+  kind: "event";
+  type: "task";
+  siteId: string;
+  name: string;
+  status: string;
+  /** 状态的一行说明；缺席即无说明（JSON.stringify 丢 undefined 键）。 */
+  detail?: string;
 }
 
 /** 脚本执行终结：顶层 artifact 或抛错。 */
@@ -220,6 +236,11 @@ export function malformedChildMessage(message: unknown): string | undefined {
           return isText(message.artifactId)
             ? undefined
             : malformed("report artifactId", "a string");
+        case "task":
+          if (!isString(message.siteId) || !isString(message.name) || !isString(message.status)) {
+            return malformed("task siteId, name and status", "strings");
+          }
+          return isText(message.detail) ? undefined : malformed("task detail", "a string");
         case "declare-artifact":
           return isString(message.siteId) && isString(message.op) && Array.isArray(message.args)
             ? undefined

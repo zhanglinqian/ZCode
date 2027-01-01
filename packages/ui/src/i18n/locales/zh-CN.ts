@@ -7711,6 +7711,7 @@ const zhCN: Record<string, string> = {
   // run 不在活投影里（八条上限淘汰 / 冷恢复无 journal 命中）的中性种类词：不冒充某个终态。
   "chat.toolCall.workflow.card.ended": "工作流已结束",
   "chat.toolCall.workflow.card.steps": "{done}/{total} 步",
+  "chat.toolCall.workflow.card.tasks": "{done}/{total} 个任务",
   "chat.toolCall.workflow.card.phase": "{count} 个阶段",
   "chat.toolCall.workflow.card.phases": "{count} 个阶段",
   "chat.toolCall.workflow.card.agent": "{count} 个子代理",
@@ -8268,6 +8269,13 @@ const zhCN: Record<string, string> = {
   "chat.toolCall.workflow.run.artifacts.versionTail": "v{version}",
   "chat.toolCall.workflow.run.artifacts.versionOf":
     "第 {version} 版 / 共 {total} 版",
+  // 具名任务行（脚本 `task()`）：阶段卡上一行的状态词与失败行的脚本入口。
+  "chat.toolCall.workflow.run.task.status.queued": "排队中",
+  "chat.toolCall.workflow.run.task.status.running": "进行中",
+  "chat.toolCall.workflow.run.task.status.done": "完成",
+  "chat.toolCall.workflow.run.task.status.failed": "失败",
+  "chat.toolCall.workflow.run.task.status.skipped": "已跳过",
+  "chat.toolCall.workflow.run.task.openScript": "打开脚本 transcript",
   "chat.toolCall.workflow.run.artifacts.previousVersion": "上一版",
   "chat.toolCall.workflow.run.artifacts.nextVersion": "下一版",
   "chat.toolCall.workflow.run.artifacts.open": "打开产物",
@@ -8372,6 +8380,8 @@ const zhCN: Record<string, string> = {
   // report 与 log 都是 fire-and-forget，但 report 有 site 身份、进 journal，所以自成一类。
   "chat.toolCall.workflow.run.event.report": "报告",
   "chat.toolCall.workflow.run.event.phaseEntered": "进入阶段",
+  // 具名任务行（脚本 `task()`）：事件日志一行记一次状态更新。
+  "chat.toolCall.workflow.run.event.taskUpdated": "任务 · {status}",
   // 升级问答：两行都以 qid 打头（它们通常隔着几十行，qid 是唯一的关联键）。措辞与专用工具卡
   // （chat.toolCall.workflow.escalate.* / resolveQuestion.*）对齐：日志行与卡面说同一件事。
   "chat.toolCall.workflow.run.event.escalationRaised": "询问主代理",

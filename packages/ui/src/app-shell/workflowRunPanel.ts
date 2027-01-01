@@ -170,7 +170,7 @@ const EVENT_KEY_PREFIX = "chat.toolCall.workflow.run.event.";
  *
  * 词汇表按**引擎实际发出的**种类写：run-started / actor-created / node-queued /
  * node-dispatched / node-repairing / node-nudged / node-settled / usage-updated / log /
- * import-cache-closed / report / escalation-raised / escalation-resolved / run-settled，以及自适应并发的
+ * import-cache-closed / report / task-updated / escalation-raised / escalation-resolved / run-settled，以及自适应并发的
  * node-waiting / node-executing / concurrency-changed（default 分支先交给同族模块）。后两个由 driver 在执行 ask
  * 的边界内发出（引擎核心不感知升级），但走的是完全相同的两条轨，所以在这里与其余同族。
  * `payload` 是事件对象去掉 `type` 后的其余字段（run service 的映射契约），
@@ -325,6 +325,44 @@ export function workflowRunEventLines(
           label: formatMessage(key("report")),
           ...(detail === undefined ? {} : { detail }),
           tone: "default",
+        };
+      }
+
+      /**
+       * 具名任务行的状态更新（脚本 `task()`）：与 report 同族（有 site 身份、不进
+       * nodes[]），但一行日志只说「哪个任务到了哪个状态」，正文里另有阶段卡上的任务行。
+       */
+      case "task-updated": {
+        const status =
+          payload.status === "queued" ||
+          payload.status === "running" ||
+          payload.status === "done" ||
+          payload.status === "failed" ||
+          payload.status === "skipped"
+            ? payload.status
+            : undefined;
+        const name = nonEmptyText(payload.name);
+        const detailText = typeof payload.detail === "string" ? payload.detail : undefined;
+        if (status === undefined) {
+          const detail = joinDetail(name, unknownDetail(payload));
+          return {
+            ...base,
+            label: formatMessage(key("unknown"), { type: event.type }),
+            ...(detail === undefined ? {} : { detail }),
+            tone: "default",
+          };
+        }
+        const detail = joinDetail(
+          name,
+          detailText === undefined ? undefined : truncate(detailText, UNKNOWN_PAYLOAD_MAX_LENGTH),
+        );
+        return {
+          ...base,
+          label: formatMessage(key("taskUpdated"), {
+            status: formatMessage({ id: `chat.toolCall.workflow.run.task.status.${status}` }),
+          }),
+          ...(detail === undefined ? {} : { detail }),
+          tone: status === "failed" ? "failed" : "default",
         };
       }
 

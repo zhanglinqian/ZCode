@@ -107,6 +107,7 @@ type SiteEmit =
   /** 阶段标记：无 site id，只带去了两端空白的名字（名字缺席的标记退回 `void 0`）。 */
   | { kind: "phase"; name: string | undefined }
   | { kind: "report"; siteId: string }
+  | { kind: "task"; siteId: string }
   | { kind: "world-read"; siteId: string; op: WorldReadOp };
 
 /**
@@ -290,6 +291,14 @@ export function lowerWorkflow(workflow: WorkflowProgram, table: SiteTable): Lowe
           ...call.arguments.map(visitExpr),
         ]);
       }
+      if (emit.kind === "task") {
+        // task(name, status, detail?) -> __host.task(siteId, name, status, detail?)
+        // 与 report 同一条路：站点身份只在站点表里，journal 按 site × ordinal 去重 replay。
+        return factory.createCallExpression(hostMember("task"), undefined, [
+          siteArg(emit.siteId),
+          ...call.arguments.map(visitExpr),
+        ]);
+      }
       // files.glob(arg)/files.read(arg) -> __host.worldRead(siteId, op, [arg])
       // 实参**原样按位置**打包进数组字面量：lowering 不看 op、不看元数、不做任何校验。每个 op 的元数与实参校验归 driver，
       // 所以加一个 world-read 原语在这一趟里是零改动。
@@ -339,6 +348,7 @@ function buildSiteMap(table: SiteTable): Map<ts.CallExpression, SiteEmit> {
   for (const site of table.holes) map.set(site.call, { kind: "hole", site });
   for (const marker of table.phases) map.set(marker.call, { kind: "phase", name: marker.name });
   for (const site of table.reports) map.set(site.call, { kind: "report", siteId: site.id });
+  for (const site of table.tasks) map.set(site.call, { kind: "task", siteId: site.id });
   for (const site of table.worldReads) {
     map.set(site.call, { kind: "world-read", op: site.op, siteId: site.id });
   }
@@ -353,6 +363,7 @@ function sourceOrderSiteIds(table: SiteTable): string[] {
     ...table.asks,
     ...table.holes,
     ...table.reports,
+    ...table.tasks,
     ...table.worldReads,
   ];
   return sited.sort((a, b) => a.order - b.order).map((site) => site.id);

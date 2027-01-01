@@ -20,7 +20,8 @@ import { mintActorSessionId } from "./workflow-driver.js";
  * 刻意不重塑字段名——读端（详情页事件日志）按事件种类解释 payload，而引擎的词汇表就是那份 schema。
  *
  * 引擎实际发出的种类：run-started / actor-created / node-queued / node-dispatched /
- * node-repairing / node-nudged / node-settled / usage-updated / log / report / phase-entered /
+ * node-repairing / node-nudged / node-settled / usage-updated / log / report / task-updated /
+ * phase-entered /
  * run-settled。
  * （`executing` 不是可观察事件；`compaction` v1 从不发出。）另有两种由 **driver** 发出、
  * 走同样两条轨的事件：escalation-raised / escalation-resolved（workflow-driver.ts 的升级桥接）。

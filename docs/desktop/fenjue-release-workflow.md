@@ -53,6 +53,15 @@
 
 - **不自动改版本号、不安装或替换应用、不删除历史版本目录/blockmap、不绕过 360 等安全软件、不把密钥口令写进日志或文档**。
 
+## 按端任务行（构建 / 上传阶段卡）
+
+- 工作流用脚本 `task(name, status, detail?)` 在运行面板的阶段卡上按端展示统一状态行：**构建阶段**对每个选中端与 Source Server 发一行（`macOS 构建` / `Windows 构建` / `Linux 构建` / `Android 构建` / `Source Server 构建`），阶段一开始就全部 `queued`（Windows 与 Source Server 同样可见）；**上传阶段**在 `publish=true` 时对每端与 Source Server 发一行（`<端> 上传`），同样先全部 `queued`。
+- 状态是闭集 `queued → running → done / failed / skipped`，`detail` 为一行短文本（≤200 字符；错误只取首行）。构建行 detail 写构建机（macOS / Source Server → Mac、Windows → ROG-9 Windows、Linux / Android → ROG-9 WSL）与阶段；Windows 轮询通过后先更新为「验包中」。上传行的 detail 写队列位置与进度（阶段、百分比、速度、剩余），复用已封存写「复用已封存」，队列被前序失败中断或构建失败未入队的端写 `skipped` 并注明原因。
+- 任务行与子代理药丸同卡展示：子代理药丸说「谁在做」，任务行说「这一端做到哪」，不替代也不重复子代理的会话记录。`uploadProgress` 表格保留为字节级明细（二者同源、定位不同）。
+- 任务行的阶段归属是词法出生阶段（调用点所在的 `phase(...)` 区域；helper 内联到调用点），并发 future 里不受当前阶段时序影响。
+- 已知限制：resume 重臂时归约剥掉非终态行（`queued`/`running`），保留终态行；amend 产生新 runId，旧 run 的任务行不导入新 run。
+- **运行前置**：主控设备上运行该工作流的应用必须已包含 `task()` facade（本轮改动之后的构建）；旧应用编译该工作流会报 `Cannot find name 'task'`。
+
 ## 参数
 
 | 参数        | 类型    | 必填 | 默认      | 说明                                                                           |
@@ -118,7 +127,7 @@
 
 ## 阶段 2：构建与本地验包（严禁上传）
 
-Mac、ROG-9 Windows、ROG-9 WSL 的 Linux 构建，以及 WSL 的 Android 构建，**四端同时进行**；Mac 上的 Source Server 制品与 macOS 应用构建串行，以免两条 prepare 流程同时写入 agent bundle 和 server-cli 构建缓存。构建机由主控设备路由：主设备是 Mac 时，macOS/Source Server 本地执行，Windows 与 WSL 远程执行；主设备是 Windows 时，Windows 本地执行，Mac 与 WSL 远程执行。Linux 与 Android 虽共用 WSL 同一个 checkout，但写入面不相交：桌面打包脚本 `packages/desktop/scripts/bundle.mjs` 不涉及 `apps/fenjue-mobile`，`packages/desktop` 也不依赖 `packages/web`；两边唯一的共同点是 `packages/web/node_modules/.vite`，而 vite 8 的 `cacheDir` 读写只发生在 dev server 与依赖预打包路径上，一次性 `vite build` 不写它（依据：vite 8.0.8 `dist/node/chunks/node.js` 中全部 16 处 `cacheDir` 用法）。两个构建子代理**不得清理、改名或删除对方的构建目录与日志**，不得 kill 不是自己启动的进程；构建后仍须复核 checkout 干净。构建子代理**禁止**执行任何上传动作：不运行 `fenjue-release` 的 `stage/upload/seal`、不运行 `fenjue-release-nix.sh`、不运行 `release-win.ps1`、不 promote、不动线上清单。所有构建子代理开始和结束都必须复核其 checkout 仍是 pinned SHA 且 clean。Windows 构建由工作流主脚本使用 WMI 启动并轮询；不得交给子代理管理会被 SSH 会话清理的后台进程。
+Mac、ROG-9 Windows、ROG-9 WSL 的 Linux 构建，以及 WSL 的 Android 构建，**四端同时进行**；Mac 上的 Source Server 制品与 macOS 应用构建串行，以免两条 prepare 流程同时写入 agent bundle 和 server-cli 构建缓存。构建机由主控设备路由：主设备是 Mac 时，macOS/Source Server 本地执行，Windows 与 WSL 远程执行；主设备是 Windows 时，Windows 本地执行，Mac 与 WSL 远程执行。Linux 与 Android 虽共用 WSL 同一个 checkout，但写入面不相交：桌面打包脚本 `packages/desktop/scripts/bundle.mjs` 不涉及 `apps/fenjue-mobile`，`packages/desktop` 也不依赖 `packages/web`；两边唯一的共同点是 `packages/web/node_modules/.vite`，而 vite 8 的 `cacheDir` 读写只发生在 dev server 与依赖预打包路径上，一次性 `vite build` 不写它（依据：vite 8.0.8 `dist/node/chunks/node.js` 中全部 16 处 `cacheDir` 用法）。两个构建子代理**不得清理、改名或删除对方的构建目录与日志**，不得 kill 不是自己启动的进程；构建后仍须复核 checkout 干净。构建子代理**禁止**执行任何上传动作：不运行 `fenjue-release` 的 `stage/upload/seal`、不运行 `fenjue-release-nix.sh`、不运行 `release-win.ps1`、不 promote、不动线上清单。所有构建子代理开始和结束都必须复核其 checkout 仍是 pinned SHA 且 clean。Windows 构建由工作流主脚本使用 WMI 启动并轮询；不得交给子代理管理会被 SSH 会话清理的后台进程。构建阶段按端发 `task()` 任务行（见「按端任务行」）：阶段开头全部 `queued`，开始构建 `running`、Windows 验包前再更一次 `running`，收尾 `done` / `failed`。
 
 ### Source Server
 
@@ -291,6 +300,7 @@ candidate 应含 `fenjue-mobile-<name>-<code>.apk`、`.apk.sha256`、`latest.jso
 - 上一端 `seal` 返回 0（且 state 已汇聚到 Mac）后才能开始下一端。上传前 `expected` 现取对应通道当前入口清单的 sha256：`curl -s <入口 URL> | openssl dgst -sha256`（仅记入 state/EXPECTED 与日志）。
 - 构建失败的平台不入队，不影响其余平台上传。
 - 某端上传失败：停止队列，不 promote 任何平台；已封存的端保留，重跑时经 sealed-state 探针直接复用、不重传。
+- 上传阶段按端发 `task()` 任务行（见「按端任务行」）：阶段开头全部 `queued`，出队 `running`，采样更新队列位置/进度，封存或复用落 `done`、失败落 `failed`，未进入上传的端落 `skipped`。
 
 ### 执行端 supervisor 与 Windows runner 合同
 

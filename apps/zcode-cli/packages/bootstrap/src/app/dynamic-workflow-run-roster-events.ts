@@ -31,6 +31,7 @@ const PROGRESS_EVENT_TYPES: ReadonlySet<string> = new Set([
   "phase-entered",
   "log",
   "report",
+  "task-updated",
   "artifact-published",
   "usage-updated",
 ]);

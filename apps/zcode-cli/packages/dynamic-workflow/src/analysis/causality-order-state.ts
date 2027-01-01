@@ -20,6 +20,7 @@ import type {
   OrderOracle,
   OrderRegion,
   PhaseInfo,
+  TaskPhaseClaim,
 } from "./causality-order-types.js";
 import type { ScriptFunction } from "./causality-order-functions.js";
 import { noteIssuedInStrand, type Frame, type StrandRecord } from "./causality-order-strands.js";
@@ -42,6 +43,8 @@ export interface TraceState {
   readonly askByCall: ReadonlyMap<ts.Node, string>;
   readonly readByCall: ReadonlyMap<ts.Node, string>;
   readonly actorByCall: ReadonlyMap<ts.Node, string>;
+  /** `task()` calls by CALL node: claim-only sites (not steps) for the site-phase table. */
+  readonly taskByCall: ReadonlyMap<ts.Node, string>;
   /** `hole<T>()` calls by CALL node, open and filled (causality-order-holes.ts). */
   readonly holeByCall: ReadonlyMap<ts.Node, HoleSite>;
   /** Per-element callback calls by CALL node (the fan-out region opens there). */
@@ -112,6 +115,8 @@ export interface TraceState {
    */
   readonly stepsBySymbol: Map<ts.Symbol, Set<string>>;
   readonly walkedFns: Set<ts.Node>;
+  /** `task()` visits, in walk order: (site, phase current at the visit). See `collectSitePhases`. */
+  readonly taskClaims: TaskPhaseClaim[];
   /** The open inlined bodies, outermost first, each with what its call bound to its parameters. */
   readonly activations: Activation[];
   // --- Phase state: the author's grouping, threaded through the walk ----------------
@@ -206,6 +211,7 @@ export function createTraceState(
   const askByCall = new Map<ts.Node, string>(table.asks.map((site) => [site.call, site.id]));
   const readByCall = new Map<ts.Node, string>(table.worldReads.map((site) => [site.call, site.id]));
   const actorByCall = new Map<ts.Node, string>(table.actors.map((site) => [site.call, site.id]));
+  const taskByCall = new Map<ts.Node, string>(table.tasks.map((site) => [site.call, site.id]));
   const holeByCall = new Map<ts.Node, HoleSite>(table.holes.map((site) => [site.call, site]));
   // 只有开放的留白是一步（docs/analysis.md「Sites」）：已补全的留白由它的函数体在原地代表。
   const openHoles = table.holes.filter((site) => site.body === undefined);
@@ -298,6 +304,8 @@ export function createTraceState(
     strands: [],
     strandsByStep: new Map<string, Set<StrandRecord>>(),
     strandsBySymbol: new Map<ts.Symbol, Set<string>>(),
+    taskByCall,
+    taskClaims: [],
     throwTargets: [],
     toScriptLoc,
     walk: (node, chain) => walk(state, node, chain),

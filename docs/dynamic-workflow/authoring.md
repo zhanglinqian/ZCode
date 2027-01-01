@@ -76,6 +76,7 @@ declaration that lives anywhere else is an ordinary script declaration.
 | run | `run` | yes | yes (a throwaway `dwfeval-…` id, no `resumedFrom`) |
 | log | `log()` | yes | yes |
 | report | `report()` | yes | no |
+| task | `task()` | yes | no |
 | artifact | `ArtifactRef`, the option and spec types, `artifact.*` | yes | no |
 | phase | `phase()` | yes | no |
 | world | `GrepMatch`, `GitStatus`, `GitCommit`, `files.*`, `git.*` | yes | yes |
@@ -411,6 +412,20 @@ rather than the call, because a void return has no rejection channel: 65,536 ite
 1 MiB per serialized item, and 1 GiB of items per run. A result larger than an item should
 be is published with `artifact.file` instead. The optional second argument tags the item for a dashboard
 artifact (see "Artifacts").
+
+`task(name, status, detail?)` updates one **named task row** on the current phase's card.
+The row is keyed by `name` within the phase: calling again with the same name replaces its
+status and detail, so a task reports `queued → running → done` as it progresses. `status`
+is the closed set `queued | running | done | failed | skipped`; `detail` is one short line
+(at most 200 characters — longer text belongs in `log()` or `report()`). The call is
+journaled: a resumed run never shows the same update twice, and its `inputHash` covers
+the name alone so volatile progress text cannot cause an `InputHashMismatch` on replay.
+The row lands in the phase its call site lexically sits in (a helper inlines to its call
+site; a concurrent future keeps the phase that spawned it), not in whatever `phase()`
+marker ran last. A void return has no rejection channel, so an empty name, a status outside
+the closed set, or exceeding 65,536 task updates per run fail the whole run with
+`TaskInvalid` / `TaskCapExceeded`. Use it for progress the reader scans per thing (each
+platform's build or upload), not for outcomes — those are `report` or `artifact`.
 
 ### Streams: `channel` and `future`
 

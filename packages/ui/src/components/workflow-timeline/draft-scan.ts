@@ -61,6 +61,7 @@ export function draftTimeline(draft: WorkflowDraft): WorkflowTimelineModel {
     rounds: 0,
     status: undefined,
     track: 0,
+    tasks: [],
     visited: false,
     ...(phase.typing === true ? { typing: true as const } : {}),
   }));

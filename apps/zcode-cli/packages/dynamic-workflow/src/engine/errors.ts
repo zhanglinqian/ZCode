@@ -57,6 +57,8 @@ export type WorkflowErrorCode =
   | "Cancelled"
   | "ContextLimit"
   | "ReportCapExceeded"
+  | "TaskInvalid"
+  | "TaskCapExceeded"
   | "InputHashMismatch"
   | "UnknownActor"
   | "MissingAskSpec"

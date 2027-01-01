@@ -180,6 +180,17 @@ export interface JumpEvent {
 
 export type OrderEvent = IssueEvent | SettleEvent | ActorEvent | MarkEvent | JumpEvent;
 
+/**
+ * 一个 `task()` 调用点在词法走查里被访问时的当时阶段。task 不是一步（不进事件流、不进
+ * 图与步计数），但它是站点、需要出生阶段戳——{@link OrderTrace.taskClaims} 就是它唯一
+ * 的 claim 去处，与 issue/actor 事件的 `phase` 同一条内联语义（helper 内联到调用点、
+ * future 体放在调用处）。
+ */
+export interface TaskPhaseClaim {
+  site: string;
+  phase: string;
+}
+
 /** `controllers`' answers decide whether the steps inside `region` are issued. */
 export interface ControlFact {
   /** Controllers the analysis is sure of: a syntactic witness, or a singleton-exact one. */
@@ -202,4 +213,9 @@ export interface OrderTrace {
    * members.
    */
   phases: PhaseInfo[];
+  /**
+   * `task()` 站点每次被走查时的阶段 claim（见 {@link TaskPhaseClaim}）。可选：早于它
+   * 冻结的 core 没有这个键，读端按空表处理。
+   */
+  taskClaims?: readonly TaskPhaseClaim[];
 }

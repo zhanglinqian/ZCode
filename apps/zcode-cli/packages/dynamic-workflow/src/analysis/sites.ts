@@ -149,6 +149,24 @@ export interface ArtifactSite {
 }
 
 /**
+ * A `task(name, status, detail?)` call site: one named-task row update for the phase card.
+ * Sited exactly like {@link ReportSite} — the journal keys task nodes by site × ordinal for
+ * replay dedupe — but drawn in neither graph: a status row is progress, nothing waits for
+ * it, and its arguments are not taint sinks.
+ *
+ * `task#N` is its own per-kind counter, so every existing `ask#N` / `report#N` /
+ * `world-read#N` id stays bit-for-bit unchanged. It consumes the global `order` discovery
+ * sequence exactly as report sites do.
+ */
+export interface TaskSite {
+  id: string;
+  order: number;
+  loc: ScriptLoc;
+  /** The `task(...)` call. */
+  call: ts.CallExpression;
+}
+
+/**
  * A `phase("…")` marker call. The one collected facade call that is **not a site**: no id,
  * no journal row — lowering rewrites it to `__host.enterPhase(name)`, which only makes the
  * engine emit a `phase-entered` event.
@@ -286,6 +304,8 @@ export interface SiteTable {
   worldReads: WorldReadSite[];
   /** `report(...)` sites — sited but drawn in neither graph (see {@link ReportSite}). */
   reports: ReportSite[];
+  /** `task(...)` sites — sited but drawn in neither graph (see {@link TaskSite}). */
+  tasks: TaskSite[];
   /** `artifact.*(...)` sites — sited but drawn in neither graph (see {@link ArtifactSite}). */
   artifacts: ArtifactSite[];
   /** `phase("…")` markers — collected but NOT sited (see {@link PhaseMarkerSite}). */
@@ -312,6 +332,7 @@ export function collectSites(workflow: WorkflowProgram): SiteTable {
     joins: [],
     phases: [],
     reports: [],
+    tasks: [],
     topLevelReturns: [],
     worldReads: [],
   };
@@ -452,6 +473,15 @@ export function collectSites(workflow: WorkflowProgram): SiteTable {
         call: node,
         id: ids.next("report"),
         item: node.arguments[0],
+        loc: locOf(node),
+        order: order++,
+      });
+      return;
+    }
+    if (fn === "task") {
+      table.tasks.push({
+        call: node,
+        id: ids.next("task"),
         loc: locOf(node),
         order: order++,
       });

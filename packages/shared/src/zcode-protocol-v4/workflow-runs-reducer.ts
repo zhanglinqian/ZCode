@@ -73,6 +73,7 @@ import { carryNodeProgress, reduceNodeProgress } from "./workflow-runs-node-prog
 import { reduceHoleFilled, reduceHoleReached, withoutWaitingHoles } from "./workflow-runs-holes.js";
 import { reducePhaseEntered, reduceRunLaunched } from "./workflow-runs-phases.js";
 import { reduceRunStarted } from "./workflow-runs-started.js";
+import { reduceTaskUpdated, withSettledTasks } from "./workflow-runs-tasks.js";
 import { upsertBoundedByInstance, upsertBoundedByQid } from "./workflow-runs-tables.js";
 
 /**
@@ -407,6 +408,15 @@ function applyWorkflowRunEvent(
     }
 
     /**
+     * task-updated：一行具名任务的状态更新（阶段卡上的任务行；workflow-runs-tasks.ts）。
+     *
+     * 与 report 一样**不碰 `nodes[]` 与 actor 状态**：任务行是进度文本，不是别人能等的一步，
+     * 不计步（与 report 豁免同一 doctrine）。规则在同族的 workflow-runs-tasks.ts。
+     */
+    case "task-updated":
+      return reduceTaskUpdated(run, payload, derived.advancesWaterMark);
+
+    /**
      * artifact-published：脚本经 `artifact.*` 发布了一个**用户面**产物的一个版本，或者
      * 声明了一块预置看板。内容成员发布成功与预置成员
      * 声明都走这一条；缓存命中不重发（同 report）。
@@ -558,8 +568,12 @@ function applyWorkflowRunEvent(
       // 冷却是"新派发被冻结到何时"，终态 run 不再派发任何东西——留着它只会让状态头显示一个
       // 没有对象的倒计时。cap / ceiling 照留：它们是这次 run 跑在什么并发下的历史事实。
       // 停驻中的留白与停驻问题同命：真相是进程内的 deferred，终态 run 没有人在等补全；补上了的照留。
+      // 未终态的任务行同清算：队列中断后剩余端不会再被消费，挂着 queued 是一个不会发生的开始
+      // （workflow-runs-tasks.ts）。
       const cleared = withoutWaitingHoles(
-        withoutCooldown(withoutPendingQuestions(run, () => false)),
+        withoutCooldown(
+          withSettledTasks(withoutPendingQuestions(run, () => false)),
+        ),
       );
       // actor 三态里 waiting / completed 的分界看 run 是否终态，所以终态要重新派生一遍：
       // 一个建了却没被 ask 过的 actor 在 run 结束那一刻从「等待」变成「已完成」。

@@ -55,6 +55,9 @@ export function collectSitePhases(core: AnalysisCore): ReadonlyMap<string, strin
     if (event.at === "issue") claim(event.step, event.phase);
     else if (event.at === "actor") claim(event.actor, event.phase);
   }
+  // task 不是一步（不发 issue 事件），但同样是站点、需要出生阶段戳：它的 claim 在
+  // taskClaims 里，走同一张唯一性表（被两处不同阶段调用的 helper 同样不进表）。
+  for (const task of core.trace.taskClaims ?? []) claim(task.site, task.phase);
 
   const table = new Map<string, string>();
   for (const [site, phases] of claims) {

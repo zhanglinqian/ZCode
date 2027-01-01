@@ -24,6 +24,7 @@ import { AskScheduler, type SchedulerHost } from "./scheduler.js";
 import type { ArtifactIdState, EngineState, ReportTally, RunSettlement } from "./engine-state.js";
 import { declarePresetArtifact, publishContentArtifact } from "./engine-artifacts.js";
 import { publishReport } from "./engine-report.js";
+import { publishTask } from "./engine-task.js";
 import { closeImportCache, readWorld, recoverImportClosure } from "./engine-world.js";
 import { ReplaySettleOrder } from "./replay-order.js";
 import { restoreFromJournal } from "./engine-resume.js";
@@ -499,6 +500,11 @@ export class WorkflowEngine implements WorkflowHostApi, WorkflowReportSink {
   /** 发布一条中间结果（Boundary A 的 `report`）：方法体在 engine-report.ts 的 publishReport。 */
   report(siteId: string, item: unknown, artifactId?: string): void {
     publishReport(this.state, siteId, item, artifactId);
+  }
+
+  /** 更新一行具名任务（Boundary A 的 `task`）：方法体在 engine-task.ts 的 publishTask。 */
+  task(siteId: string, name: string, status: string, detail?: string): void {
+    publishTask(this.state, siteId, name, status, detail);
   }
 
   /**

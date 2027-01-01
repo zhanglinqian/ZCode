@@ -1600,6 +1600,23 @@ is pending, and the question id. Questions whose asker is not on any row collect
 after the last section titled "Waiting on an answer", each naming its asker. The pane is
 read-only; the main agent answers.
 
+Below the pills (or the roster block), an open section lists its **task rows** — named
+progress rows the script reports with `task(name, status, detail?)`: the pill says who is
+doing the work, the task row says how far that piece has got. Rows are bound to the station
+through the same birth-phase split as nodes (`phaseBinder`): a `phaseName` that matches the
+station, or the unnamed station when the run has phase vocabulary and the row carries none;
+a run with no vocabulary shows every task row in every station, the same fallback pills use.
+A row is a surface-coloured card with a 8px lamp (queued = empty ring, running = pulsing
+warning, done = success, failed = destructive with ring, skipped = empty ring **with the
+word** 「已跳过」 beside the name so it is not read as "not started yet"), the name, and one
+line of detail (first line only, full text in the tooltip). A failed row colours the name
+destructive and, when the pane can open the script transcript, adds an underlined
+「打开脚本 transcript」 button at this phase. Queued/running rows are the live ones; a
+`run-settled` turns any still-open row into skipped in the reducer. The status summary line
+adds "{done}/{total} tasks" when the run has task rows (terminal = done/failed/skipped,
+matching the steps counter). The event log renders `task-updated` as "Task · {status}" with
+"name · detail" underneath.
+
 Past six participants the section shows the five pinned rows and then the **door**: the
 same "{n} more" row with a chevron in the tail instead of `↗`, `aria-expanded`, and, while
 closed, a tally of the rest (`✓ n · ◌ n · ✕ n · ○ n`, zero counts omitted). Open, the tally

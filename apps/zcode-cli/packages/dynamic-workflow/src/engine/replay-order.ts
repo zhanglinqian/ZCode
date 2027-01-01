@@ -19,11 +19,13 @@ import type { InstanceRef, JournalStorePort, NodeKind, NodeRecord, RunEvent } fr
 import { refToString } from "./types.js";
 
 /**
- * 重放时一定会兑现一个 promise 的节点 kind：除 `report`（void）与 `artifact`（要看成员族，
- * 见 {@link claimsOnReplay}）之外的全部。从 {@link NODE_KINDS} 派生：新增的 kind 默认算进来。
+ * 重放时一定会兑现一个 promise 的节点 kind：除 `report` / `task`（void，从不等人）与
+ * `artifact`（要看成员族，见 {@link claimsOnReplay}）之外的全部。从 {@link NODE_KINDS}
+ * 派生：新增的 kind 默认算进来，所以每加一个 void 成员都要在这里显式豁免——否则每次
+ * resume 都要把整张任务行表读出来重放。
  */
 export const REPLAY_WORK_KINDS: readonly NodeKind[] = NODE_KINDS.filter(
-  (kind) => kind !== "report" && kind !== "artifact",
+  (kind) => kind !== "report" && kind !== "task" && kind !== "artifact",
 );
 
 /** 结算次序只看这三种事件（{@link settledInstanceKey}），其余事件不必读出来。 */
