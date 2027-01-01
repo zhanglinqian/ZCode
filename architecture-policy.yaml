@@ -2102,6 +2102,7 @@ modules:
       - desktop
       - paired-devices
       - paired-device-p2p
+      - release-upload
       - services
       - shared
       - web-remote-relay
@@ -2236,6 +2237,16 @@ modules:
     publicEntrypoints:
       - packages/desktop/src/host/paired-wsl/index.ts
       - packages/desktop/src/host/paired-wsl/contract.ts
+    layers:
+      adapters: .
+    owner: remote
+  - id: release-upload
+    roots:
+      - packages/desktop/src/shared/paired-devices/release-upload
+    managed: true
+    requires: [desktop, paired-devices, paired-device-p2p]
+    publicEntrypoints:
+      - packages/desktop/src/shared/paired-devices/release-upload/index.ts
     layers:
       adapters: .
     owner: remote

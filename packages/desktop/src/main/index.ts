@@ -1413,6 +1413,7 @@ const pairedDeviceService = createPairedDeviceService({
       return { acceptPayload: session.acceptPayload, dispose };
   },
   getPrimaryHostProcess: (webContentsId) => windowHostProcessMap.get(webContentsId),
+  getLocalHostProcesses: () => windowHostProcessMap.values(),
   logger,
 });
 pairedDeviceService.mount();

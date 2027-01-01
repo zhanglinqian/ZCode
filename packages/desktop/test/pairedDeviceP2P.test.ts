@@ -104,6 +104,22 @@ describe("paired-device P2P adapters", () => {
     peer.close();
   });
 
+  it("binds upload ICE to one IPv4 interface without changing default P2P", async () => {
+    const upload = pairedDeviceP2p.createPeerConnection([], "192.0.2.12");
+    const regular = pairedDeviceP2p.createPeerConnection([]);
+    try {
+      expect(upload.config).toMatchObject({
+        iceInterfaceAddresses: { udp4: "192.0.2.12" },
+        iceUseIpv6: false,
+        iceUseTcp: false,
+        iceUseDefaultStunServer: false,
+      });
+      expect(regular.config.iceInterfaceAddresses).toBeUndefined();
+    } finally {
+      await Promise.all([upload.close(), regular.close()]);
+    }
+  });
+
   it("derives the self-hosted STUN URL from the relay host on port 3480", () => {
     // 端口漂移会让客户端与 relay 监听的 STUN 端口不一致，公网打洞会静默失败
     expect(createSelfHostedStunUrl("ws://relay.example:80/paired-relay/v1/ws")).toBe("stun:relay.example:3480");
@@ -252,7 +268,7 @@ describe("paired-device P2P adapters", () => {
     }
   }, 10_000);
 
-  it("does not surface an unhandled rejection when the responder negotiation fails", async () => {
+  it.each(["invalid ciphertext", "revocation during STUN lookup"])("cleans up responder negotiation after %s", async (scenario) => {
     // 响应方（main）从不 await 协商结果 Promise；修复前信令/ICE 失败时 rejectResult 会让
     // main 进程报 unhandledRejection（2026-12-28 两端生产日志均出现）。这里用无法解密的
     // data 信号把 responder 逼进 terminal 失败分支，断言失败已清理且不泄漏未处理拒绝。
@@ -270,7 +286,13 @@ describe("paired-device P2P adapters", () => {
     const acceptSent = new Promise<void>((resolve) => {
       resolveAccept = resolve;
     });
-    const getStunUrls = vi.fn(async () => []);
+    const stunLookup = Promise.withResolvers<void>();
+    const stunResult = Promise.withResolvers<string[]>();
+    const getStunUrls = vi.fn(async () => {
+      stunLookup.resolve();
+      return scenario === "revocation during STUN lookup" ? stunResult.promise : [];
+    });
+    const createPeerConnection = vi.spyOn(pairedDeviceP2p, "createPeerConnection");
     const onIncomingStream = vi.fn(() => {});
     const mainService = createPairedDeviceP2pService({
       role: "main",
@@ -323,6 +345,17 @@ describe("paired-device P2P adapters", () => {
           ephemeralPublicKey: ephemeral.publicKey,
         })).toString("base64"),
       }));
+      if (scenario === "revocation during STUN lookup") {
+        await stunLookup.promise;
+        mainService.closePeer(hostId);
+        // 无效 URL 保证旧代码触发分配调用时不会创建实际 socket。
+        stunResult.resolve(["invalid-stun-url"]);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(createPeerConnection).not.toHaveBeenCalled();
+        expect(onIncomingStream).not.toHaveBeenCalled();
+        expect(rejections).toBe(0);
+        return;
+      }
       await acceptSent;
       mainService.handleSignal(signed({
         negotiationId,
@@ -339,6 +372,7 @@ describe("paired-device P2P adapters", () => {
       expect(rejections).toBe(0);
     } finally {
       process.off("unhandledRejection", onRejection);
+      createPeerConnection.mockRestore();
       mainService.dispose();
     }
   });

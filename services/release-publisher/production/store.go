@@ -3,6 +3,9 @@ package publisher
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net/url"
 	"strings"
 )
 
@@ -20,6 +23,10 @@ type objectStore interface {
 	GetBytes(ctx context.Context, key string) ([]byte, error)
 	Exists(ctx context.Context, key string) (bool, error)
 	Delete(ctx context.Context, key string) error
+	// Head 返回 Content-Length；不存在时返回 errObjectNotFound。
+	Head(ctx context.Context, key string) (int64, error)
+	// GetTo 把对象流式写入 out；不存在时返回 errObjectNotFound。
+	GetTo(ctx context.Context, key string, out io.Writer) error
 }
 
 // StoreConfig 对应发布服务配置里的 Store 段；为空时发布服务保持原有的本地文件系统行为。
@@ -36,6 +43,38 @@ type StoreConfig struct {
 
 func (c *StoreConfig) normalizedPrefix() string {
 	return strings.Trim(strings.TrimSpace(c.Prefix), "/")
+}
+
+// Summary 返回不含密钥的 Store 概况，供启动日志做非秘密配置复核。
+// endpoint 只保留 scheme/host/path：URL 里即使误带了 userinfo 也不会被打印。
+func (c *StoreConfig) Summary() string {
+	endpoint := "<invalid endpoint>"
+	if u, err := url.Parse(strings.TrimSpace(c.Endpoint)); err == nil && u.Scheme != "" && u.Host != "" {
+		u.User = nil
+		endpoint = u.String()
+	}
+	region := c.Region
+	if region == "" {
+		region = "us-east-1"
+	}
+	return fmt.Sprintf("endpoint=%s bucket=%s prefix=%s region=%s", endpoint, c.Bucket, c.normalizedPrefix(), region)
+}
+
+// storeUncertain 报告一次失败的 Store 调用是否可能已被远端提交。
+// 只有明确未提交（404、请求未发出、4xx 拒绝）才返回 false；超时、取消与无法识别的错误类型
+// 一律按不确定处理，调用方据此决定能否删除对象。
+func storeUncertain(err error) bool {
+	if err == nil || errors.Is(err, errObjectNotFound) {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || isTimeout(err) {
+		return true
+	}
+	var se *storeError
+	if errors.As(err, &se) {
+		return se.uncertain
+	}
+	return true
 }
 
 // joinStoreKey 拼接对象键并规范化多余斜杠。

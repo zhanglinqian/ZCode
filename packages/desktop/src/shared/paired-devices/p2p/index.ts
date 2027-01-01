@@ -13,6 +13,7 @@ export type {
   PairedDeviceP2pConnection,
   PairedDeviceP2pOutboundSignalFields,
   PairedDeviceP2pPeerRecord,
+  PairedDeviceP2pReleaseAdapter,
   PairedDeviceP2pService,
   PairedDeviceP2pServiceDependencies,
   PairedDeviceP2pSignalMessage,

@@ -41,6 +41,10 @@ const (
 	p2pSignalTTL          = 30 * time.Second
 	maxP2PSignalPayload   = 96 * 1024
 	p2pSignalsPerMinute   = 120
+	// release-upload 是独立的 P2P 用途；能力与信令仍是短生命周期路由帧，不保存业务状态。
+	releaseUploadPurpose                 = "release-upload"
+	releaseUploadCapabilityVersion       = 1
+	releaseUploadSignalTranscriptVersion = 2
 	// defaultProduct：不带 product 的 auth 所属产品（焚诀）。它的状态键保持裸 deviceId。
 	defaultProduct = "zcode"
 	maxProductName = 32
@@ -90,6 +94,21 @@ type stream struct {
 	B *device
 }
 
+// releaseUploadCapability 是 release-upload 一次能力协商的短期路由态，只存在内存。
+// source 固定为发起 request 的 host 连接，target 固定为目标 main 连接；两者都按连接代次绑定，
+// 同设备重连后旧 capability 失效。一次 capability 最多绑定一个 negotiationId。
+type releaseUploadCapability struct {
+	requestID            string
+	nonce                string
+	relayProductID       string
+	applicationProductID string
+	expiresAt            time.Time
+	source               *device
+	target               *device
+	accepted             bool
+	negotiationID        string
+}
+
 type device struct {
 	// id 是作用域 ID（见 scopeID），也是所有内部表的键；线上只出现 wireID(id)。
 	id string
@@ -133,6 +152,9 @@ type server struct {
 	usedNonces map[string]time.Time
 	// usedP2PSignals：短 TTL 内已转发的 source+negotiationId+sequence，防止同一信令帧重放。
 	usedP2PSignals map[string]time.Time
+	// releaseUploadCaps：release-upload capability 与协商绑定，按已配对设备对保留；
+	// 仅内存、短 TTL，随拒绝/过期/断线/撤销清理，不落盘也不承载发布业务状态。
+	releaseUploadCaps map[string]*releaseUploadCapability
 	// pairClaims：设备单方的配对声明（键为「声明方→目标」，有向）。两侧都声明后才写 Pairs，
 	// 防止任何已鉴权设备单方宣称与别人配对。不落盘，设备每次鉴权后全量重新声明。
 	pairClaims map[string]bool
@@ -410,12 +432,7 @@ func (s *server) handleP2PSignal(dev *device, msg envelope, now time.Time) {
 		s.sendError(dev, "P2P_UNSUPPORTED", "peer does not support P2P v1", msg.NegotiationID)
 		return
 	}
-	if dev.p2pSignalWindow.IsZero() || now.Sub(dev.p2pSignalWindow) >= time.Minute {
-		dev.p2pSignalWindow = now
-		dev.p2pSignalCount = 0
-	}
-	if dev.p2pSignalCount >= p2pSignalsPerMinute {
-		s.sendError(dev, "P2P_RATE_LIMITED", "P2P signaling rate limit exceeded", msg.NegotiationID)
+	if !s.allowP2PSignalRateLocked(dev, now, msg.NegotiationID) {
 		return
 	}
 	if s.usedP2PSignals == nil {
@@ -468,6 +485,383 @@ func p2pSignalSigningPayload(sourceDeviceID, targetDeviceID, product, role, nego
 	}, "\n")
 }
 
+// allowP2PSignalRateLocked 复用每连接的短窗口信令额度，普通 v1 与 release-upload 共用。
+// 调用方持锁；实际转发成功后再递增计数。
+func (s *server) allowP2PSignalRateLocked(dev *device, now time.Time, correlationID string) bool {
+	if dev.p2pSignalWindow.IsZero() || now.Sub(dev.p2pSignalWindow) >= time.Minute {
+		dev.p2pSignalWindow = now
+		dev.p2pSignalCount = 0
+	}
+	if dev.p2pSignalCount >= p2pSignalsPerMinute {
+		s.sendError(dev, "P2P_RATE_LIMITED", "P2P signaling rate limit exceeded", correlationID)
+		return false
+	}
+	return true
+}
+
+// releaseUploadCapabilitySigningPayload 对应契约 §4.1；request/ack 最后一字段为空，
+// 与 TypeScript 使用同一 UTF-8 LF 序列化（含末尾空字段产生的换行）。
+func releaseUploadCapabilitySigningPayload(requestID, sourceDeviceID, targetDeviceID, role, relayProductID, applicationProductID, purpose, nonce string, issuedAt, expiresAt int64, kind, reason string) string {
+	return strings.Join([]string{
+		"zcode-paired-release-upload-capability/v1", requestID, sourceDeviceID, targetDeviceID, role,
+		relayProductID, applicationProductID, purpose, nonce, fmt.Sprint(issuedAt), fmt.Sprint(expiresAt), kind, reason,
+	}, "\n")
+}
+
+func releaseUploadSignalSigningPayload(sourceDeviceID, targetDeviceID, role, relayProductID, applicationProductID, purpose, negotiationID, nonce, kind string, sequence int, issuedAt, expiresAt int64, payload string) string {
+	return strings.Join([]string{
+		"zcode-paired-p2p-signal/v2", sourceDeviceID, targetDeviceID, role, relayProductID,
+		applicationProductID, purpose, negotiationID, nonce, kind, fmt.Sprint(sequence),
+		fmt.Sprint(issuedAt), fmt.Sprint(expiresAt), payload,
+	}, "\n")
+}
+
+func validReleaseUploadProductID(id string) bool {
+	if len(id) < 1 || len(id) > 40 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// validReleaseUploadNonce：32 字节标准 Base64（256-bit nonce），拒绝换行/URL 变体与非规范编码。
+func validReleaseUploadNonce(nonce string) bool {
+	raw, err := base64.StdEncoding.DecodeString(nonce)
+	if err != nil || len(raw) != 32 {
+		return false
+	}
+	return base64.StdEncoding.EncodeToString(raw) == nonce
+}
+
+func validReleaseUploadRejectReason(reason string) bool {
+	switch reason {
+	case "unsupported", "not-paired", "controller", "key-mismatch", "product-mismatch",
+		"role-mismatch", "expired", "replay", "policy-denied", "signature-invalid":
+		return true
+	default:
+		return false
+	}
+}
+
+// validP2PSignalWindow 与普通 P2P 的时间限制保持一致；release-upload 能力上限同为 30 秒。
+func validP2PSignalWindow(issuedAt, expiresAt int64, now time.Time) bool {
+	issued := time.UnixMilli(issuedAt)
+	expires := time.UnixMilli(expiresAt)
+	if issuedAt <= 0 || expiresAt <= 0 {
+		return false
+	}
+	return !issued.After(now.Add(5*time.Second)) &&
+		now.Sub(issued) <= p2pSignalTTL &&
+		!expires.Before(now) &&
+		!expires.Before(issued) &&
+		expires.Sub(issued) <= p2pSignalTTL
+}
+
+func releaseUploadCapabilityMessage(msg envelope) map[string]any {
+	forwarded := map[string]any{
+		"type": "release-upload-capability", "version": msg.Version, "purpose": msg.Purpose,
+		"requestId": msg.RequestID, "sourceDeviceId": msg.SourceID, "targetDeviceId": msg.TargetID,
+		"role": msg.Role, "relayProductId": msg.RelayProductID, "applicationProductId": msg.ApplicationProductID,
+		"nonce": msg.Nonce, "issuedAt": msg.IssuedAt, "expiresAt": msg.ExpiresAt,
+		"kind": msg.SignalKind, "signature": msg.Signature,
+	}
+	if msg.SignalKind == "reject" {
+		forwarded["reason"] = msg.Reason
+	}
+	return forwarded
+}
+
+func releaseUploadSignalMessage(msg envelope) map[string]any {
+	return map[string]any{
+		"type": "release-upload-signal", "transcriptVersion": msg.TranscriptVersion, "purpose": msg.Purpose,
+		"sourceDeviceId": msg.SourceID, "targetDeviceId": msg.TargetID, "role": msg.Role,
+		"relayProductId": msg.RelayProductID, "applicationProductId": msg.ApplicationProductID,
+		"negotiationId": msg.NegotiationID, "nonce": msg.Nonce, "kind": msg.SignalKind,
+		"sequence": msg.Sequence, "issuedAt": msg.IssuedAt, "expiresAt": msg.ExpiresAt,
+		"payload": msg.SignalPayload, "signature": msg.Signature,
+	}
+}
+
+// releaseUploadCapabilityCurrentLocked：capability 必须仍由创建它的两条连接代次持有。
+func (s *server) releaseUploadCapabilityCurrentLocked(cap *releaseUploadCapability) bool {
+	if cap == nil || cap.source == nil || cap.target == nil {
+		return false
+	}
+	return s.online[onlineKey(cap.source.id, cap.source.role)] == cap.source &&
+		s.online[onlineKey(cap.target.id, cap.target.role)] == cap.target
+}
+
+func (s *server) releaseUploadCapabilityMatchesResponseLocked(cap *releaseUploadCapability, dev *device, msg envelope, now time.Time) bool {
+	if cap.requestID != msg.RequestID || cap.nonce != msg.Nonce ||
+		cap.relayProductID != msg.RelayProductID || cap.applicationProductID != msg.ApplicationProductID {
+		return false
+	}
+	if !cap.expiresAt.Equal(time.UnixMilli(msg.ExpiresAt)) || cap.expiresAt.Before(now) {
+		return false
+	}
+	if cap.target != dev || msg.Role != "main" || msg.SourceID != wireID(cap.target.id) || msg.TargetID != wireID(cap.source.id) {
+		return false
+	}
+	return true
+}
+
+// handleReleaseUploadCapability 处理 release-upload 的 request/ack/reject：
+// relay 只核验认证连接身份、签名、配对、时效、方向与回放，转发原签名 envelope，
+// 不解析应用层产品授权；请求/响应关联状态只存在于内存并按 30 秒 TTL 清理。
+func (s *server) handleReleaseUploadCapability(dev *device, msg envelope, now time.Time) {
+	requestID := msg.RequestID
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.online[onlineKey(dev.id, dev.role)] != dev {
+		s.sendError(dev, "AUTH_FAILED", "connection is no longer current", requestID)
+		return
+	}
+	if msg.Version != releaseUploadCapabilityVersion || msg.Purpose != releaseUploadPurpose {
+		s.sendError(dev, "PROTOCOL", "invalid release-upload capability", requestID)
+		return
+	}
+	if msg.SourceID != wireID(dev.id) {
+		s.sendError(dev, "AUTH_FAILED", "release-upload capability source device mismatch", requestID)
+		return
+	}
+	if !validP2PNegotiationID(msg.RequestID) || !validWireID(msg.TargetID) || msg.TargetID == wireID(dev.id) ||
+		(dev.role != "main" && dev.role != "host") || msg.Role != dev.role {
+		s.sendError(dev, "PROTOCOL", "invalid release-upload capability fields", requestID)
+		return
+	}
+	if !validReleaseUploadProductID(msg.RelayProductID) || !validReleaseUploadProductID(msg.ApplicationProductID) ||
+		msg.RelayProductID != dev.productName() {
+		s.sendError(dev, "PROTOCOL", "invalid release-upload capability product", requestID)
+		return
+	}
+	if !validReleaseUploadNonce(msg.Nonce) {
+		s.sendError(dev, "PROTOCOL", "invalid release-upload capability nonce", requestID)
+		return
+	}
+	kind := msg.SignalKind
+	if kind != "request" && kind != "ack" && kind != "reject" {
+		s.sendError(dev, "PROTOCOL", "invalid release-upload capability kind", requestID)
+		return
+	}
+	if (kind == "request" && dev.role != "host") || (kind != "request" && dev.role != "main") {
+		s.sendError(dev, "PROTOCOL", "invalid release-upload capability direction", requestID)
+		return
+	}
+	if (kind == "reject" && !validReleaseUploadRejectReason(msg.Reason)) || (kind != "reject" && msg.Reason != "") {
+		s.sendError(dev, "PROTOCOL", "invalid release-upload capability reason", requestID)
+		return
+	}
+	if !validP2PSignalWindow(msg.IssuedAt, msg.ExpiresAt, now) {
+		s.sendError(dev, "PROTOCOL", "expired release-upload capability", requestID)
+		return
+	}
+	signedPayload := releaseUploadCapabilitySigningPayload(msg.RequestID, msg.SourceID, msg.TargetID, msg.Role,
+		msg.RelayProductID, msg.ApplicationProductID, msg.Purpose, msg.Nonce, msg.IssuedAt, msg.ExpiresAt, kind, msg.Reason)
+	stored, ok := s.state.Devices[dev.id]
+	pub, keyOK := parseEd25519(stored.PublicKey)
+	if !ok || !keyOK || !verify(pub, signedPayload, msg.Signature) {
+		s.sendError(dev, "AUTH_FAILED", "invalid release-upload capability signature", requestID)
+		return
+	}
+	target := scopeID(dev.productName(), msg.TargetID)
+	if !s.isPaired(dev.id, target) {
+		s.sendError(dev, "NOT_PAIRED", "devices are not paired", requestID)
+		return
+	}
+	if !s.allowP2PSignalRateLocked(dev, now, requestID) {
+		return
+	}
+	if s.usedP2PSignals == nil {
+		s.usedP2PSignals = map[string]time.Time{}
+	}
+	if s.releaseUploadCaps == nil {
+		s.releaseUploadCaps = map[string]*releaseUploadCapability{}
+	}
+	pair := pairKey(dev.id, target)
+	cap := s.releaseUploadCaps[pair]
+	if cap != nil && (cap.expiresAt.Before(now) || !s.releaseUploadCapabilityCurrentLocked(cap)) {
+		delete(s.releaseUploadCaps, pair)
+		cap = nil
+	}
+
+	switch kind {
+	case "request":
+		targetDev := s.mainOf(target)
+		if targetDev == nil {
+			s.sendError(dev, "TARGET_OFFLINE", "target device is offline", requestID)
+			return
+		}
+		replayKey := "release-upload-capability|" + dev.id + "|" + msg.RequestID + "|request|" + msg.Nonce
+		if _, duplicate := s.usedP2PSignals[replayKey]; duplicate {
+			s.sendError(dev, "PROTOCOL", "replayed release-upload capability", requestID)
+			return
+		}
+		if cap != nil {
+			s.sendError(dev, "PROTOCOL", "release-upload capability already active", requestID)
+			return
+		}
+		s.usedP2PSignals[replayKey] = time.UnixMilli(msg.ExpiresAt)
+		dev.p2pSignalCount++
+		s.releaseUploadCaps[pair] = &releaseUploadCapability{
+			requestID: msg.RequestID, nonce: msg.Nonce,
+			relayProductID: msg.RelayProductID, applicationProductID: msg.ApplicationProductID,
+			expiresAt: time.UnixMilli(msg.ExpiresAt), source: dev, target: targetDev,
+		}
+		send(targetDev.conn, releaseUploadCapabilityMessage(msg))
+	case "ack", "reject":
+		if cap == nil {
+			s.sendError(dev, "PROTOCOL", "unknown or expired release-upload capability", requestID)
+			return
+		}
+		if !s.releaseUploadCapabilityMatchesResponseLocked(cap, dev, msg, now) {
+			s.sendError(dev, "PROTOCOL", "release-upload capability response mismatch", requestID)
+			return
+		}
+		if cap.accepted {
+			s.sendError(dev, "PROTOCOL", "release-upload capability already accepted", requestID)
+			return
+		}
+		replayKey := "release-upload-capability|" + dev.id + "|" + msg.RequestID + "|" + kind + "|" + msg.Nonce
+		if _, duplicate := s.usedP2PSignals[replayKey]; duplicate {
+			s.sendError(dev, "PROTOCOL", "replayed release-upload capability", requestID)
+			return
+		}
+		s.usedP2PSignals[replayKey] = time.UnixMilli(msg.ExpiresAt)
+		dev.p2pSignalCount++
+		if kind == "ack" {
+			cap.accepted = true
+		} else {
+			delete(s.releaseUploadCaps, pair)
+		}
+		send(cap.source.conn, releaseUploadCapabilityMessage(msg))
+	}
+}
+
+// handleReleaseUploadSignal 只转发与已接受 capability 同对端、同连接代次、同 nonce 的信令；
+// 首次 init 绑定唯一 negotiationId，之后同一 capability 不接受另一个协商。
+func (s *server) handleReleaseUploadSignal(dev *device, msg envelope, now time.Time) {
+	negotiationID := msg.NegotiationID
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.online[onlineKey(dev.id, dev.role)] != dev {
+		s.sendError(dev, "AUTH_FAILED", "connection is no longer current", negotiationID)
+		return
+	}
+	if msg.TranscriptVersion != releaseUploadSignalTranscriptVersion || msg.Purpose != releaseUploadPurpose {
+		s.sendError(dev, "PROTOCOL", "invalid release-upload signal", negotiationID)
+		return
+	}
+	if msg.SourceID != wireID(dev.id) {
+		s.sendError(dev, "AUTH_FAILED", "release-upload signal source device mismatch", negotiationID)
+		return
+	}
+	if !validWireID(msg.TargetID) || msg.TargetID == wireID(dev.id) || !validP2PNegotiationID(msg.NegotiationID) ||
+		(dev.role != "main" && dev.role != "host") || msg.Role != dev.role {
+		s.sendError(dev, "PROTOCOL", "invalid release-upload signal fields", negotiationID)
+		return
+	}
+	if !validReleaseUploadProductID(msg.RelayProductID) || !validReleaseUploadProductID(msg.ApplicationProductID) ||
+		msg.RelayProductID != dev.productName() {
+		s.sendError(dev, "PROTOCOL", "invalid release-upload signal product", negotiationID)
+		return
+	}
+	if !validReleaseUploadNonce(msg.Nonce) {
+		s.sendError(dev, "PROTOCOL", "invalid release-upload signal nonce", negotiationID)
+		return
+	}
+	if (dev.role == "host" && msg.SignalKind == "accept") || (dev.role == "main" && msg.SignalKind == "init") {
+		s.sendError(dev, "PROTOCOL", "invalid release-upload signal direction", negotiationID)
+		return
+	}
+	if msg.SignalKind != "init" && msg.SignalKind != "accept" && msg.SignalKind != "data" && msg.SignalKind != "cancel" {
+		s.sendError(dev, "PROTOCOL", "invalid release-upload signal kind", negotiationID)
+		return
+	}
+	if !validP2PSignalWindow(msg.IssuedAt, msg.ExpiresAt, now) {
+		s.sendError(dev, "PROTOCOL", "expired release-upload signal", negotiationID)
+		return
+	}
+	payload, err := base64.StdEncoding.DecodeString(msg.SignalPayload)
+	if err != nil || len(payload) == 0 || len(payload) > maxP2PSignalPayload {
+		s.sendError(dev, "PROTOCOL", "invalid release-upload signal payload", negotiationID)
+		return
+	}
+	signedPayload := releaseUploadSignalSigningPayload(msg.SourceID, msg.TargetID, msg.Role, msg.RelayProductID,
+		msg.ApplicationProductID, msg.Purpose, msg.NegotiationID, msg.Nonce, msg.SignalKind, msg.Sequence,
+		msg.IssuedAt, msg.ExpiresAt, msg.SignalPayload)
+	stored, ok := s.state.Devices[dev.id]
+	pub, keyOK := parseEd25519(stored.PublicKey)
+	if !ok || !keyOK || !verify(pub, signedPayload, msg.Signature) {
+		s.sendError(dev, "AUTH_FAILED", "invalid release-upload signal signature", negotiationID)
+		return
+	}
+	target := scopeID(dev.productName(), msg.TargetID)
+	if !s.isPaired(dev.id, target) {
+		s.sendError(dev, "NOT_PAIRED", "devices are not paired", negotiationID)
+		return
+	}
+	targetRole := "main"
+	if dev.role == "main" {
+		targetRole = "host"
+	}
+	if s.online[onlineKey(target, targetRole)] == nil {
+		s.sendError(dev, "TARGET_OFFLINE", "P2P peer role is offline", negotiationID)
+		return
+	}
+	if !s.allowP2PSignalRateLocked(dev, now, negotiationID) {
+		return
+	}
+	pair := pairKey(dev.id, target)
+	cap := s.releaseUploadCaps[pair]
+	if cap != nil && (cap.expiresAt.Before(now) || !s.releaseUploadCapabilityCurrentLocked(cap)) {
+		delete(s.releaseUploadCaps, pair)
+		cap = nil
+	}
+	if cap == nil || !cap.accepted {
+		s.sendError(dev, "PROTOCOL", "release-upload capability not accepted", negotiationID)
+		return
+	}
+	if cap.nonce != msg.Nonce || cap.relayProductID != msg.RelayProductID || cap.applicationProductID != msg.ApplicationProductID ||
+		(dev == cap.source && (dev.role != "host" || msg.TargetID != wireID(cap.target.id))) ||
+		(dev == cap.target && (dev.role != "main" || msg.TargetID != wireID(cap.source.id))) ||
+		(dev != cap.source && dev != cap.target) {
+		s.sendError(dev, "PROTOCOL", "release-upload signal does not match capability", negotiationID)
+		return
+	}
+	if cap.negotiationID == "" {
+		if msg.SignalKind != "init" || dev != cap.source {
+			s.sendError(dev, "PROTOCOL", "release-upload negotiation must start with init from host", negotiationID)
+			return
+		}
+		cap.negotiationID = msg.NegotiationID
+	} else if cap.negotiationID != msg.NegotiationID {
+		s.sendError(dev, "PROTOCOL", "release-upload capability already bound to another negotiation", negotiationID)
+		return
+	}
+	if s.usedP2PSignals == nil {
+		s.usedP2PSignals = map[string]time.Time{}
+	}
+	replayKey := "release-upload-signal|" + dev.id + "|" + msg.Nonce + "|" + msg.NegotiationID + "|" + fmt.Sprint(msg.Sequence)
+	if _, duplicate := s.usedP2PSignals[replayKey]; duplicate {
+		s.sendError(dev, "PROTOCOL", "replayed release-upload signal", negotiationID)
+		return
+	}
+	s.usedP2PSignals[replayKey] = time.UnixMilli(msg.ExpiresAt)
+	dev.p2pSignalCount++
+	peer := cap.target
+	if dev == cap.target {
+		peer = cap.source
+	}
+	send(peer.conn, releaseUploadSignalMessage(msg))
+}
+
 func (s *server) saveLocked() {
 	tmp := s.statePath + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
@@ -506,6 +900,11 @@ func (s *server) pruneExpired(now time.Time) {
 	for key, expiresAt := range s.usedP2PSignals {
 		if expiresAt.Before(now) {
 			delete(s.usedP2PSignals, key)
+		}
+	}
+	for key, cap := range s.releaseUploadCaps {
+		if cap.expiresAt.Before(now) {
+			delete(s.releaseUploadCaps, key)
 		}
 	}
 }
@@ -753,6 +1152,7 @@ type envelope struct {
 	Accept        bool            `json:"accept"`
 	Device        json.RawMessage `json:"device"`
 	StreamID      string          `json:"streamId"`
+	SourceID      string          `json:"sourceDeviceId"`
 	TargetID      string          `json:"targetDeviceId"`
 	Data          string          `json:"data"`
 	Version       int             `json:"version"`
@@ -763,6 +1163,14 @@ type envelope struct {
 	SignalKind    string          `json:"kind"`
 	SignalPayload string          `json:"payload"`
 	Signature     string          `json:"signature"`
+	// release-upload 能力/信令 envelope 字段；普通消息不读取这些字段。
+	TranscriptVersion    int    `json:"transcriptVersion"`
+	Purpose              string `json:"purpose"`
+	Role                 string `json:"role"`
+	RelayProductID       string `json:"relayProductId"`
+	ApplicationProductID string `json:"applicationProductId"`
+	Nonce                string `json:"nonce"`
+	Reason               string `json:"reason"`
 }
 
 // pairResult 只带 pairRequestId：配对结果靠它关联，requestId 只用于发起当次的错误回报。
@@ -1155,6 +1563,8 @@ func (s *server) handleRevoke(dev *device, targetID string) {
 	key := pairKey(dev.id, targetID)
 	delete(s.pairClaims, claimKey(dev.id, targetID))
 	delete(s.pairClaims, claimKey(targetID, dev.id))
+	// 配对关系撤销后，release-upload 能力/协商随之失效。
+	delete(s.releaseUploadCaps, key)
 	_, wasPaired := s.state.Pairs[key]
 	if wasPaired {
 		delete(s.state.Pairs, key)
@@ -1221,6 +1631,12 @@ func (s *server) disconnect(dev *device) {
 		if st.A == dev || st.B == dev {
 			orphans = append(orphans, st)
 			delete(s.streams, id)
+		}
+	}
+	for key, cap := range s.releaseUploadCaps {
+		// 能力绑定连接代次：任一端连接断开，这条 capability/协商立即作废。
+		if cap.source == dev || cap.target == dev {
+			delete(s.releaseUploadCaps, key)
 		}
 	}
 	s.mu.Unlock()
@@ -1307,6 +1723,10 @@ func (s *server) serveWS(w http.ResponseWriter, r *http.Request) {
 			s.handleP2PCapability(dev, msg.Version, msg.Signature)
 		case "p2p-signal":
 			s.handleP2PSignal(dev, msg, time.Now())
+		case "release-upload-capability":
+			s.handleReleaseUploadCapability(dev, msg, time.Now())
+		case "release-upload-signal":
+			s.handleReleaseUploadSignal(dev, msg, time.Now())
 		default:
 			s.sendError(dev, "PROTOCOL", "unknown message type", msg.RequestID)
 		}

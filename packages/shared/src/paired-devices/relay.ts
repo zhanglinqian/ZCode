@@ -162,8 +162,70 @@ export function p2pSignalSigningPayload(
   ].join("\n");
 }
 
+const releaseUploadProductIdSchema = z.string().regex(/^[a-z0-9-]{1,40}$/);
+const releaseUploadFields = {
+  sourceDeviceId: pairedDeviceIdSchema,
+  targetDeviceId: pairedDeviceIdSchema,
+  role: z.enum(["main", "host"]),
+  relayProductId: releaseUploadProductIdSchema,
+  applicationProductId: releaseUploadProductIdSchema,
+  purpose: z.literal("release-upload"),
+  nonce: z.string().regex(/^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/),
+};
+
+const releaseUploadRejectReasonSchema = z.enum([
+  "unsupported", "not-paired", "controller", "key-mismatch", "product-mismatch",
+  "role-mismatch", "expired", "replay", "policy-denied", "signature-invalid",
+]);
+
+export const releaseUploadCapabilitySchema = z.strictObject({
+  ...releaseUploadFields,
+  type: z.literal("release-upload-capability"),
+  version: z.literal(1),
+  requestId: z.uuid(),
+  kind: z.enum(["request", "ack", "reject"]),
+  issuedAt: p2pSignalFields.issuedAt,
+  expiresAt: p2pSignalFields.expiresAt,
+  reason: releaseUploadRejectReasonSchema.optional(),
+  signature: p2pSignalFields.signature,
+}).refine((message) => (message.kind === "reject") === (message.reason !== undefined), {
+  path: ["reason"],
+  message: "Only a rejected capability carries a reason",
+});
+export type ReleaseUploadCapability = z.infer<typeof releaseUploadCapabilitySchema>;
+
+export const releaseUploadSignalSchema = z.strictObject({
+  ...p2pSignalFields,
+  ...releaseUploadFields,
+  type: z.literal("release-upload-signal"),
+  transcriptVersion: z.literal(2),
+  negotiationId: z.uuid(),
+});
+export type ReleaseUploadSignal = z.infer<typeof releaseUploadSignalSchema>;
+
+export function releaseUploadCapabilitySigningPayload(message: Omit<ReleaseUploadCapability, "signature">): string {
+  return [
+    "zcode-paired-release-upload-capability/v1", message.requestId,
+    message.sourceDeviceId, message.targetDeviceId, message.role,
+    message.relayProductId, message.applicationProductId, message.purpose,
+    message.nonce, String(message.issuedAt), String(message.expiresAt),
+    message.kind, message.reason ?? "",
+  ].join("\n");
+}
+
+export function releaseUploadSignalSigningPayload(message: Omit<ReleaseUploadSignal, "signature">): string {
+  return [
+    "zcode-paired-p2p-signal/v2", message.sourceDeviceId, message.targetDeviceId,
+    message.role, message.relayProductId, message.applicationProductId, message.purpose,
+    message.negotiationId, message.nonce, message.kind, String(message.sequence),
+    String(message.issuedAt), String(message.expiresAt), message.payload,
+  ].join("\n");
+}
+
 export const relayClientMessageSchema = z.discriminatedUnion("type", [
   relayAuthMessageSchema,
+  releaseUploadCapabilitySchema,
+  releaseUploadSignalSchema,
   z.object({ type: z.literal("ping"), clientTs: z.number().int().positive() }).strict(),
   /** 创建目标邀请码；persistent 码经哈希持久化，refresh 会替换该设备旧码。 */
   z.object({ type: z.literal("pair-code-create"), requestId: z.string().min(8).max(80), persistent: z.boolean().optional() }).strict(),
@@ -224,6 +286,8 @@ export const relayClientMessageSchema = z.discriminatedUnion("type", [
 export type RelayClientMessage = z.infer<typeof relayClientMessageSchema>;
 
 export const relayServerMessageSchema = z.discriminatedUnion("type", [
+  releaseUploadCapabilitySchema,
+  releaseUploadSignalSchema,
   z
     .object({
       type: z.literal("auth_ack"),

@@ -9,7 +9,7 @@ import (
 // appendPart 由持有写锁的上传处理器调用。路径来自服务端已验证的候选清单。
 func appendPart(path string, offset, total int64, data []byte) error {
  n := int64(len(data))
- if n == 0 || n > 4<<20 || offset < 0 || offset > total-n { return errors.New("invalid part bounds") }
+ if n == 0 || n > maxUploadPart || offset < 0 || offset > total-n { return errors.New("invalid part bounds") }
  file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
  if err != nil { return err }
  defer file.Close()

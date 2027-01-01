@@ -40,7 +40,7 @@ export interface PairedDeviceP2pContract {
   /** 根据完整协商上下文派生方向隔离的 AES-256-GCM 信令密钥。 */
   deriveSignalCipher(context: PairedDeviceP2pSignalContext): PairedDeviceP2pSignalCipher;
   /** 创建只配置自托管 STUN URL 的 PeerConnection；调用方拥有并负责 close。 */
-  createPeerConnection(stunUrls: readonly string[]): RTCPeerConnection;
+  createPeerConnection(stunUrls: readonly string[], localIPv4?: string): RTCPeerConnection;
   /** 将可靠有序 DataChannel 适配为有界、分片的字节流；close 时调用 onClosed 幂等回收 PeerConnection。 */
   createByteStream(channel: RTCDataChannel, onClosed: () => void): PairedDeviceP2pByteStream;
 }

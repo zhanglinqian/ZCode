@@ -108,6 +108,8 @@ export interface InboundAcceptorDependencies {
     request: PairingRequest;
     resolve(accept: boolean): Promise<boolean>;
   }) => void;
+  /** 对端经 LAN 撤销且本机记录删除后触发（record 是被删记录）；用于向本机 Window Host 传播撤销。 */
+  onPeerRevoked?: (record: PairedDeviceRecord) => void | Promise<void>;
   logger: {
     info: (...args: unknown[]) => void;
     warn: (...args: unknown[]) => void;
@@ -275,7 +277,7 @@ export function startInboundPairedDeviceAcceptor(
         }
         if (!peer && frame.type === "revoke") {
           // 撤销不需要会话：对端用配对时记录的设备私钥签名，验签通过即删除其记录。
-          const removed = await handleIncomingRevoke(frame);
+          const removed = await handleIncomingRevoke(frame, dependencies.onPeerRevoked);
           socket.write(encodeFrame({ type: "revoke-result", removed }));
           socket.end();
           return;

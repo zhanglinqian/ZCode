@@ -581,6 +581,24 @@ hello 已接收但连接尚未返回给 owner 的阶段，流仍可能关闭（�
 重试。`onClose` 只通知已发布连接的 owner，不为尚未发布的失败尝试另起一条重连循环。
 关闭时及时释放握手计时器；消费者注册与缓存交付完成后，再确认流存活并发布连接。
 
+### 7.3.5 配对撤销传播（Main → 本机 Window Host，2026-12-31）
+
+Main 是配对目录的唯一写入方。三条撤销路径都必须在本地记录删除落盘后，把失效传播到**本机存活的 Window Host**：
+
+- 设置页 `RemovePairedDevice`（本地移除）；
+- Main 中继客户端收到的远端 `revoked`；
+- 本机入站 acceptor 收到的、已通过验签的 LAN `revoke` 帧。
+
+规则与不变量：
+
+- **只通知本机 Window Host**：入口经 `getLocalHostProcesses` 注入 `windowHostProcessMap.values()`，不广播给其它设备、手机或远控连接。
+- **先使配对目录失效，再通知**：先删除凭据中的配对记录（admission 唯一事实源失效），再发 typed process 消息，避免「先关连接、后删记录」之间的重连窗口。Main 作为客户端移除时，向中继发 `revoke` 也放在本机记录删除之后。
+- **消息与确认**：Main → Host 发送 `HostMessageTypes.PairedDeviceRevoked`，载荷为 `{ requestId, deviceId, pairedAt }`；`pairedAt` 是被删除配对记录的代次标识。Host 处理完后回 `HostResponseTypes.PairedDeviceRevokedResult { requestId, deviceId, closed }`，按 `requestId` 与 `deviceId` 关联；Main 并发等待所有存活本机 Host 的确认（有界超时，Host 退出或超时只记日志，不阻塞本机撤销完成）。
+- **Host 先 reload 再关闭**：Host 收到通知后先 `createPairedDeviceStore().reload()` 丢弃进程缓存，再调用唯一入口 `closeHostPairedDevice` 关闭该 peer 的 ordinary P2P owner（`hostP2P.closePeer`）。Host 自己的 `RelayClient` 的 `onRevoked` 也复用同一入口，直接收到中继撤销时同样清理。
+- **代次隔离**：Host 处理带 `pairedAt` 的撤销时比较当前配对记录。若同一 `deviceId` 已有 `pairedAt` 不同的新记录（已重新配对），说明事件属于旧一代，忽略关闭并回 `closed:false`，不得关闭新配对的一代；否则关闭并回 `closed:true`。
+- **范围**：本阶段只关闭 ordinary `hostP2P.closePeer`。release-upload 的 association、在途 CONNECT、negotiation 与 run descriptor 关闭属于后续 release 模块适配点，接入同一 invalidation 入口时补充，当前不创建占位实现。
+- **其它配对行为不变**：acceptor 入站接入/替换/断开、中继流关闭、普通 LAN/relay 连接生命周期与既有重试策略保持原状。
+
 ## 7.4 验证入口（`__testActions`）
 
 配对设备的运行时验证与 E2E 需要**从渲染层直接调到对端服务**。`window.__testActions` 在构建期开关 `VITE_ZCODE_E2E_STORE_BRIDGE=1` 下注册（production 包默认不注册），在其中提供：

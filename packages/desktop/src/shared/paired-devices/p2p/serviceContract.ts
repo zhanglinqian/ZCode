@@ -4,8 +4,10 @@ import type {
   PairedDeviceP2PSignalSigningFields,
   RelayErrorCode,
   RelayServerMessage,
+  ReleaseUploadSignal,
 } from "@zcode/shared/paired-devices";
 import type { PairedDeviceP2pByteStream } from "./byteStream.js";
+import type { RTCDataChannel, RTCPeerConnection } from "werift";
 
 export type PairedDeviceP2pSignalMessage = Extract<RelayServerMessage, { type: "p2p-signal" }>;
 export type PairedDeviceP2pOutboundSignalFields = Omit<
@@ -24,7 +26,19 @@ export interface PairedDeviceP2pConnection {
   markAuthenticated(): void;
 }
 
+export interface PairedDeviceP2pReleaseAdapter {
+  resolveSourceIPv4(): Promise<string>;
+  authorizeInit(message: ReleaseUploadSignal): boolean;
+  verifySignal(message: ReleaseUploadSignal, peer: PairedDeviceP2pPeerRecord): boolean;
+  createStream(
+    channel: RTCDataChannel,
+    peerConnection: RTCPeerConnection,
+    onClose: () => void,
+  ): PairedDeviceP2pByteStream;
+}
+
 export interface PairedDeviceP2pServiceDependencies {
+  release?: PairedDeviceP2pReleaseAdapter;
   role: "host" | "main";
   pairedDeviceProductId: PairedDeviceProductId;
   relayProductId: string;
@@ -51,7 +65,9 @@ export interface PairedDeviceP2pService {
     signal?: AbortSignal,
   ): Promise<PairedDeviceP2pConnection>;
   /** Queue a relay signal into the single owner for this negotiation generation. */
-  handleSignal(message: PairedDeviceP2pSignalMessage): void;
+  handleSignal(message: PairedDeviceP2pSignalMessage | ReleaseUploadSignal): void;
+  /** Close only the current association owned by this instance for the revoked peer. */
+  closePeer(peerDeviceId: PairedDeviceId): void;
   /** Wake the matching attempt when relay rejects an unsupported or invalid signal. */
   handleError(negotiationId: string, code: RelayErrorCode): void;
   /** Close all in-flight and established peer connections; idempotent. */

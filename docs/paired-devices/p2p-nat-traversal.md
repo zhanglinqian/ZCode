@@ -75,6 +75,25 @@ Initiator Host / Android            Relay (signalling only)             Target D
 - Never log SDP, ICE passwords/candidates/IPs, signaling ciphertext, signatures, nonces or key material. Log only peer IDs under existing policy, negotiation state/reason, transport `p2p|relay|lan`, durations and bounded counters.
 - Session byte observation is owned by the initiating/controller connection owner, once per physical connection instance. Count authenticated session data bytes at the common application-frame boundary: outgoing bytes after the transport write accepts the frame and before session encryption; incoming bytes after session decryption and before delivery to the RPC/WebView stream. Keep `sentBytes` and `receivedBytes` separate; do not add counters from both endpoints. This is logical session data, not wire bytes or proof of peer receipt. Exclude handshake, probe/probe-ack, control-only frames, P2P signaling and STUN. Emit a bounded cumulative snapshot every hour while the session is alive (`trigger=interval`) and one final summary when the connection closes (`trigger=close`); all entries for the same `connectionId` are cumulative since session start, not additive samples. Counters are memory-only and are not projected to UI or persisted. Log P2P attempt outcome and elapsed time with a bounded reason code; unknown platform error text maps to `connectivityFailure`. Do not log payload content, file names, candidate addresses, SDP, ICE credentials or raw platform error text.
 
+### 4.1 焚诀发布上传（待实现）
+
+使用现有 RelayClient 与 P2P 建链，新增独立 `release-upload` 用途。普通 v1 消息、签名和会话 owner 行为保持兼容。发布上传的两类消息在客户端发送、relay 转发两端都使用同一严格 envelope，relay 以认证连接核对 `sourceDeviceId`、`role`、`relayProductId`，终端用当前配对记录验证 `applicationProductId`、签名与授权。
+
+| 消息 `type` | 固定版本与字段 |
+| --- | --- |
+| `release-upload-capability` | `version: 1`、`purpose: release-upload`、`requestId`、`sourceDeviceId`、`targetDeviceId`、`role`、`relayProductId`、`applicationProductId`、`nonce`、`issuedAt`、`expiresAt`、`kind: request\|ack\|reject`、`signature`。仅 reject 必填 `reason`。 |
+| `release-upload-signal` | `transcriptVersion: 2`、`purpose: release-upload`、`sourceDeviceId`、`targetDeviceId`、`role`、`relayProductId`、`applicationProductId`、`negotiationId`、`nonce`、`kind`、`sequence`、`issuedAt`、`expiresAt`、`payload`、`signature`。信令时间、大小及方向沿用普通 P2P 限制。 |
+
+签名载荷为 UTF-8 文本，字段以 LF 连接，不额外在末尾追加分隔符。Capability 字段顺序为 `zcode-paired-release-upload-capability/v1,requestId,sourceDeviceId,targetDeviceId,role,relayProductId,applicationProductId,purpose,nonce,issuedAt,expiresAt,kind,reason`，request/ack 最后一字段为空。Signal 顺序为 `zcode-paired-p2p-signal/v2,sourceDeviceId,targetDeviceId,role,relayProductId,applicationProductId,purpose,negotiationId,nonce,kind,sequence,issuedAt,expiresAt,payload`。`requestId` 与 `negotiationId` 为 UUID，nonce 为 32 字节标准 Base64，产品标识限 `[a-z0-9-]{1,40}`；其余字段沿用普通 P2P 当前验证。Capability 过期上限 30 秒，响应交换 source/target 和 role，保留 requestId、nonce、产品与 expiresAt；拒绝原因为 `unsupported`、`not-paired`、`controller`、`key-mismatch`、`product-mismatch`、`role-mismatch`、`expired`、`replay`、`policy-denied`、`signature-invalid`。Go 与 TypeScript 使用同一份 golden vector。
+
+Host 向当前配对的目标 Main 发 request，Main 核对当前配对记录、签名和非 controller 桌面角色，且本机启用发布上传时才签名 ack。只允许与已接受 capability 同一对端、连接代次及 nonce 的信令，一次 capability 只发起一个协商。relay 按 requestId 关联能力错误，按 negotiationId 关联信令错误；配对关系、方向、时效、速率和重放检查仍在 relay 边界，端点独立验证。首次合法 capability 仅在收到同 requestId 的 legacy `PROTOCOL` / `unknown message type` 时按旧 relay 回退。目标无响应属于兼容等待超时，明确 `unsupported` 或纯连接性故障允许固定 WireGuard mTLS 回退。其它协议、认证、签名或授权失败终止；取消优先于回退。
+
+上传模块持有独立 association、CONNECT 和租约，按 peer 与用途隔离。Main 和 Host 的配对撤销关闭对应连接及租约，迟到事件只作用于自身连接代次。归属、固定 upstream、队列上限及运行态验收见[发布器迁移与 P2P 上传提速方案](../../documents/方案设计/焚诀发布器迁移与P2P上传提速方案.md)。
+
+上传建链前，`release-upload` 从配置网卡枚举唯一非 internal IPv4 源地址，并在 250 ms 预算内通过 `verifyReleaseUploadPhysicalSource(interfaceName, sourceAddress, signal)` 核实该地址属于该网卡且网卡为物理接口；未提供唯一地址或无法证明时拒绝建链。平台判定：Linux 要求安全网卡名、`/sys/class/net/<dev>/device` 存在，且 Node `networkInterfaces` 中该网卡持有该地址；macOS 要求 `en\d+`、地址归属一致，且 `/usr/sbin/networksetup -listallhardwareports` 将该设备列为非 Bridge/VLAN/VPN/虚拟硬件端口；Windows 调用只读原生 helper（源码位于 `services/release-publisher/production/cmd/fenjue-route-helper`；exe 由 `FENJUE_RELEASE_UPLOAD_ROUTE_HELPER` 以绝对路径显式指定，相对路径、缺失或失败即拒绝），通过 IP Helper API 将连接别名解析为 LUID/ifIndex，用 `GetIfEntry2Ex` 验证 `HardwareInterface`、非 filter、已连接、Ethernet/Wi-Fi 等物理属性，用 `GetUnicastIpAddressTable` 确认源地址（preferred）属于该接口，并用 `GetBestRoute2` 按源/目的地址校验路由接口与源地址一致且非 loopback。
+
+建立后 `verifyReleaseUploadPlatformRoute` 在每次 250 ms 采样先拒绝 remoteAddress 属于本机任一接口地址的候选（含同机回环/自身地址，防止系统路由至 loopback），再按平台验证实际 OS 出口；Windows 复用同一 helper 的 `GetBestRoute2` 与物理属性检查。单次查询沿用 250 ms 预算，连续两个周期（≤500 ms）取不到结果或查询失败即 fail closed；不缓存上一次结果冒充当前路由。helper 只读、无状态，只输出 `ok`/`reject`，不打印接口名、地址或原始错误；普通配对调用保持默认行为。若 ROG-9 实测无法在预算内稳定完成查询或无法给出硬延迟上限，Windows 测试链路保持关闭（fail closed）。
+
 ## 5. Threat model
 
 | Threat | Required response |
@@ -94,7 +113,7 @@ Initiator Host / Android            Relay (signalling only)             Target D
 - New transport display value `p2p` appears only after authenticated device-session hello succeeds; it is runtime projection only, not saved device configuration or identity.
 - New client → old target: target Main does not advertise `p2p-v1`; client skips ICE and uses the existing relay. Old clients continue LAN→relay unchanged.
 - New target → old initiator: no P2P capability is advertised by the old initiator; the target continues existing acceptor/relay behavior.
-- Removing or re-pairing a device cancels active negotiation; same deviceId with a replaced pairing record is a new authorization generation and cannot inherit the old attempt.
+- Removing or re-pairing a device cancels active negotiation; same deviceId with a replaced pairing record is a new authorization generation and cannot inherit the old attempt. The Desktop negotiation owner checks cancellation after resolving the STUN configuration and before allocating a PeerConnection, including when the device is revoked during configuration lookup.
 - Desktop continues `desktop-continuous`; Android continues `web-remote-replayable`. No queue, snapshot, task owner or RPC semantics change.
 
 ## 7. Verification matrix
@@ -111,6 +130,7 @@ Initiator Host / Android            Relay (signalling only)             Target D
 | Mixed versions | Old peers continue LAN/relay and never receive unsupported P2P control frames. |
 | Real public NAT | Two independent networks record ICE selected pair and relay fallback. Unit/local E2E is not claimed as public NAT proof. |
 | Session byte observation | Initiating owner logs a cumulative snapshot every hour while the session is alive (`trigger=interval`) and one final close summary (`trigger=close`) per physical connection instance with transport, sent/received session data bytes and duration; a transport switch creates a separate connectionId and summary; entries for the same connectionId are cumulative, not additive; no peer-side double counting or sensitive ICE/payload fields. |
+| Windows release-upload physical route helper | ROG-9 冷启动与连续查询均在 250 ms 单次预算内（记录 p50/p95/max）；错误接口、错误源地址、远端为本机任一接口地址、VPN/虚拟/loopback 接口以及缺失/超时 helper 均拒绝；连续两个周期缺样按 ≤500 ms 关闭；未测得预算内硬上限时保持 Windows fast path 关闭。 |
 
 ## 8. Dependency and deployment boundary
 

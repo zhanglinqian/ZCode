@@ -1,0 +1,43 @@
+{
+  "publicKey": "MCowBQYDK2VwAyEAUrTC/sZbtruPErcK0Ae63F39QkwWaJRoSsARLDn+CNM=",
+  "capability": {
+    "message": {
+      "sourceDeviceId": "00112233445566778899aabbccddeeff",
+      "targetDeviceId": "ffeeddccbbaa99887766554433221100",
+      "role": "host",
+      "relayProductId": "zcode",
+      "applicationProductId": "fenjue",
+      "purpose": "release-upload",
+      "nonce": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ=",
+      "issuedAt": 1798290000000,
+      "expiresAt": 1798290030000,
+      "type": "release-upload-capability",
+      "version": 1,
+      "requestId": "87f0c157-7274-4610-a0cd-8202cacd7506",
+      "kind": "request",
+      "signature": "cDVQAguEnDuMj608kHVSrvetEdRzLaupcrfiryXHu0K0xXoC1a42JleDxrQ4/DcYsOUljI/R7a3K7c6ylLSFBg=="
+    },
+    "signingPayload": "zcode-paired-release-upload-capability/v1\n87f0c157-7274-4610-a0cd-8202cacd7506\n00112233445566778899aabbccddeeff\nffeeddccbbaa99887766554433221100\nhost\nzcode\nfenjue\nrelease-upload\nBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ=\n1798290000000\n1798290030000\nrequest\n"
+  },
+  "signal": {
+    "message": {
+      "sourceDeviceId": "00112233445566778899aabbccddeeff",
+      "targetDeviceId": "ffeeddccbbaa99887766554433221100",
+      "role": "host",
+      "relayProductId": "zcode",
+      "applicationProductId": "fenjue",
+      "purpose": "release-upload",
+      "nonce": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ=",
+      "issuedAt": 1798290000000,
+      "expiresAt": 1798290030000,
+      "type": "release-upload-signal",
+      "transcriptVersion": 2,
+      "negotiationId": "123e4567-e89b-42d3-a456-426614174000",
+      "kind": "init",
+      "sequence": 0,
+      "payload": "b3BhcXVlLXAycC1pbml0",
+      "signature": "+4Mwr94WTqic5I2uA71SKzO9MaC+w3giw1tQGHkyLjH/TChadd3KhcKRwdkCnxcHBmVmVTj9ko1JnHzXy7m4CA=="
+    },
+    "signingPayload": "zcode-paired-p2p-signal/v2\n00112233445566778899aabbccddeeff\nffeeddccbbaa99887766554433221100\nhost\nzcode\nfenjue\nrelease-upload\n123e4567-e89b-42d3-a456-426614174000\nBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ=\ninit\n0\n1798290000000\n1798290030000\nb3BhcXVlLXAycC1pbml0"
+  }
+}

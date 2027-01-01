@@ -53,6 +53,7 @@ import {
   PairedDeviceP2pError,
   type PairedDeviceP2pService,
 } from "../shared/paired-devices/p2p/index.js";
+import { createHostReleaseUpload } from "../shared/paired-devices/release-upload/index.js";
 
 const HANDSHAKE_TIMEOUT_MS = 15_000;
 /** 局域网直连的建连时限：对端不在同一网段时很快失败，然后回退到中继。 */
@@ -136,6 +137,7 @@ async function getHostRelayClient(): Promise<RelayClient> {
   if (hostRelay?.url !== url) {
     hostP2P?.dispose();
     hostP2P = undefined;
+    hostReleaseUpload.resetRelay();
     hostRelay?.client.stop();
     const client = createRelayClient({
       url,
@@ -143,8 +145,22 @@ async function getHostRelayClient(): Promise<RelayClient> {
       role: "host",
       identity: getOrCreateDeviceIdentity,
       logger: hostRelayLogger,
+      onReleaseUploadCapability: (message) => hostReleaseUpload.handleCapability(message),
+      onReleaseUploadSignal: (message) => hostReleaseUpload.handleSignal(message),
+      onReleaseUploadError: (error) => hostReleaseUpload.handleError(error),
+      onOffline: () => hostReleaseUpload.resetRelay(),
       onP2PSignal: (message) => hostP2P?.handleSignal(message),
       onP2PError: (negotiationId, code) => hostP2P?.handleError(negotiationId, code),
+      onRevoked: (byDeviceId) => {
+        // Host 自己的中继连接收到 revoked 时与 Main 的撤销通知复用同一关闭入口（docs/paired-devices §7.3.5）。
+        void closeHostPairedDevice(byDeviceId).catch((error: unknown) => {
+          hostRelayLogger.warn(
+            `failed to apply remote revoked device=${byDeviceId}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        });
+      },
     });
     client.start();
     hostRelay = { url, client };
@@ -152,6 +168,58 @@ async function getHostRelayClient(): Promise<RelayClient> {
   await hostRelay.client.whenOnline();
   return hostRelay.client;
 }
+
+/**
+ * Host 侧配对撤销的唯一入口：先 reload 配对目录使进程缓存失效，再关闭该 peer 的 ordinary P2P owner。
+ * 传入 revokedPairedAt 时按配对记录代次隔离：同一 peer 已重新配对（当前记录 pairedAt 不同）则忽略，
+ * 迟到的旧代撤销不得关闭新一代 owner。返回 false 表示未应用，true 表示已应用。
+ * release-upload owner/CONNECT/descriptor 的关闭后续接入同一入口，本阶段不创建占位实现。
+ */
+export async function closeHostPairedDevice(
+  deviceId: PairedDeviceId,
+  revokedPairedAt?: number,
+): Promise<boolean> {
+  let current: PairedDeviceRecord | undefined;
+  try {
+    const records = await createPairedDeviceStore().reload();
+    current = records.find((record) => record.deviceId === deviceId);
+  } catch (error) {
+    hostRelayLogger.warn(
+      `failed to reload paired device store before closing device=${deviceId}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+  if (
+    revokedPairedAt !== undefined &&
+    current &&
+    current.pairedAt !== revokedPairedAt
+  ) {
+    // 目录里已有重新配对的新一代记录：迟到的旧代撤销不得关闭新 owner。
+    return false;
+  }
+  hostP2P?.closePeer(deviceId);
+  await hostReleaseUpload.revokePeer(deviceId);
+  return true;
+}
+
+const hostReleaseUpload = createHostReleaseUpload({
+  pairedDeviceProductId: ZCODE_PRODUCT_ID,
+  getRelayUrl: getPairedDeviceRelayUrl,
+  getRelay: getHostRelayClient,
+  getIdentity: getOrCreateDeviceIdentity,
+  verifyPeerSignature: verifyDeviceMessage,
+  warn: hostRelayLogger.warn,
+  async resolvePeer(deviceId) {
+    return (await createPairedDeviceStore().reload()).find((record) => record.deviceId === deviceId);
+  },
+  getStunUrls(url) {
+    const stunUrl = createSelfHostedStunUrl(url);
+    return stunUrl ? [stunUrl] : [];
+  },
+});
+export const mountHostReleaseUpload = hostReleaseUpload.mount;
+export const disposeHostReleaseUpload = hostReleaseUpload.dispose;
 
 async function getHostP2PService(
   identity: Awaited<ReturnType<typeof getOrCreateDeviceIdentity>>,

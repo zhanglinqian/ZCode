@@ -213,7 +213,10 @@ import { bindBotGroupTaskScope } from "./botGroupTaskScope.js";
 import { createWindowHostAttachmentRegistry } from "./windowHostAttachmentRegistry.js";
 import { createPairedDeviceAttachmentServer } from "./pairedDeviceWorkspaceIdentity.js";
 import {
+  closeHostPairedDevice,
   connectPairedDevice,
+  disposeHostReleaseUpload,
+  mountHostReleaseUpload,
   isPermanentPairedDeviceConnectError,
   probePairedDeviceTransport,
   type PairedDeviceTransportProbeResult,
@@ -3721,6 +3724,7 @@ async function disposeHostResources(reason: string): Promise<HostShutdownResult>
     hostSelfResourceTelemetry.stop();
     disposeLocalResourceTelemetry();
     disposeAttachedServicePorts();
+    void disposeHostReleaseUpload().catch(() => logger.warn("release upload control cleanup failed"));
     windowHostControllerRuntime.dispose();
     for (const key of Array.from(cronRunSubscriptions.keys())) {
       disposeCronRunSubscription(key);
@@ -4342,6 +4346,24 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
     return;
   }
 
+  if (msg.type === HostMessageTypes.PairedDeviceRevoked) {
+    const { requestId, deviceId, pairedAt } = msg;
+    void closeHostPairedDevice(deviceId, pairedAt)
+      .catch((error: unknown) => {
+        logger.warn("[paired-devices] failed to apply paired device revocation", error);
+        return false;
+      })
+      .then((closed) => {
+        parentPort?.postMessage({
+          type: HostResponseTypes.PairedDeviceRevokedResult,
+          requestId,
+          deviceId,
+          closed,
+        });
+      });
+    return;
+  }
+
   if (msg.type === HostMessageTypes.BrowserExtensionBackendsChanged) {
     browserExtensionBackends = msg.browsers;
     return;
@@ -4877,6 +4899,7 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
       databaseStartup.coordinator.publish();
       return;
     }
+    mountHostReleaseUpload();
     let basePortClosed = false;
     port.once("close", () => {
       basePortClosed = true;
