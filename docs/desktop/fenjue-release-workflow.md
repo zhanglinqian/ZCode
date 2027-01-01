@@ -6,7 +6,7 @@
 
 - **打包/发布默认通过 ZCode 保存工作流 `fenjue-release` 执行**：`.zcode/workflows/fenjue-release.dwf.ts`（参数 `platforms=all` 或逗号分隔 `macos,windows,linux,android`；`channel=preview|stable`；`publish=true|false`）。每次运行都会附带构建并验包 Source Server 制品；发布时还会将其封存到版本目录，不生成 current 入口。工作流按本文六阶段编排，子代理照本文各阶段执行。
 - 只有工作流不可用、运行失败，或用户明确要求手工时，才按本文手工分阶段执行，并在汇报里说明原因。
-- 工作流唯一不做的前置是升版本号（根 `package.json` 与 `apps/fenjue-mobile/pubspec.yaml`）。**提交、合并 `main`、推送 `origin/main` 由工作流阶段 0 完成**：有未提交改动就按 Conventional Commits 提交，不在 `main` 就切过去合并，再推送；合并冲突、推送被拒、改动里出现凭据类文件时停下交还用户，不自动解决、不强推。
+- 工作流唯一不做的前置是升版本号（根 `package.json` 与 `apps/fenjue-mobile/pubspec.yaml`）。**提交、合并 `main`、推送 `origin/main` 由工作流阶段 0 完成**：有未提交改动就按 Conventional Commits 提交，不在 `main` 就切过去合并，随后抓取并合入 `origin/main`，核对发布版本后再推送；合并冲突、推送被拒、改动里出现凭据类文件时停下交还用户，不自动解决、不强推。
 - 若版本变更了 npm 依赖（`package.json` / `pnpm-lock.yaml`），远程构建机（ROG-9 / WSL）构建前必须先 `pnpm install --frozen-lockfile`（见阶段 2 各平台步骤）；`pnpm bundle:desktop` 不会自动安装依赖。
 
 ## 主控设备与角色路由（2026-12-28 通用化）
@@ -81,12 +81,13 @@
 
 四端统一从已推送的 `main` 构建。本阶段由工作流以 `git` 确定性执行（按 exit code 判定），不交给子代理，避免子代理自行决定提交内容。
 
-1. 读取主设备工作区状态。改动里若有凭据类文件（`.env*`、`*.p12/pfx/jks/keystore`、`*.pem`、`*.key`、`secrets/`、`credentials/`、`local.properties`、`.fenjue-release`、文件名含 password/secret）→ 立即停下列出清单，**不提交**。
+1. 读取主设备工作区状态。若已有未完成的合并，先由用户处理。改动里若有凭据类文件（`.env*`、`*.p12/pfx/jks/keystore`、`*.pem`、`*.key`、`secrets/`、`credentials/`、`local.properties`、`.fenjue-release`、文件名含 password/secret）→ 立即停下列出清单，**不提交**。
 2. 有其余改动则提交：`git add -A` → `git commit -F build/fenjue-releases/commit-message.txt`。提交说明按改动内容生成 Conventional Commits 前缀与中文描述（首行 ≤ 50 字符），正文列出改动文件；不跳过 git 钩子，不加 co-author footer。
 3. 当前不在 `main`：`git switch main` → `git merge --no-ff --no-edit <原分支>`。合并冲突 → 停在冲突现场交还用户，不 abort、不自动解决。
-4. `git push origin main`。被拒（远端有新提交）→ 停下报告，**不强推、不自动 rebase**。
-5. 复核：工作区干净、分支为 `main`；此时 `HEAD` 即四端 pinned SHA。
-6. 工作流不改版本号。升版本号仍在开跑前由用户完成。
+4. 在主控执行 `git fetch origin main`，把本次抓取的 `FETCH_HEAD` 以 `git merge --ff --no-edit` 合入本地 `main`。本地仅落后时快进，双方各有提交时合并，已包含远端时继续。合并冲突停在现场，其他抓取或合并失败也停止。
+5. 核对合并提交上的桌面版本及所选 Android 版本与启动时一致，再执行 `git push origin main`。推送失败时保留 Git 报错及本地提交。
+6. 复核本地 `main` 干净，且推送后的远端 `refs/heads/main` 仍等于本轮推送提交的完整 SHA。此 SHA 是四端 pinned SHA。构建机按阶段 1 只做快进。
+7. 工作流不改版本号。升版本号仍在开跑前由用户完成。
 
 ## 阶段 1：对齐四端源码并预检
 
