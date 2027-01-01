@@ -436,6 +436,7 @@ export function createPairedDeviceService(
             role: "main", pairedDeviceProductId: ZCODE_PRODUCT_ID, relay: client,
             getIdentity: getOrCreateDeviceIdentity, verifyPeerSignature: verifyDeviceMessage,
             interfaceName, receiveUploads: true,
+            enableSctpGapAckDelay: process.env.FENJUE_RELEASE_UPLOAD_SCTP_GAP_ACK === "1",
             async resolvePeer(deviceId) {
               return (await pairedDeviceStore.reload()).find((record) => record.deviceId === deviceId);
             },

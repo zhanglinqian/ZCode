@@ -153,7 +153,8 @@
       "@aiden0z/pptx-renderer@1.2.4": "patches/@aiden0z__pptx-renderer@1.2.4.patch",
       "@extend-ai/react-xlsx@0.16.0": "patches/@extend-ai__react-xlsx@0.16.0.patch",
       "@radix-ui/react-menu@2.1.16": "patches/@radix-ui__react-menu@2.1.16.patch",
-      "chokidar@4.0.3": "patches/chokidar@4.0.3.patch"
+      "chokidar@4.0.3": "patches/chokidar@4.0.3.patch",
+      "werift@0.29.4": "patches/werift@0.29.4.patch"
     }
   },
   "zcodeCompatibility": {

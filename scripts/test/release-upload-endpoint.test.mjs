@@ -148,6 +148,7 @@ function createEndpointOptions(role, ownDevice, peerRecord, peerEndpoint, interf
     }),
     interfaceName,
     receiveUploads: true,
+    enableSctpGapAckDelay: role === "main",
     // 同机回归隔离 OS 物理网卡和路由探测，保留真实 ICE socket 绑定及候选检查。
     verifyPhysicalSource: async (name, source) =>
       name === interfaceName && networkInterfaces()[name]?.some(({ address }) => address === source),
