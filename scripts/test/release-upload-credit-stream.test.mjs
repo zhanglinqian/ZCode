@@ -117,6 +117,24 @@ test(
   },
 );
 
+test("destroy emits terminal close once after onClosed and rejects late frames", () => {
+  const channel = rawChannel();
+  const events = [];
+  const data = [];
+  const stream = createReleaseUploadCreditStream(channel, () => events.push("onClosed"));
+  stream.on("close", () => events.push("close"));
+  stream.on("data", (chunk) => data.push(chunk));
+  channel.onMessage.emit(Buffer.of(0, 1));
+  stream.destroy();
+  stream.destroy();
+  channel.onMessage.emit(Buffer.of(0, 2));
+  assert.deepEqual(events, ["onClosed", "close"]);
+  assert.deepEqual(data, [Buffer.of(1)]);
+  assert.equal(stream.destroyed, true);
+  assert.equal(channel.readyState, "closed");
+  assert.equal(channel.onMessage.listeners.size, 0);
+});
+
 test("default handshake buffers at most one window before delivery and rejects inbound excess", async () => {
   const channel = rawChannel();
   const stream = createReleaseUploadCreditStream(channel);

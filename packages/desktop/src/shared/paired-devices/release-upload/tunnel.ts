@@ -26,19 +26,41 @@ export function openReleasePublisherSocket(signal: AbortSignal): Promise<Socket>
   });
 }
 
+/** 隧道终态字节快照：两字段分别对应发送端与接收端的上传口径。 */
+export interface ReleaseUploadTunnelStats {
+  /** 本地 socket/head 成功提交到 credit stream 的字节数（发送端上传口径）。 */
+  submittedBytes: number;
+  /** 从 credit stream 接收并成功写入 upstream socket 的字节数（接收端上传口径）。 */
+  writtenBytes: number;
+}
+
 export function attachReleaseUploadTunnel(
   socket: Duplex,
   stream: ReleaseUploadCreditStream,
   head: Buffer,
   onFailure: (error: Error) => void,
+  onClose?: (stats: ReleaseUploadTunnelStats) => void,
 ): void {
   let pending: Buffer | undefined;
   const incoming: Buffer[] = [];
   let incomingBytes = 0;
   let consumed = 0;
+  let submittedBytes = 0;
+  let writtenBytes = 0;
   let closed = false;
+  let notified = false;
   const idle = setTimeout(() => close(new Error("release-upload.tunnelIdle")), IDLE_TIMEOUT_MS);
   idle.unref();
+
+  function notifyTerminal(): void {
+    if (notified) return;
+    notified = true;
+    try {
+      onClose?.({ submittedBytes, writtenBytes });
+    } catch {
+      // 遥测回调异常不能阻断隧道资源回收。
+    }
+  }
 
   function close(error?: Error): void {
     if (closed) return;
@@ -48,9 +70,14 @@ export function attachReleaseUploadTunnel(
     socket.off("drain", drain);
     stream.off("credit", flush);
     stream.off("data", receive);
-    if (error) onFailure(error);
-    socket.destroy();
-    stream.destroy();
+    try {
+      if (error) onFailure(error);
+    } finally {
+      // 先触发 stream/socket 关闭（含 association 收尾），再在终态快照上通知一次。
+      socket.destroy();
+      stream.destroy();
+      notifyTerminal();
+    }
   }
 
   function grant(): void {
@@ -73,6 +100,7 @@ export function attachReleaseUploadTunnel(
           close(error);
           return;
         }
+        writtenBytes += data.length;
         consumed += data.length;
         grant();
         writeIncoming();
@@ -99,6 +127,7 @@ export function attachReleaseUploadTunnel(
   function flush(): void {
     if (closed || !pending) return;
     if (!stream.tryWrite(pending)) return;
+    submittedBytes += pending.length;
     pending = undefined;
     idle.refresh();
     socket.resume();
@@ -110,7 +139,10 @@ export function attachReleaseUploadTunnel(
       close(new Error("release-upload.socketReadOverflow"));
       return;
     }
-    if (stream.tryWrite(data)) {
+    const accepted = stream.tryWrite(data);
+    if (closed) return;
+    if (accepted) {
+      submittedBytes += data.length;
       idle.refresh();
       return;
     }
@@ -126,6 +158,14 @@ export function attachReleaseUploadTunnel(
   stream.once("close", () => close(new Error("release-upload.dataChannelClosed")));
   stream.on("credit", flush);
   stream.on("data", receive);
+  if (stream.destroyed) {
+    close(new Error("release-upload.dataChannelClosed"));
+    return;
+  }
+  if (socket.destroyed) {
+    close(new Error("release-upload.tunnelClosed"));
+    return;
+  }
   if (head.length) send(head);
   if (!closed) socket.on("data", send);
   if (!closed && !pending) socket.resume();

@@ -387,3 +387,11 @@ a.13 发布后 Windows/Linux 上传仍约 0.40 MiB/s（各仅 1 次换租约续�
 - `peer.ts`：读 `FENJUE_RELEASE_UPLOAD_SCTP_GAP_ACK_MS/_TSNS`（上限 120/4096），遥测写 stderr 与 `--base/upload-stats.jsonl`。单测 `release-upload-sctp-gap-ack.test.mjs` 扩至 28 用例全过；typecheck / lint 通过。
 
 **真实链路 A/B 探针结果（如实记录：结论为「不可判定」，未据此改默认值）**：以 esbuild 打包裸 DataChannel 探针（WSL 发送端 ↔ 行渊接收端，64 MiB，公网 srflx 路径）跑了 5/128、120/4096、关闭三组共 7 轮。凌晨该公网路径质量极差：所有轮次（含 gap-ack 关闭组）均在接收 3.7–20 MiB 后进入发送端 cwnd≈3480 字节冻结、rtx=0 的准停滞，TXPROG 显示发送端把最多 52 MiB 塞进 DataChannel 缓冲而 SCTP 以 KB/s 排空；部分轮次接收端 ICE 直接 failed。关闭组停滞最早，说明该停滞独立于 gap-ack 补丁；但该失败形态（硬冻结）与生产形态（稳定 0.40 MiB/s + 换租约）不同，探针不能代表生产行为，放宽预算的收益无法在当前路径上验证。**生产默认维持 5/128**；下一轮真实发布将首次产出双端 `upload-stats` 遥测，届时据 `gapsExpired` 占比与 cwnd 采样决定是否对行渊接收端设 120/4096 环境变量。探针进程与远端临时文件已清理。
+
+## 16. a.14 故障后的恢复与提速验收
+
+Linux 在家庭公网地址变化前已慢至约 0.10 MiB/s。正向采样观察到约 33% 乱序，反向约 2% DTLS 记录在两端对照中缺失；这些证据尚不足以归因每一次 SCTP 减窗。换 IP 后 SSH 中断，行渊三条旧信令连接长期半开，publisher 保留 Linux 116 MiB 已确认进度。信令保活、受管发布恢复分别遵循 [配对规格](../../docs/paired-devices/README.md) 与 [发布工作流](../../docs/desktop/fenjue-release-workflow.md)。旧版 peer 后台续传时，同一文件两个租约的隧道均速分别约 0.16 和 1.52 MiB/s，拥塞窗口上限分别为 27,868 和 134,209 字节。publisher 确认 4 个文件全部完成，Linux 封存标记返回 200，Source Server 封存标记仍为 404，Linux 预览入口仍为 a.13。此为同一配置的两条实网连接，不作为任何调参方案的对照结果。
+
+SCTP 计数仅归属当前 association。每个已开启的等待窗口结束时恰好归入一项：按时补齐 `gapsFilled`、期限后补齐 `gapsLateFilled`、期限已过且未补齐 `gapsExpired`、提前走原生反馈 `gapsNative` 或关闭 `gapsClosed`。快速重传和 RTO 单独计数。计数不参与 SACK 调度、重传决策或拥塞控制，缺省预算仍为 5 ms / 128 TSN。提速试验按 §4 门禁，使用隔离的完整 CONNECT/mTLS 链路，固定文件与发送方向，交错运行，每组至少五轮，以确认字节、摘要、重连和总耗时判断。知识库有界重排只在隔离试验中评估，须验证真实丢包、重复、32 位回绕、关闭与资源上限。
+
+本机 CONNECT → P2P → mTLS sink 冒烟采用同一 4 MiB 明文，以 `5/128` 和 `120/4096` 交错各跑 5 轮。10 轮均通过双向字节对账和双端证书验证，每轮 Host 与 Main 都记录了 4,202,671 隧道字节和同一协商 ID。两组 Main 隧道耗时中位数分别约 402 ms、409 ms。本机无公网乱序，结果只验功能与遥测口径。现有 WSL→行渊公网脚本指向生产 publisher，独立公网对照与有界重排收益仍待验证。

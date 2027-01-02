@@ -306,7 +306,7 @@ candidate 应含 `fenjue-mobile-<name>-<code>.apk`、`.apk.sha256`、`latest.jso
 
 ### 执行端 supervisor 与 Windows runner 合同
 
-一个平台入队后，工作流只启动一次 `scripts/fenjue-release-supervisor.mjs`。Mac/WSL 在子进程组内运行既有 Unix wrapper；Windows 通过 `scripts/fenjue-release-windows-runner.ps1` 在 Job Object 内运行既有 `release-win.ps1`。Android 和 Source Server 各用一次受管 shell 串行执行 `mkdir`、`stage`、`upload`、`seal`，首个失败码终止后续步骤。
+一个平台入队后，工作流启动 `scripts/fenjue-release-supervisor.mjs`。Mac 在子进程组内运行既有 Unix wrapper；Windows 通过 `scripts/fenjue-release-windows-runner.ps1` 在 Job Object 内运行既有 `release-win.ps1`。Android 和 Source Server 各用一次受管 shell 串行执行 `mkdir`、`stage`、`upload`、`seal`，首个失败码终止后续步骤。WSL Linux AppImage 的 SSH 恢复使用下述独立合同。
 
 ```text
 DWF world.run（70 分钟） → Node launcher ─┬─ 本机控制管道 ─┐
@@ -328,6 +328,22 @@ node scripts/fenjue-release-supervisor.mjs -- node -p 'process.env.FENJUE_RELEAS
 sleep 1 | node scripts/fenjue-release-supervisor.mjs --watch-stdin -- node -e 'setInterval(() => {}, 1000)'
 # 第二条命令应在 stdin 关闭后退出 129。
 ```
+
+### WSL Linux AppImage 的 SSH 恢复
+
+仅保存工作流的 `linux-x64` 使用此路径。按版本在 WSL 的 `build/fenjue-releases/<ver>/linux-x64/` 下保留私有执行记录，stable 和 preview 共用同一个准入目录。WSL supervisor 在执行任一发布副作用前原子占用首次执行或唯一一次恢复的槽位。记录包含执行 ID、pinned SHA、通道、原始绝对 deadline 和 WSL boot ID。只读查询只读取对应版本和执行 ID 的记录。记录及日志均不得保存私钥、证书私钥或桥接 capability。
+
+```text
+DWF → launcher → WSL supervisor 准入 → AppImage 门禁 → stage → upload → seal
+          └── SSH 结果不明 → 查原执行 → 清理确认或 WSL boot ID 已改变
+                                          ├── stage 已确认、seal 未开始 → 同 deadline 内原子准入一次恢复
+                                          └── seal 已开始 → 只读复核 marker 与对象 → 汇聚已封存 state
+```
+
+- supervisor 只有在命令、Go CLI、helper 和独立 P2P Host 所属进程组全部退出、上传 hook 关闭且本次临时资源清理结束后才能写清理确认。原执行的 SSH 退出码、PID 消失、时间经过、租约过期以及查询失败均不能充当确认。读到不同的内核 boot ID 可判定原进程和连接已失效。记录缺失、损坏或无法排除旧执行写入时停止。用户取消、外层超时和确定的上传错误均不触发自动恢复。
+- 首次执行沿用已有 AppImage 签名、清单改写和门禁。只在 stage 返回并核对候选 ID 后才记录可续传点，绑定原始 publisher JSON 与 `.sig` 的字节摘要。恢复前再次核对 WSL 目标 SHA、通道、原始 JSON 与签名、候选完整文件集合及大小/SHA-256，再用 pinned Go CLI 的只读 `progress` 由服务端认证同一份签名和候选。严格 P2P Host 和新租约须就绪，Go `upload` 自行查询持久 offset；恢复不重新生成清单、签名或发送 stage。首次 stage 结果不可证时保留现场并停止。
+- 发出 seal 前先记入 `sealing`。响应丢失或 seal 失败时禁止重发 seal、upload 或 stage。以现有版本目录的 `.sealed.json` 核对候选 ID、Go canonical inventory 摘要 `filesDigest`、版本、平台与通道，并沿用现有签名 state 和逐文件 Range/size 探针。仅当两项均通过时进入 state 汇聚与复用；marker 缺失、无法读取或对象不符时停止队列并保留现场。只读复核也用于后续重跑的 Linux sealed-state 复用。
+- 隔离回归覆盖 SSH 断开、旧进程未清理、重复准入、原 deadline 和一次恢复上限、签名清单/文件被改动、候选不可用、seal 结果不明保留现场与已封存复用。工作流只传入目标并消费结果，执行记录、续传和互斥由发布脚本与 supervisor 管理。
 
 ### 实时上传进度与等待估算
 
@@ -366,17 +382,15 @@ scp 'rog9:C:/Users/zhang/.fenjue-release/state/windows-x64-<ver>.sig'  build/fen
 
 ### linux
 
-在 WSL 主仓库根（主设备是 Windows/Mac 时 `ssh rog9-wsl`）：
+保存工作流从主设备调用 WSL 受管入口，AppImage 签名仍使用 WSL 只读访问的 Windows 更新私钥路径。
 
 ```bash
-node scripts/fenjue-release-supervisor.mjs -- bash \
-  build/release/fenjue-release-nix.sh <ver> linux-x64 rog9-upload <channel> <expectedSha> \
-  build/fenjue-releases/<ver>/linux-build \
-  /mnt/c/Users/zhang/.fenjue-release/secrets/fenjue-update-ed25519.md
+node scripts/fenjue-release-launcher.mjs --wsl-linux <ssh-host> <wsl-repo> <wsl-node> \
+  <pinned-sha> <ver> <channel> <expected-sha> <update-key-path> <publisher-cert-dir> \
+  <publisher-endpoint> <public-release-root>
 ```
 
-- **必须显式传第 7 个参数**：WSL 没有自己的 `~/.fenjue-release/secrets/fenjue-update-ed25519.md`（首跑会 ENOENT），WSL 可只读访问 Windows 侧这份私钥（不要复制内容）。WSL 的 `build/release/fenjue-release-nix.sh` 须支持 AppImage-only。工作流遇到仍为 deb 重排的旧版脚本会报错退出，由执行端维护者更新对应逻辑。
-- 判成功：`[gate] ok`、legacy 报告明确 AppImage-only 与 deb 手动迁移提示、`[release] sealed linux-x64 <ver>`、退出码 0。seal 后 state 必须汇聚到 Mac：主设备是 Windows 时先从 WSL 拉回主设备再推 Mac；主设备是 Mac 时按以下命令拉回：
+在 WSL 主仓库根使用 `node scripts/fenjue-release-linux.mjs status <ver> <run-id> <1|2>` 查询原执行或恢复的阶段与清理确认。launcher 退出 `76` 要求只读核验 seal，工作流拉回 state 后执行 `node scripts/fenjue-release-linux.mjs verify-seal <ver> <channel> <public-version-platform-url>`。确认后才将 state 汇聚到 Mac。主设备是 Windows 时先从 WSL 拉回主设备再推 Mac。主设备是 Mac 时按以下命令拉回供核验。
 
 ```bash
 mkdir -p build/fenjue-releases/<ver>/linux-x64/state

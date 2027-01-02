@@ -141,6 +141,8 @@ export class RelayStream extends EventEmitter {
 const RECONNECT_BASE_MS = 1_000;
 const RECONNECT_MAX_MS = 30_000;
 const ONLINE_WAIT_MS = 10_000;
+const RELAY_PING_INTERVAL_MS = 20_000;
+const RELAY_PING_TIMEOUT_MS = 40_000;
 
 export interface RelayClientOptions {
   /** 形如 `ws://host:port/v1/ws`。 */
@@ -240,6 +242,9 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
   let attempts = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
+  let authTimer: ReturnType<typeof setTimeout> | undefined;
+  // 每次 connect 递增；stop 也递增，旧连接迟到的回调与过期 identity 结果据此丢弃。
+  let connectionGeneration = 0;
   const pending = new Map<string, Pending>();
   // 记录每条流的对端设备 ID，确保单设备撤销只关闭该设备的流，不波及其他并发设备。
   const streams = new Map<
@@ -269,6 +274,32 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
     if (!entry) return;
     pending.delete(key);
     run(entry);
+  };
+
+  const clearHeartbeat = () => {
+    if (heartbeat === undefined) return;
+    clearInterval(heartbeat);
+    heartbeat = undefined;
+  };
+
+  const clearAuthTimer = () => {
+    if (authTimer === undefined) return;
+    clearTimeout(authTimer);
+    authTimer = undefined;
+  };
+
+  const scheduleReconnect = () => {
+    if (stopped) return;
+    if (reconnectTimer !== undefined) clearTimeout(reconnectTimer);
+    const delay =
+      Math.min(RECONNECT_BASE_MS * 2 ** attempts, RECONNECT_MAX_MS) *
+      (0.8 + Math.random() * 0.4);
+    attempts++;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = undefined;
+      void connect();
+    }, delay);
+    reconnectTimer.unref?.();
   };
 
   const handlePairIncoming = async (
@@ -338,7 +369,10 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
     });
   };
 
-  const handleMessage = (message: RelayServerMessage) => {
+  const handleMessage = (
+    message: RelayServerMessage,
+    onPong: (clientTs: number) => void,
+  ) => {
     switch (message.type) {
       case "auth_ack": {
         attempts = 0;
@@ -351,6 +385,7 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
         return;
       }
       case "pong":
+        onPong(message.clientTs);
         return;
       case "pair-code":
         settle(`code:${message.requestId}`, (entry) =>
@@ -455,11 +490,27 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
 
   const connect = async () => {
     if (stopped) return;
-    const identity = await options.identity();
-    const current = new WebSocket(options.url);
+    const generation = ++connectionGeneration;
+    let identity: PairedDeviceIdentity;
+    let current: WebSocket;
+    try {
+      identity = await options.identity();
+      if (stopped || generation !== connectionGeneration) return;
+      current = new WebSocket(options.url);
+    } catch (error) {
+      if (stopped || generation !== connectionGeneration) return;
+      options.logger.warn("[paired-devices][relay] connect failed", error);
+      scheduleReconnect();
+      return;
+    }
     socket = current;
-    let authenticated = false;
+    const unconfirmedPings: { clientTs: number; sentAt: number }[] = [];
+    let lastPingTs = 0;
+    const isCurrent = () =>
+      generation === connectionGeneration && socket === current;
+
     current.on("open", () => {
+      if (!isCurrent()) return;
       // 鉴权：设备私钥对固定文本签名；首次出现的设备由中继用签名里的公钥登记。
       const nonce = randomBytes(16).toString("base64");
       const timestamp = Date.now();
@@ -482,22 +533,46 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
       };
       current.send(JSON.stringify(auth));
       // 握手后 10 秒内没有 auth_ack 视为失败并重连。
-      const authTimer = setTimeout(() => {
-        if (!authenticated) current.terminate();
+      clearAuthTimer();
+      authTimer = setTimeout(() => {
+        authTimer = undefined;
+        if (isCurrent() && authenticatedSocket !== current) current.terminate();
       }, ONLINE_WAIT_MS);
-      current.once("message", () => clearTimeout(authTimer));
+      clearHeartbeat();
       heartbeat = setInterval(() => {
-        if (current.readyState === WebSocket.OPEN) {
-          current.send(
-            JSON.stringify({
-              type: "ping",
-              clientTs: Date.now(),
-            } satisfies RelayClientMessage),
-          );
+        if (!isCurrent()) return;
+        const now = performance.now();
+        const earliestUnconfirmed = unconfirmedPings[0];
+        if (
+          earliestUnconfirmed &&
+          now - earliestUnconfirmed.sentAt >= RELAY_PING_TIMEOUT_MS
+        ) {
+          options.logger.warn("[paired-devices][relay] heartbeat timeout");
+          clearHeartbeat();
+          current.terminate();
+          return;
         }
-      }, 20_000);
+        if (current.readyState === WebSocket.OPEN && authenticatedSocket === current) {
+          try {
+            // 时钟校准不能导致回显键重复，超时使用单调时间。
+            lastPingTs = Math.max(Date.now(), lastPingTs + 1);
+            current.send(
+              JSON.stringify({
+                type: "ping",
+                clientTs: lastPingTs,
+              } satisfies RelayClientMessage),
+            );
+            unconfirmedPings.push({ clientTs: lastPingTs, sentAt: now });
+          } catch {
+            clearHeartbeat();
+            current.terminate();
+          }
+        }
+      }, RELAY_PING_INTERVAL_MS);
+      heartbeat.unref?.();
     });
     current.on("message", (data) => {
+      if (!isCurrent()) return;
       const parsed = relayServerMessageSchema.safeParse(
         JSON.parse(String(data)),
       );
@@ -508,9 +583,8 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
         );
         return;
       }
-      authenticated = true;
-      if (socket !== current) return;
       if (parsed.data.type === "auth_ack") {
+        clearAuthTimer();
         authenticatedSocket = current;
         // 能力只绑定刚完成鉴权的这条 WebSocket 代际，重连后重新签名声明。
         const capability = {
@@ -529,7 +603,11 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
         current.send(JSON.stringify(capability));
       }
       try {
-        handleMessage(parsed.data);
+        handleMessage(parsed.data, (clientTs) => {
+          // 只按已发戳精确匹配；不匹配的 pong（或旧代次 pong）不确认任何 ping。
+          const index = unconfirmedPings.findIndex((ping) => ping.clientTs === clientTs);
+          if (index !== -1) unconfirmedPings.splice(index, 1);
+        });
       } catch (error) {
         options.logger.warn(
           "[paired-devices][relay] message handling failed",
@@ -538,22 +616,21 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
       }
     });
     const onDown = () => {
-      clearInterval(heartbeat);
+      // 旧代次迟到的 close/error 不得清理当前连接的心跳或再触发一轮重连。
+      if (generation !== connectionGeneration) return;
+      clearHeartbeat();
+      clearAuthTimer();
       if (socket !== current) return;
       socket = undefined;
       authenticatedSocket = undefined;
       failAll(new Error("paired-device.relay.disconnected"));
       options.onOffline?.();
-      if (stopped) return;
-      const delay =
-        Math.min(RECONNECT_BASE_MS * 2 ** attempts, RECONNECT_MAX_MS) *
-        (0.8 + Math.random() * 0.4);
-      attempts++;
-      reconnectTimer = setTimeout(() => void connect().catch(onDown), delay);
-      reconnectTimer.unref?.();
+      scheduleReconnect();
     };
     current.on("close", onDown);
-    current.on("error", () => current.terminate());
+    current.on("error", () => {
+      if (isCurrent()) current.terminate();
+    });
   };
 
   const assertReleaseUploadSource = (
@@ -572,16 +649,18 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
     start() {
       if (!stopped) return;
       stopped = false;
-      void connect().catch(() => {
-        if (stopped) return;
-        attempts++;
-        reconnectTimer = setTimeout(() => api.start(), RECONNECT_BASE_MS);
-      });
+      // 身份读取失败、WebSocket 构造失败等首连错误也在 connect 内走同一退避重连。
+      void connect();
     },
     stop() {
       stopped = true;
-      clearTimeout(reconnectTimer);
-      clearInterval(heartbeat);
+      connectionGeneration++;
+      if (reconnectTimer !== undefined) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
+      }
+      clearAuthTimer();
+      clearHeartbeat();
       const current = socket;
       socket = undefined;
       authenticatedSocket = undefined;
@@ -590,7 +669,7 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
       current?.terminate();
     },
     async whenOnline() {
-      if (socket?.readyState === WebSocket.OPEN) return;
+      if (authenticatedSocket?.readyState === WebSocket.OPEN) return;
       if (stopped) throw new Error("paired-device.relay.stopped");
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => {
@@ -611,7 +690,7 @@ export function createRelayClient(options: RelayClientOptions): RelayClient {
       });
     },
     get online() {
-      return socket?.readyState === WebSocket.OPEN;
+      return authenticatedSocket?.readyState === WebSocket.OPEN;
     },
     async createPairingCode(options = {}) {
       await this.whenOnline();
