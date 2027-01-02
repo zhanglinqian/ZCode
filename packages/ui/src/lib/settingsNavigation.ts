@@ -32,8 +32,7 @@ export type SettingsSectionId =
   | "computerUse"
   | "automations"
   | "shortcuts"
-  | "codexCli"
-  | "modelRelay";
+  | "codexCli";
 
 /**
  * 使用统计的跳转意图 tab。
@@ -125,8 +124,7 @@ function isSettingsSectionId(value: string): value is SettingsSectionId {
     value === "computerUse" ||
     value === "automations" ||
     value === "shortcuts" ||
-    value === "codexCli" ||
-    value === "modelRelay"
+    value === "codexCli"
   );
 }
 

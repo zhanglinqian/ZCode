@@ -191,7 +191,6 @@
   "scripts/test/audit-conversation-session-json-out.test.mjs",
   "packages/shared/test/goalVerificationTimelineSchema.test.ts",
   "packages/shared/test/dataRootPaths.test.ts",
-  "packages/shared/test/modelRelay.test.ts",
   "packages/shared/test/sourceServerProductIsolation.test.ts",
   "packages/shared/test/v4VisibleSlashCommand.test.ts",
   "packages/shared/test/pairedDeviceP2PRelay.test.ts",
