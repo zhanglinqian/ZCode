@@ -847,6 +847,290 @@ describe("relayClient release-upload 复用既有中继连接", () => {
   });
 });
 
+describe("relayClient 心跳与半开检测（docs/paired-devices §7）", () => {
+  const selfIdentity = makeTestIdentity("ROG-9");
+  const peerDeviceId = makeTestIdentity("MacBook").deviceId;
+
+  function captureHeartbeatInterval() {
+    const realSetInterval = globalThis.setInterval;
+    const realClearInterval = globalThis.clearInterval;
+    let callback: (() => void) | undefined;
+    let delay: number | undefined;
+    let handle: { unref: () => unknown } | undefined;
+    let cleared = 0;
+    const intervalSpy = vi
+      .spyOn(globalThis, "setInterval")
+      .mockImplementation(((fn: (...args: unknown[]) => unknown, ms?: number, ...args: unknown[]) => {
+        if (ms === 20_000 && typeof fn === "function") {
+          callback = () => fn(...args);
+          delay = ms;
+          handle = { unref: () => handle };
+          return handle as unknown as ReturnType<typeof setInterval>;
+        }
+        return realSetInterval(fn, ms, ...args) as unknown as ReturnType<typeof setInterval>;
+      }) as typeof setInterval);
+    const clearSpy = vi
+      .spyOn(globalThis, "clearInterval")
+      .mockImplementation(((value: unknown) => {
+        if (value === handle) {
+          cleared++;
+          return;
+        }
+        realClearInterval(value as ReturnType<typeof setInterval>);
+      }) as typeof clearInterval);
+    return {
+      get delay() {
+        return delay;
+      },
+      get cleared() {
+        return cleared;
+      },
+      tick() {
+        callback?.();
+      },
+      restore() {
+        intervalSpy.mockRestore();
+        clearSpy.mockRestore();
+      },
+    };
+  }
+
+  async function startFakeRelay(options: {
+    onPing?: (ws: import("ws").WebSocket, connection: number, clientTs: number) => void;
+    beforeAuth?: (ws: import("ws").WebSocket) => void;
+  } = {}) {
+    const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    await new Promise<void>((resolve) => wss.once("listening", resolve));
+    const address = wss.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    const sockets: import("ws").WebSocket[] = [];
+    const auths: string[] = [];
+    const pings: Array<{ connection: number; clientTs: number }> = [];
+    wss.on("connection", (ws) => {
+      const connection = sockets.length + 1;
+      sockets.push(ws);
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(String(raw)) as {
+          type?: string;
+          deviceId?: string;
+          clientTs?: number;
+        };
+        if (msg.type === "auth") {
+          auths.push(msg.deviceId ?? "");
+          if (options.beforeAuth) {
+            options.beforeAuth(ws);
+            return;
+          }
+          ws.send(
+            JSON.stringify({
+              type: "auth_ack",
+              deviceId: msg.deviceId,
+              serverTs: Date.now(),
+            }),
+          );
+          return;
+        }
+        if (msg.type === "ping" && typeof msg.clientTs === "number") {
+          pings.push({ connection, clientTs: msg.clientTs });
+          options.onPing?.(ws, connection, msg.clientTs);
+        }
+      });
+    });
+    return {
+      url: `ws://127.0.0.1:${port}`,
+      sockets,
+      auths,
+      pings,
+      async close() {
+        for (const ws of wss.clients) ws.terminate();
+        await new Promise<void>((resolve) => wss.close(() => resolve()));
+      },
+    };
+  }
+
+  it("最早未确认 ping 满 40 秒终止当前代次并复用退避鉴权重连；错误戳 pong 不算确认，正确 pong 保持在线", async () => {
+    const heartbeat = captureHeartbeatInterval();
+    let fakeNow = 1_800_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+    const elapsedSpy = vi.spyOn(performance, "now").mockImplementation(() => fakeNow - 1_800_000_000_000);
+    const relay = await startFakeRelay({
+      onPing(ws, connection, clientTs) {
+        if (connection === 1) {
+          // 第一次 ping 不回；第二次 ping 回一个未发送过的戳，仍不能确认。
+          if (relay.pings.length === 2) {
+            ws.send(JSON.stringify({ type: "pong", clientTs: clientTs + 1 }));
+          }
+          return;
+        }
+        ws.send(JSON.stringify({ type: "pong", clientTs }));
+      },
+    });
+    const offline = vi.fn();
+    const client = createRelayClient({
+      url: relay.url,
+      role: "host",
+      identity: async () => selfIdentity,
+      onOffline: offline,
+      logger: { info: () => {}, warn: () => {} },
+    });
+    try {
+      client.start();
+      await client.whenOnline();
+      expect(heartbeat.delay).toBe(20_000);
+      const stream = client.openStream(peerDeviceId);
+
+      fakeNow += 20_000;
+      heartbeat.tick();
+      await waitFor(() => relay.pings.length === 1);
+      expect(relay.pings[0]).toEqual({ connection: 1, clientTs: fakeNow });
+
+      fakeNow += 20_000;
+      heartbeat.tick();
+      await waitFor(() => relay.pings.length === 2);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(relay.sockets.length).toBe(1);
+      expect(stream.destroyed).toBe(false);
+
+      // 最早未确认 ping 已发出 40 秒：终止当前 WebSocket，复用断开路径。
+      fakeNow += 20_000;
+      heartbeat.tick();
+      await waitFor(() => stream.destroyed && offline.mock.calls.length === 1);
+      expect(relay.pings.length).toBe(2);
+      expect(heartbeat.cleared).toBeGreaterThan(0);
+
+      // 既有退避定时器重连并重新鉴权。
+      await waitFor(() => relay.sockets.length === 2 && relay.auths.length === 2, 3_500);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      fakeNow += 20_000;
+      heartbeat.tick();
+      await waitFor(() => relay.pings.length === 3);
+      expect(relay.pings[2]).toEqual({ connection: 2, clientTs: fakeNow });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      // 后续 pong 按已发戳确认，不再误判超时。
+      fakeNow += 20_000;
+      heartbeat.tick();
+      await waitFor(() => relay.pings.length === 4);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      fakeNow += 20_000;
+      heartbeat.tick();
+      await waitFor(() => relay.pings.length === 5);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(relay.sockets.length).toBe(2);
+      expect(offline).toHaveBeenCalledTimes(1);
+    } finally {
+      client.stop();
+      heartbeat.restore();
+      nowSpy.mockRestore();
+      elapsedSpy.mockRestore();
+      await relay.close();
+    }
+  });
+
+  it("WebSocket 打开且收到其他响应后仍等待 auth_ack", async () => {
+    const warn = vi.fn();
+    const relay = await startFakeRelay({
+      beforeAuth(ws) {
+        ws.send(JSON.stringify({ type: "pong", clientTs: 1 }));
+        ws.send(JSON.stringify({ type: "pong", clientTs: -1 }));
+      },
+    });
+    const client = createRelayClient({
+      url: relay.url,
+      role: "host",
+      identity: async () => selfIdentity,
+      logger: { info: () => {}, warn },
+    });
+    try {
+      client.start();
+      await waitFor(() => relay.auths.length === 1);
+      expect(client.online).toBe(false);
+      const online = client.whenOnline();
+      const resolved = vi.fn();
+      const observed = online.then(resolved);
+      await Promise.resolve();
+      expect(resolved).not.toHaveBeenCalled();
+      relay.sockets[0]!.send(JSON.stringify({
+        type: "auth_ack",
+        deviceId: selfIdentity.deviceId,
+        serverTs: Date.now(),
+      }));
+      await observed;
+      expect(client.online).toBe(true);
+    } finally {
+      client.stop();
+      await relay.close();
+    }
+  });
+
+  it("stop 后不再重连，过期的异步 identity 结果不会建立旧代次连接", async () => {
+    const heartbeat = captureHeartbeatInterval();
+    const relay = await startFakeRelay();
+    let resolveFirstIdentity!: (identity: PairedDeviceIdentity) => void;
+    let identityCalls = 0;
+    const client = createRelayClient({
+      url: relay.url,
+      role: "host",
+      identity: () => {
+        identityCalls++;
+        if (identityCalls === 1) {
+          return new Promise<PairedDeviceIdentity>((resolve) => {
+            resolveFirstIdentity = resolve;
+          });
+        }
+        return Promise.resolve(selfIdentity);
+      },
+      logger: { info: () => {}, warn: () => {} },
+    });
+    try {
+      client.start();
+      expect(identityCalls).toBe(1);
+      client.stop();
+      resolveFirstIdentity(selfIdentity);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(relay.sockets.length).toBe(0);
+      expect(relay.auths.length).toBe(0);
+
+      client.start();
+      await waitFor(() => relay.auths.length === 1 && relay.sockets.length === 1);
+      expect(identityCalls).toBe(2);
+      client.stop();
+      expect(heartbeat.cleared).toBeGreaterThan(0);
+      await new Promise((resolve) => setTimeout(resolve, 1_400));
+      expect(relay.sockets.length).toBe(1);
+      expect(relay.auths.length).toBe(1);
+    } finally {
+      client.stop();
+      heartbeat.restore();
+      await relay.close();
+    }
+  });
+
+  it("首次建连身份读取失败也进入同一退避重试，随后鉴权上线", async () => {
+    const relay = await startFakeRelay();
+    let identityCalls = 0;
+    const client = createRelayClient({
+      url: relay.url,
+      role: "main",
+      identity: async () => {
+        identityCalls++;
+        if (identityCalls === 1) throw new Error("identity temporarily unavailable");
+        return selfIdentity;
+      },
+      logger: { info: () => {}, warn: () => {} },
+    });
+    try {
+      client.start();
+      await waitFor(() => identityCalls === 2 && relay.auths.length === 1, 3_500);
+      await waitFor(() => client.online, 1_000);
+    } finally {
+      client.stop();
+      await relay.close();
+    }
+  });
+});
+
 describe("入站对端在线状态（docs/paired-devices §6.2）", () => {
   function createAcceptor(records: Map<string, PairedDeviceRecord>, target: PairedDeviceIdentity) {
     const events: string[] = [];

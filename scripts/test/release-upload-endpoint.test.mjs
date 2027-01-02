@@ -49,7 +49,7 @@ registerHooks({
         .replace(
           "export function attachReleaseUploadTunnel(",
           "function __attachReleaseUploadTunnel(",
-        )}\nexport const attachReleaseUploadTunnel = (socket, stream, head, onFailure) => __attachReleaseUploadTunnel(socket, stream, head, (error) => { globalThis.__releaseUploadDiagnostics?.tunnelFailures.push(String(error?.stack ?? error)); return onFailure(error); });\n`;
+        )}\nexport const attachReleaseUploadTunnel = (socket, stream, head, onFailure, onClose) => __attachReleaseUploadTunnel(socket, stream, head, (error) => { globalThis.__releaseUploadDiagnostics?.tunnelFailures.push(String(error?.stack ?? error)); return onFailure(error); }, onClose);\n`;
     }
     return result;
   },
@@ -230,6 +230,14 @@ async function queryProxyStatus(descriptor, runId) {
   });
 }
 
+async function waitForTelemetry(summaries, message, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (summaries.length === 0) {
+    if (Date.now() > deadline) throw new Error(message);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
 test("release-upload endpoint: relay auth failure stays terminal after disconnect", async (t) => {
   const host = createDevice("darwin");
   const peer = createDevice("linux");
@@ -262,6 +270,94 @@ test("release-upload endpoint: relay auth failure stays terminal after disconnec
   assert.equal(status.statusCode, 200);
   assert.deepEqual(JSON.parse(status.body), { failure: "terminal" });
 });
+
+test(
+  "release-upload endpoint: handshake failure emits one terminal summary on both ends",
+  { timeout: 60_000 },
+  async (t) => {
+    const interfaceName = pickLanInterface();
+    assert.notEqual(interfaceName, undefined, "需要一个非 internal IPv4 接口供 ICE host candidate 使用");
+    const privateDirectory = await mkdtemp(
+      join(process.platform === "win32" ? homedir() : tmpdir(), "release-upload-handshake-test-"),
+      { mode: 0o700 },
+    );
+    const hostDevice = createDevice("darwin");
+    const mainDevice = createDevice("darwin");
+    const hostRecord = { ...hostDevice };
+    const mainRecord = { ...mainDevice };
+    const hostTelemetry = [];
+    const mainTelemetry = [];
+    let hostEndpoint;
+    let mainEndpoint;
+    const hostOptions = createEndpointOptions(
+      "host",
+      hostDevice,
+      mainRecord,
+      {
+        get handleCapability() {
+          return mainEndpoint.handleCapability;
+        },
+        get handleSignal() {
+          return mainEndpoint.handleSignal;
+        },
+      },
+      interfaceName,
+      async () => true,
+    );
+    const mainOptions = createEndpointOptions(
+      "main",
+      mainDevice,
+      hostRecord,
+      {
+        get handleCapability() {
+          return hostEndpoint.handleCapability;
+        },
+        get handleSignal() {
+          return hostEndpoint.handleSignal;
+        },
+      },
+      interfaceName,
+      // Main 在 beforeReady 的路由复核阶段拒绝，触发双端设备握手失败。
+      async () => false,
+    );
+    hostOptions.onTelemetry = (sample) => hostTelemetry.push(sample);
+    mainOptions.onTelemetry = (sample) => mainTelemetry.push(sample);
+    hostEndpoint = createReleaseUploadEndpoint(hostOptions);
+    mainEndpoint = createReleaseUploadEndpoint(mainOptions);
+    t.after(async () => {
+      await hostEndpoint.dispose();
+      await mainEndpoint.dispose();
+      await rm(privateDirectory, { recursive: true, force: true });
+    });
+    const runId = `run-${randomBytes(8).toString("hex")}`;
+    const descriptorPath = await hostEndpoint.prepare({
+      runId,
+      peerDeviceId: mainDevice.deviceId,
+      expiresAt: Date.now() + 60_000,
+      privateDirectory,
+    });
+    const descriptor = JSON.parse(await readFile(descriptorPath, "utf8"));
+    await assert.rejects(connectThroughProxy(descriptor.proxyEndpoint, descriptor.capability), /502/);
+    await waitForTelemetry(hostTelemetry, "握手失败后 host 未在 5s 内输出终态遥测");
+    await waitForTelemetry(mainTelemetry, "握手失败后 main 未在 5s 内输出终态遥测");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(hostTelemetry.length, 1, "握手失败时 host 也只能输出一条终态摘要");
+    assert.equal(mainTelemetry.length, 1, "握手失败时 main 也只能输出一条终态摘要");
+    const [hostSummary] = hostTelemetry;
+    const [mainSummary] = mainTelemetry;
+    assert.equal(hostSummary.role, "host");
+    assert.equal(mainSummary.role, "main");
+    assert.equal(hostSummary.stage, "handshake");
+    assert.equal(mainSummary.stage, "handshake");
+    assert.equal(typeof hostSummary.negotiationId, "string");
+    assert.ok(hostSummary.negotiationId.length > 0);
+    assert.equal(mainSummary.negotiationId, hostSummary.negotiationId);
+    assert.equal(hostSummary.dataBytes, 0);
+    assert.equal(mainSummary.dataBytes, 0);
+    assert.equal(hostSummary.sender, undefined, "未进入 transport 时不应启用发送端采样");
+    assert.equal(mainSummary.gapAck?.enabled, false);
+  },
+);
 
 test(
   "release-upload endpoint: descriptor -> CONNECT -> byte match and revoke closes the tunnel",
@@ -343,6 +439,10 @@ test(
       interfaceName,
       verifyRoute,
     );
+    const hostTelemetry = [];
+    const mainTelemetry = [];
+    hostOptionsReal.onTelemetry = (sample) => hostTelemetry.push(sample);
+    mainOptionsReal.onTelemetry = (sample) => mainTelemetry.push(sample);
     hostEndpoint = createReleaseUploadEndpoint(hostOptionsReal);
     mainEndpointReal = createReleaseUploadEndpoint(mainOptionsReal);
     t.after(async () => {
@@ -441,6 +541,8 @@ test(
       Buffer.concat(receivedDown).subarray(0, DOWNLINK_BYTES).equals(echo),
       "CONNECT 侧必须逐字节收到 sink 下行 payload",
     );
+    assert.deepEqual(hostTelemetry, [], "传输结束前不得提前输出终态摘要");
+    assert.deepEqual(mainTelemetry, [], "接收端不得在隧道刚挂接时输出终态摘要");
 
     // 撤销配对：lease revoke -> proxy close -> CONNECT socket 关闭 -> descriptor 文件清理。
     const socketClosed = new Promise((resolve) => socket.once("close", resolve));
@@ -462,9 +564,161 @@ test(
       }, 50);
       poll.unref();
     });
+    await waitForTelemetry(hostTelemetry, "撤销后 host 未在 5s 内输出终态遥测");
+    await waitForTelemetry(mainTelemetry, "撤销后 main 未在 5s 内输出终态遥测");
+    assert.equal(hostTelemetry.length, 1, "host 每条连接只能输出一条终态摘要");
+    assert.equal(mainTelemetry.length, 1, "main 每条连接只能输出一条终态摘要");
+    const [hostSummary] = hostTelemetry;
+    const [mainSummary] = mainTelemetry;
+    assert.equal(hostSummary.role, "host");
+    assert.equal(mainSummary.role, "main");
+    assert.equal(hostSummary.stage, "transport");
+    assert.equal(mainSummary.stage, "transport");
+    assert.equal(typeof hostSummary.negotiationId, "string");
+    assert.ok(hostSummary.negotiationId.length > 0);
+    assert.equal(mainSummary.negotiationId, hostSummary.negotiationId);
+    assert.ok(hostSummary.durationMs >= 0);
+    assert.ok(mainSummary.durationMs >= 0);
+    assert.equal(hostSummary.dataBytes, UPLOAD_BYTES, "host 按隧道提交字节计量");
+    assert.equal(mainSummary.dataBytes, UPLOAD_BYTES, "main 按写入 upstream 字节计量");
+    assert.ok(hostSummary.sender, "host 摘要保留发送端 sender 字段");
+    for (const field of ["cwndMin", "cwndMax", "cwndLast", "cwndDrops", "retransmitCountLast", "samples"]) {
+      assert.equal(typeof hostSummary.sender[field], "number", `sender.${field} 兼容字段缺失`);
+    }
+    assert.ok(hostSummary.sender.samples >= 1, "host 进入 transport 时必须立即完成首次采样");
+    assert.equal(typeof hostSummary.sender.fastRetransmittedChunks, "number");
+    assert.equal(typeof hostSummary.sender.rtoExpirations, "number");
+    assert.ok(mainSummary.gapAck, "main 摘要带 gapAck 计数快照");
+    assert.equal(mainSummary.gapAck.enabled, true);
+    assert.equal(mainSummary.gapAck.delayMs, 5);
+    assert.equal(mainSummary.gapAck.maxTsns, 128);
+    for (const field of [
+      "gapsDelayed",
+      "gapsFilled",
+      "gapsExpired",
+      "gapsLateFilled",
+      "gapsNative",
+      "gapsClosed",
+      "chunksDelayed",
+    ]) {
+      assert.equal(typeof mainSummary.gapAck[field], "number", `gapAck.${field} 缺失`);
+    }
     const remaining = await readdir(privateDirectory);
     assert.deepEqual(remaining, [], "撤销后临时私有目录里不得残留 descriptor 文件");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(hostTelemetry.length, 1, "关闭后不得重复发送 host 终态摘要");
+    assert.equal(mainTelemetry.length, 1, "关闭后不得重复发送 main 终态摘要");
 
     await rm(privateDirectory, { recursive: true, force: true });
+  },
+);
+
+test(
+  "release-upload endpoint: interrupted transport emits one terminal snapshot per connection",
+  { timeout: 60_000 },
+  async (t) => {
+    const interfaceName = pickLanInterface();
+    assert.notEqual(interfaceName, undefined, "需要一个非 internal IPv4 接口供 ICE host candidate 使用");
+    const sink = await listenPublisherSink();
+    const upstreamSockets = new Set();
+    const received = [];
+    sink.on("connection", (upstream) => {
+      upstreamSockets.add(upstream);
+      upstream.once("close", () => upstreamSockets.delete(upstream));
+      upstream.on("data", (chunk) => received.push(chunk));
+      upstream.on("error", () => {});
+    });
+    t.after(async () => {
+      for (const socket of upstreamSockets) socket.destroy();
+      await new Promise((resolve) => sink.close(() => resolve()));
+    });
+    const privateDirectory = await mkdtemp(
+      join(process.platform === "win32" ? homedir() : tmpdir(), "release-upload-interrupt-test-"),
+      { mode: 0o700 },
+    );
+    const hostDevice = createDevice("darwin");
+    const mainDevice = createDevice("darwin");
+    const hostRecord = { ...hostDevice };
+    const mainRecord = { ...mainDevice };
+    const hostTelemetry = [];
+    const mainTelemetry = [];
+    let hostEndpoint;
+    let mainEndpoint;
+    const hostOptions = createEndpointOptions(
+      "host",
+      hostDevice,
+      mainRecord,
+      {
+        get handleCapability() {
+          return mainEndpoint.handleCapability;
+        },
+        get handleSignal() {
+          return mainEndpoint.handleSignal;
+        },
+      },
+      interfaceName,
+      async () => true,
+    );
+    const mainOptions = createEndpointOptions(
+      "main",
+      mainDevice,
+      hostRecord,
+      {
+        get handleCapability() {
+          return hostEndpoint.handleCapability;
+        },
+        get handleSignal() {
+          return hostEndpoint.handleSignal;
+        },
+      },
+      interfaceName,
+      async () => true,
+    );
+    hostOptions.onTelemetry = (sample) => hostTelemetry.push(sample);
+    mainOptions.onTelemetry = (sample) => mainTelemetry.push(sample);
+    hostEndpoint = createReleaseUploadEndpoint(hostOptions);
+    mainEndpoint = createReleaseUploadEndpoint(mainOptions);
+    t.after(async () => {
+      await hostEndpoint.dispose();
+      await mainEndpoint.dispose();
+      await rm(privateDirectory, { recursive: true, force: true });
+    });
+    const descriptorPath = await hostEndpoint.prepare({
+      runId: `run-${randomBytes(8).toString("hex")}`,
+      peerDeviceId: mainDevice.deviceId,
+      expiresAt: Date.now() + 60_000,
+      privateDirectory,
+    });
+    const descriptor = JSON.parse(await readFile(descriptorPath, "utf8"));
+    const socket = await connectThroughProxy(descriptor.proxyEndpoint, descriptor.capability);
+    socket.on("error", () => {});
+    const partial = Buffer.alloc(32 * 1024, 0x5a);
+    socket.write(partial);
+    const receivedDeadline = Date.now() + 5_000;
+    while (Buffer.concat(received).length < partial.length) {
+      if (Date.now() > receivedDeadline) throw new Error("sink 未在 5s 内收到中断前的上行字节");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.deepEqual(hostTelemetry, []);
+    assert.deepEqual(mainTelemetry, []);
+    socket.resetAndDestroy();
+    await waitForTelemetry(hostTelemetry, "传输中断后 host 未在 5s 内输出终态遥测");
+    await waitForTelemetry(mainTelemetry, "传输中断后 main 未在 5s 内输出终态遥测");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(hostTelemetry.length, 1, "传输中断时 host 也只能输出一条终态摘要");
+    assert.equal(mainTelemetry.length, 1, "传输中断时 main 也只能输出一条终态摘要");
+    const [hostSummary] = hostTelemetry;
+    const [mainSummary] = mainTelemetry;
+    assert.equal(hostSummary.role, "host");
+    assert.equal(mainSummary.role, "main");
+    assert.equal(hostSummary.stage, "transport");
+    assert.equal(mainSummary.stage, "transport");
+    assert.equal(typeof hostSummary.negotiationId, "string");
+    assert.ok(hostSummary.negotiationId.length > 0);
+    assert.equal(mainSummary.negotiationId, hostSummary.negotiationId);
+    assert.equal(hostSummary.dataBytes, partial.length);
+    assert.equal(mainSummary.dataBytes, partial.length);
+    assert.ok(hostSummary.sender);
+    assert.ok(mainSummary.gapAck);
   },
 );

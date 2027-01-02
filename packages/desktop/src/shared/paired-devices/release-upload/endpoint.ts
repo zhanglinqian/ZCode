@@ -18,34 +18,25 @@ import {
   type ReleaseUploadNegotiatorDependencies,
 } from "./negotiation.js";
 import { verifyReleaseUploadPhysicalSource, verifyReleaseUploadPlatformRoute } from "./platformRoute.js";
-import { attachReleaseUploadTunnel, openReleasePublisherSocket } from "./tunnel.js";
-
-/** gap-ack 策略的实例级计数快照（werift 补丁 `sctpGapAckStats()`）。 */
-export interface ReleaseUploadGapAckStats {
-  enabled: boolean;
-  delayMs: number;
-  maxTsns: number;
-  gapsDelayed: number;
-  gapsFilled: number;
-  gapsExpired: number;
-  chunksDelayed: number;
-}
-
-/** 一条上传连接结束时的单条遥测摘要；接收端带 gapAck，发送端带 sender 采样。 */
-export interface ReleaseUploadTelemetry {
-  role: "main" | "host";
-  durationMs: number;
-  dataBytes: number;
-  gapAck?: ReleaseUploadGapAckStats;
-  sender?: {
-    cwndMin: number;
-    cwndMax: number;
-    cwndLast: number;
-    cwndDrops: number;
-    retransmitCountLast: number;
-    samples: number;
-  };
-}
+import {
+  createReleaseUploadSenderTelemetrySampler,
+  emitReleaseUploadTelemetry,
+  readGapAckStats,
+  type ReleaseUploadTelemetry,
+  type ReleaseUploadTelemetryStage,
+  type SctpSenderLike,
+} from "./telemetry.js";
+import {
+  attachReleaseUploadTunnel,
+  openReleasePublisherSocket,
+  type ReleaseUploadTunnelStats,
+} from "./tunnel.js";
+export type {
+  ReleaseUploadGapAckStats,
+  ReleaseUploadSenderStats,
+  ReleaseUploadTelemetry,
+  ReleaseUploadTelemetryStage,
+} from "./telemetry.js";
 
 export interface ReleaseUploadEndpointOptions extends Omit<
   ReleaseUploadNegotiatorDependencies,
@@ -156,8 +147,8 @@ export function createReleaseUploadEndpoint(options: ReleaseUploadEndpointOption
       connections.set(stream, { stream, connection });
       return stream;
     },
-    onIncomingStream(stream, peerDeviceId, markAuthenticated) {
-      void accept(stream, peerDeviceId, markAuthenticated);
+    onIncomingStream(stream, peerDeviceId, markAuthenticated, negotiationId) {
+      void accept(stream, peerDeviceId, markAuthenticated, negotiationId);
     },
   });
 
@@ -206,6 +197,7 @@ export function createReleaseUploadEndpoint(options: ReleaseUploadEndpointOption
     bytes: PairedDeviceP2pByteStream,
     peerDeviceId: PairedDeviceId,
     markAuthenticated: () => void,
+    negotiationId: string,
   ) {
     const lifetime = new AbortController();
     const abort = () => lifetime.abort();
@@ -213,6 +205,24 @@ export function createReleaseUploadEndpoint(options: ReleaseUploadEndpointOption
     const startedAt = performance.now();
     let upstream: Socket | undefined;
     let dataStream: ReleaseUploadCreditStream | undefined;
+    let stage: ReleaseUploadTelemetryStage = "handshake";
+    let tunnelStats: ReleaseUploadTunnelStats | undefined;
+    let terminal = false;
+    const emitTerminal = () => {
+      if (terminal) return;
+      terminal = true;
+      bytes.off("close", abort);
+      const sctp = connections.get(bytes)?.connection.sctpTransport?.sctp;
+      const gapAck = readGapAckStats(sctp);
+      emitReleaseUploadTelemetry(options.onTelemetry, {
+        role: "main",
+        negotiationId,
+        stage,
+        durationMs: performance.now() - startedAt,
+        dataBytes: tunnelStats?.writtenBytes ?? 0,
+        ...(gapAck ? { gapAck } : {}),
+      });
+    };
     try {
       if (!options.receiveUploads) throw new Error("release-upload.disabled");
       const peer = await currentPeer(peerDeviceId);
@@ -241,25 +251,22 @@ export function createReleaseUploadEndpoint(options: ReleaseUploadEndpointOption
       });
       if (!upstream || !dataStream || result.head.length)
         throw new Error("release-upload.unexpectedData");
-      attachReleaseUploadTunnel(upstream, dataStream, Buffer.alloc(0), () => {});
+      stage = "transport";
+      attachReleaseUploadTunnel(
+        upstream,
+        dataStream,
+        Buffer.alloc(0),
+        () => {},
+        (stats) => {
+          tunnelStats = stats;
+          emitTerminal();
+        },
+      );
     } catch {
       upstream?.destroy();
       bytes.destroy();
       abort();
-    } finally {
-      // 连接结束（无论成败）都输出一条只读遥测，供跨轮对比乱序/减窗证据。
-      const sctp = connections.get(bytes)?.connection.sctpTransport?.sctp as
-        | { sctpGapAckStats?: () => ReleaseUploadGapAckStats }
-        | undefined;
-      const gapAck = typeof sctp?.sctpGapAckStats === "function" ? sctp.sctpGapAckStats() : undefined;
-      const dataBytes =
-        (dataStream as unknown as { receivedBytes?: number } | undefined)?.receivedBytes ?? 0;
-      options.onTelemetry?.({
-        role: "main",
-        durationMs: performance.now() - startedAt,
-        dataBytes,
-        ...(gapAck ? { gapAck } : {}),
-      });
+      emitTerminal();
     }
   }
 
@@ -271,8 +278,40 @@ export function createReleaseUploadEndpoint(options: ReleaseUploadEndpointOption
     const peer = await currentPeer(peerDeviceId);
     const identity = await options.getIdentity();
     const established = await negotiator.connect(peerDeviceId, signal);
+    const bytes = established.stream;
+    const startedAt = performance.now();
+    const negotiationId = established.negotiationId;
+    const sctp = connections.get(bytes)?.connection.sctpTransport?.sctp as
+      | SctpSenderLike
+      | undefined;
+    const senderTelemetry = createReleaseUploadSenderTelemetrySampler(sctp);
+    let stage: ReleaseUploadTelemetryStage = "handshake";
+    let tunnelStats: ReleaseUploadTunnelStats | undefined;
+    let terminal = false;
+    let tunnelAttached = false;
+    const onStreamClose = () => {
+      if (!tunnelAttached) emitTerminal();
+    };
+    const onSignalAbort = () => {
+      if (!tunnelAttached && !bytes.destroyed) bytes.destroy();
+    };
+    const emitTerminal = () => {
+      if (terminal) return;
+      terminal = true;
+      senderTelemetry.stop();
+      signal.removeEventListener("abort", onSignalAbort);
+      bytes.off("close", onStreamClose);
+      const sender = senderTelemetry.snapshot();
+      emitReleaseUploadTelemetry(options.onTelemetry, {
+        role: "host",
+        negotiationId,
+        stage,
+        durationMs: performance.now() - startedAt,
+        dataBytes: tunnelStats?.submittedBytes ?? 0,
+        ...(sender ? { sender } : {}),
+      });
+    };
     try {
-      const bytes = established.stream;
       const result = await authenticateReleaseUploadStream({
         stream: bytes,
         role: "initiator",
@@ -288,55 +327,20 @@ export function createReleaseUploadEndpoint(options: ReleaseUploadEndpointOption
       });
       await currentPeer(peerDeviceId, peer.publicKey);
       signal.throwIfAborted();
-      // 发送端每秒采样一次 cwnd / 重传队列（只读）：窗口下降次数近似乱序触发的减窗事件。
-      const startedAt = performance.now();
-      const sctp = connections.get(bytes)?.connection.sctpTransport?.sctp as
-        | { cwnd?: number; retransmitCount?: number }
-        | undefined;
-      let cwndDrops = 0;
-      let cwndLast = 0;
-      let cwndMin = Number.POSITIVE_INFINITY;
-      let cwndMax = 0;
-      let samples = 0;
-      const sampler = sctp
-        ? setInterval(() => {
-            const cwnd = sctp.cwnd;
-            if (typeof cwnd !== "number") return;
-            if (cwndLast > 0 && cwnd < cwndLast) cwndDrops++;
-            cwndMin = Math.min(cwndMin, cwnd);
-            cwndMax = Math.max(cwndMax, cwnd);
-            cwndLast = cwnd;
-            samples++;
-          }, 1000)
-        : undefined;
-      sampler?.unref?.();
-      bytes.once("close", () => {
-        if (sampler) clearInterval(sampler);
-        const sentBytes =
-          (dataStream as unknown as { sentBytes?: number } | undefined)?.sentBytes ?? 0;
-        options.onTelemetry?.({
-          role: "host",
-          durationMs: performance.now() - startedAt,
-          dataBytes: sentBytes,
-          ...(sctp && samples > 0
-            ? {
-                sender: {
-                  cwndMin,
-                  cwndMax,
-                  cwndLast,
-                  cwndDrops,
-                  retransmitCountLast:
-                    typeof sctp.retransmitCount === "number" ? sctp.retransmitCount : 0,
-                  samples,
-                },
-              }
-            : {}),
+      stage = "transport";
+      senderTelemetry.start();
+      bytes.once("close", onStreamClose);
+      signal.addEventListener("abort", onSignalAbort, { once: true });
+      return (socket: Parameters<typeof attachReleaseUploadTunnel>[0], head: Buffer) => {
+        tunnelAttached = true;
+        attachReleaseUploadTunnel(socket, dataStream, head, reportFailure, (stats) => {
+          tunnelStats = stats;
+          emitTerminal();
         });
-      });
-      return (socket: Parameters<typeof attachReleaseUploadTunnel>[0], head: Buffer) =>
-        attachReleaseUploadTunnel(socket, dataStream, head, reportFailure);
+      };
     } catch (error) {
       established.stream.destroy();
+      emitTerminal();
       throw error;
     }
   }

@@ -358,6 +358,15 @@ server-core 的 WS role header 同一信任层级。local renderer 的连接不�
 仅保留单消息/单块大小与配对请求频率的协议安全边界；客户端中继（`relayClient`）按对端 `peerDeviceId`
 追踪各条流，收到单设备 `revoked` 通知时仅关闭与该 `byDeviceId` 关联的流，不得误杀其他已连接设备的流。
 
+**中继连接心跳与半开检测（2027-01-02）**：`relayClient` 在当前 WebSocket 收到 `auth_ack` 后视为在线，并每 20 秒发送
+`{ type: "ping", clientTs }`，中继原样回 `{ type: "pong", clientTs }`。客户端按已发 ping 时间戳记录未确认项，只有
+`pong.clientTs` 与已发戳匹配才确认对应 ping；不匹配或旧连接代次的 pong 不改变当前状态。最早未确认 ping
+发出满 40 秒即判定当前连接半开，记录 warning 并终止当前 WebSocket 代次，复用既有物理断开路径：失败挂起
+请求与流、`onOffline`、1 s → 30 s 退避重连并重新鉴权。`stop()`、连接换代与异步身份读取均按代次校验，
+旧连接的 timer/message/close/error 回调和过期 identity 结果全部丢弃；首次建连失败（含身份读取失败）也进入
+同一退避重试。配对申请的审批等待时限不改。工程回归见
+[pairedDevicesMultiPeer.test.ts](../../packages/desktop/test/pairedDevicesMultiPeer.test.ts)。
+
 ```text
 A.main（配对/入站）     A.host ── stream ── B.main
    ↓ 断开                ↑                  ↑

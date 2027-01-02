@@ -7,6 +7,7 @@ import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
+import { beginLinuxRelease } from "./fenjue-release-linux-execution.mjs";
 import { openUploadHook } from "./fenjue-release-upload-hook.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -20,6 +21,8 @@ const REQUIRE_P2P_ENV = "FENJUE_RELEASE_REQUIRE_P2P";
 const P2P_RELAY = "wss://47.93.185.158/paired-relay/v1/ws";
 const MAX_UPLOAD_ATTEMPTS = 3;
 const UPLOAD_CONNECTION_LOST = 75;
+const linuxReleaseScript = fileURLToPath(new URL("./fenjue-release-linux.mjs", import.meta.url));
+const activeGroups = new Set();
 
 class SupervisorError extends Error {
   constructor(message, exitCode = 1) {
@@ -37,6 +40,8 @@ function parseInvocation(argv) {
     args: argv.slice(0, separator),
     options: {
       "watch-stdin": { type: "boolean" },
+      "linux-release-id": { type: "string" },
+      "linux-release-resume": { type: "boolean" },
       "require-p2p": { type: "boolean" },
       "publisher-head": { type: "string" },
       "publisher-go": { type: "string" },
@@ -80,8 +85,24 @@ function parseInvocation(argv) {
       "--require-p2p requires a pinned publisher and manages its own bridge",
     );
   }
+  const args = argv.slice(separator + 1);
+  const runId = values["linux-release-id"];
+  const resume = values["linux-release-resume"];
+  if (
+    (runId || resume) &&
+    (!runId || !requireP2P || !values["watch-stdin"] || wrapper || args.length !== 7)
+  ) {
+    throw new SupervisorError(
+      "Linux release requires strict P2P, SSH stdin, and release arguments",
+    );
+  }
+  const [version, channel] = args;
+  const attempt = resume ? 2 : 1;
   return {
-    command: argv.slice(separator + 1),
+    linuxRelease: runId ? { runId, attempt, version, channel, head } : undefined,
+    command: runId
+      ? [process.execPath, linuxReleaseScript, "publish", ...args, runId, String(attempt)]
+      : args,
     watchStdin: values["watch-stdin"],
     requireP2P,
     bridge: bridgeRequested ? bridge : undefined,
@@ -126,6 +147,11 @@ async function signalGroup(pid, signal) {
     }
     throw error;
   }
+}
+
+async function cleanGroup(pid) {
+  await stopGroup(pid);
+  activeGroups.delete(pid);
 }
 
 async function waitForGroupExit(pid) {
@@ -186,6 +212,7 @@ async function runChild(label, command, { cwd, env, signal, capture = false }) {
     stdio: [windows ? "pipe" : "ignore", capture ? "pipe" : "inherit", "inherit"],
     windowsHide: true,
   });
+  if (!windows && child.pid) activeGroups.add(child.pid);
   const closed = new Promise((resolve) => child.once("close", (code) => resolve({ code })));
   child.stdin?.on("error", () => {
     /* runner 退出时管道可能已关闭，结果由 close 确认。 */
@@ -227,7 +254,7 @@ async function runChild(label, command, { cwd, env, signal, capture = false }) {
         throw new SupervisorError(`${label}: Windows runner did not confirm cancellation`);
       }
     } else {
-      await stopGroup(child.pid);
+      await cleanGroup(child.pid);
     }
     child.stdout?.destroy();
   }
@@ -363,6 +390,7 @@ function startHost(base, config, env, controller) {
       windowsHide: true,
     },
   );
+  if (!windows && child.pid) activeGroups.add(child.pid);
   const closed = new Promise((resolve) => child.once("close", resolve));
   child.stdin.on("error", () => {
     // Host 已退出时 stdin 可能已关闭，由进程事件报告退出。
@@ -393,7 +421,7 @@ function startHost(base, config, env, controller) {
           closed.then(() => true),
           delay(2_000, false, { signal: timer.signal }),
         ]);
-        if (!windows) await stopGroup(child.pid);
+        if (!windows) await cleanGroup(child.pid);
         if (exited) return;
         if (windows) child.kill();
         const confirmed = await Promise.race([
@@ -467,7 +495,11 @@ async function uploadWithLeaseRetry(args, cwd, peerDeviceId, env, signal) {
   }
 }
 
-async function supervise({ command, watchStdin, requireP2P, bridge, publisher }, deadline) {
+async function supervise(
+  { command, watchStdin, requireP2P, bridge, publisher, linuxRelease },
+  deadline,
+  onCleanup,
+) {
   const env = { ...process.env, [DEADLINE_ENV]: new Date(deadline).toISOString() };
   delete env[DESCRIPTOR_PATH_ENV];
   delete env[PUBLISHER_BIN_ENV];
@@ -498,10 +530,12 @@ async function supervise({ command, watchStdin, requireP2P, bridge, publisher },
   let controlDir;
   let host;
   let uploadHook;
+  let finishLinuxRelease;
   try {
     // 先让已关闭的 SSH stdin 发出 EOF，然后才启动 helper 或发布进程。
     if (watchStdin) await new Promise((resolve) => setImmediate(resolve));
     signal.throwIfAborted();
+    if (linuxRelease) finishLinuxRelease = await beginLinuxRelease({ ...linuxRelease, deadline });
     if (publisher) {
       if (publisher.wrapper) {
         const wrapper = await readFile(publisher.wrapper, "utf8");
@@ -572,6 +606,7 @@ async function supervise({ command, watchStdin, requireP2P, bridge, publisher },
     }
     return result.code;
   } finally {
+    const sshEnded = signal.reason instanceof SupervisorError && signal.reason.exitCode === 129;
     controller.abort();
     clearTimeout(deadlineTimer);
     await renewal;
@@ -598,17 +633,41 @@ async function supervise({ command, watchStdin, requireP2P, bridge, publisher },
       }
       for (const [name, listener] of signalHandlers) process.off(name, listener);
     }
+    if (finishLinuxRelease) {
+      // 取消期间 hook 可能丢失子命令的错误，仍须逐一确认已启动的进程组退出。
+      onCleanup((exitCode) => {
+        if (activeGroups.size !== 0)
+          throw new SupervisorError("Linux release process group cleanup is unconfirmed");
+        return finishLinuxRelease(exitCode, sshEnded);
+      });
+    }
   }
 }
 
+let finishLinuxRelease;
 try {
   const startedAt = Date.now();
   if (!["darwin", "linux", "win32"].includes(process.platform)) {
     throw new SupervisorError("this supervisor requires macOS, Linux/WSL or Windows");
   }
   const invocation = parseInvocation(process.argv.slice(2));
-  process.exitCode = await supervise(invocation, getDeadline(startedAt, process.env[DEADLINE_ENV]));
+  process.exitCode = await supervise(
+    invocation,
+    getDeadline(startedAt, process.env[DEADLINE_ENV]),
+    (finish) => {
+      finishLinuxRelease = finish;
+    },
+  );
 } catch (error) {
   console.error(`[release-supervisor] ${error.message}`);
   process.exitCode = error.exitCode ?? 1;
+}
+
+if (finishLinuxRelease) {
+  try {
+    await finishLinuxRelease(process.exitCode);
+  } catch (error) {
+    console.error(`[release-supervisor] Linux cleanup receipt write failed: ${error.message}`);
+    process.exitCode = 1;
+  }
 }

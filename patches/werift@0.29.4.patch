@@ -1,5 +1,5 @@
 diff --git a/lib/index.mjs b/lib/index.mjs
-index 871a1054b11327520da726dc1e7cb436881f3c17..fbc3102aa4ebe4a03b8e9fd83b95cedbd32d6a9d 100644
+index 871a1054b11327520da726dc1e7cb436881f3c17..98a442358b0cff36dad42729ed4051d4f3ce7529 100644
 --- a/lib/index.mjs
 +++ b/lib/index.mjs
 @@ -34887,11 +34887,14 @@ var SCTP = class _SCTP {
@@ -13,11 +13,11 @@ index 871a1054b11327520da726dc1e7cb436881f3c17..fbc3102aa4ebe4a03b8e9fd83b95cedb
      }
      await this.maybePerformDeferredReset();
 +    if (this.tryDelayGapAck(chunks, resetPending)) return;
-+    this.cancelGapAckTimer();
++    this.cancelGapAckTimer("gapsNative");
      if (this.sackNeeded) {
        if (this.sackHasNewDataInPacket) {
          this.sackPacketCount++;
-@@ -34902,6 +34905,75 @@ var SCTP = class _SCTP {
+@@ -34902,6 +34905,83 @@ var SCTP = class _SCTP {
        await this.scheduleSack();
      }
    }
@@ -25,13 +25,18 @@ index 871a1054b11327520da726dc1e7cb436881f3c17..fbc3102aa4ebe4a03b8e9fd83b95cedb
 +    if (!Number.isInteger(delayMs) || delayMs < 1 || delayMs > 120 || !Number.isInteger(maxTsns) || maxTsns < 1 || maxTsns > 4096) {
 +      throw new RangeError("invalid SCTP gap ACK delay budget");
 +    }
-+    this.gapAckDelay ??= { delayMs, maxTsns, nativeAckAt: undefined, pending: undefined, gapsDelayed: 0, gapsFilled: 0, gapsExpired: 0, chunksDelayed: 0 };
++    this.gapAckDelay ??= { delayMs, maxTsns, nativeAckAt: undefined, pending: undefined, gapsDelayed: 0, gapsFilled: 0, gapsExpired: 0, gapsLateFilled: 0, gapsNative: 0, gapsClosed: 0, chunksDelayed: 0 };
 +  }
-+  cancelGapAckTimer() {
++  cancelGapAckTimer(outcome = "gapsClosed") {
 +    const delay = this.gapAckDelay;
 +    if (!delay?.pending) return;
++    delay[outcome]++;
 +    clearTimeout(delay.pending.timer);
 +    delay.pending = undefined;
++  }
++  sctpUploadSenderStats() {
++    this.uploadSenderStats ??= { fastRetransmittedChunks: 0, rtoExpirations: 0 };
++    return { ...this.uploadSenderStats };
 +  }
 +  sctpGapAckStats() {
 +    const delay = this.gapAckDelay;
@@ -42,6 +47,9 @@ index 871a1054b11327520da726dc1e7cb436881f3c17..fbc3102aa4ebe4a03b8e9fd83b95cedb
 +      gapsDelayed: delay?.gapsDelayed ?? 0,
 +      gapsFilled: delay?.gapsFilled ?? 0,
 +      gapsExpired: delay?.gapsExpired ?? 0,
++      gapsLateFilled: delay?.gapsLateFilled ?? 0,
++      gapsNative: delay?.gapsNative ?? 0,
++      gapsClosed: delay?.gapsClosed ?? 0,
 +      chunksDelayed: delay?.chunksDelayed ?? 0,
 +    };
 +  }
@@ -49,9 +57,8 @@ index 871a1054b11327520da726dc1e7cb436881f3c17..fbc3102aa4ebe4a03b8e9fd83b95cedb
 +    const delay = this.gapAckDelay;
 +    if (!delay || this.isStopped) return false;
 +    if (delay.pending && !this.sackMisOrdered.size) {
-+      // 缺口在窗口内补齐：撤销待发缺口反馈，本轮只需累计 SACK，不再向发送端报缺口。
-+      delay.gapsFilled++;
-+      this.cancelGapAckTimer();
++      // 计量迟到补齐，沿用原有累计 SACK 路径。
++      this.cancelGapAckTimer(performance.now() >= delay.pending.deadline ? "gapsLateFilled" : "gapsFilled");
 +      return false;
 +    }
 +    if (!this.sackNeeded || !this.sackMisOrdered.size) return false;
@@ -66,6 +73,8 @@ index 871a1054b11327520da726dc1e7cb436881f3c17..fbc3102aa4ebe4a03b8e9fd83b95cedb
 +        this.sackMisOrdered.size > delay.maxTsns ||
 +        [...this.sackMisOrdered].some((tsn) => tsnDistance(cumulativeTsn, tsn) > delay.maxTsns) ||
 +        (pending && performance.now() >= pending.deadline)) {
++      const expired = pending && performance.now() >= pending.deadline;
++      this.cancelGapAckTimer(expired ? "gapsExpired" : "gapsNative");
 +      delay.nativeAckAt = cumulativeTsn;
 +      return false;
 +    }
@@ -80,8 +89,7 @@ index 871a1054b11327520da726dc1e7cb436881f3c17..fbc3102aa4ebe4a03b8e9fd83b95cedb
 +    delay.chunksDelayed += count;
 +    next.timer = setTimeout(() => {
 +      if (delay.pending !== next || this.isStopped) return;
-+      delay.pending = undefined;
-+      delay.gapsExpired++;
++      this.cancelGapAckTimer("gapsExpired");
 +      // 超时后当前缺口进入正常丢包反馈，后续 SACK 无需再等待同一缺口。
 +      delay.nativeAckAt = this.lastReceivedTsn;
 +      this.scheduleSack().catch((error) => log34("send gap sack failed", error.message));
@@ -93,7 +101,7 @@ index 871a1054b11327520da726dc1e7cb436881f3c17..fbc3102aa4ebe4a03b8e9fd83b95cedb
    async scheduleSack() {
      if (this.isStopped) return;
      if (!this.sackNeeded) return;
-@@ -34940,13 +35012,22 @@ var SCTP = class _SCTP {
+@@ -34940,13 +35020,22 @@ var SCTP = class _SCTP {
      sack.advertisedRwnd = Math.max(0, this.advertisedRwnd);
      sack.duplicates = [...this.sackDuplicates];
      sack.gaps = gaps;
@@ -120,7 +128,25 @@ index 871a1054b11327520da726dc1e7cb436881f3c17..fbc3102aa4ebe4a03b8e9fd83b95cedb
    }
    async receiveChunk(chunk) {
      switch (chunk.type) {
-@@ -36245,6 +36326,7 @@ var SCTP = class _SCTP {
+@@ -35695,6 +35784,9 @@ var SCTP = class _SCTP {
+           this.setRetransmitPending(dataChunk, false);
+           dataChunk.reneged = false;
+           dataChunk.sentCount++;
++          if (this.uploadSenderStats && dataChunk.fastRetransmitted) {
++            this.uploadSenderStats.fastRetransmittedChunks++;
++          }
+           await this.sendChunk(dataChunk).catch((err6) => {
+             log34("send data failed", err6.message);
+           });
+@@ -35875,6 +35967,7 @@ var SCTP = class _SCTP {
+   timer3Expired = () => {
+     if (this.isStopped) return;
+     this.timer3Handle = void 0;
++    if (this.uploadSenderStats) this.uploadSenderStats.rtoExpirations++;
+     this.sentQueue.forEach((chunk) => {
+       if (chunk.acked || chunk.abandoned) return;
+       chunk.fastRetransmitted = false;
+@@ -36245,6 +36338,7 @@ var SCTP = class _SCTP {
        this.heartbeatStart();
      } else if (state2 === SCTP_STATE.CLOSED) {
        this.isClosed = true;
@@ -128,7 +154,7 @@ index 871a1054b11327520da726dc1e7cb436881f3c17..fbc3102aa4ebe4a03b8e9fd83b95cedb
        this.timer1Cancel();
        this.timer2Cancel();
        this.timer3Cancel();
-@@ -36272,6 +36354,7 @@ var SCTP = class _SCTP {
+@@ -36272,6 +36366,7 @@ var SCTP = class _SCTP {
        return;
      }
      this.isStopping = true;
@@ -137,7 +163,7 @@ index 871a1054b11327520da726dc1e7cb436881f3c17..fbc3102aa4ebe4a03b8e9fd83b95cedb
      if (this.sackTimeout) {
        clearTimeout(this.sackTimeout);
 diff --git a/lib/polyfill/dom.mjs b/lib/polyfill/dom.mjs
-index feafda4b6725a9d6870492d8a67466e6007a2b00..65251d32077ca325974acedf6638c0ef9267ec9e 100644
+index feafda4b6725a9d6870492d8a67466e6007a2b00..39b327b0495033059c2fbc7772c6241e96318f4b 100644
 --- a/lib/polyfill/dom.mjs
 +++ b/lib/polyfill/dom.mjs
 @@ -32709,11 +32709,14 @@ var SCTP = class _SCTP {
@@ -151,11 +177,11 @@ index feafda4b6725a9d6870492d8a67466e6007a2b00..65251d32077ca325974acedf6638c0ef
      }
      await this.maybePerformDeferredReset();
 +    if (this.tryDelayGapAck(chunks, resetPending)) return;
-+    this.cancelGapAckTimer();
++    this.cancelGapAckTimer("gapsNative");
      if (this.sackNeeded) {
        if (this.sackHasNewDataInPacket) {
          this.sackPacketCount++;
-@@ -32724,6 +32727,75 @@ var SCTP = class _SCTP {
+@@ -32724,6 +32727,83 @@ var SCTP = class _SCTP {
        await this.scheduleSack();
      }
    }
@@ -163,13 +189,18 @@ index feafda4b6725a9d6870492d8a67466e6007a2b00..65251d32077ca325974acedf6638c0ef
 +    if (!Number.isInteger(delayMs) || delayMs < 1 || delayMs > 120 || !Number.isInteger(maxTsns) || maxTsns < 1 || maxTsns > 4096) {
 +      throw new RangeError("invalid SCTP gap ACK delay budget");
 +    }
-+    this.gapAckDelay ??= { delayMs, maxTsns, nativeAckAt: undefined, pending: undefined, gapsDelayed: 0, gapsFilled: 0, gapsExpired: 0, chunksDelayed: 0 };
++    this.gapAckDelay ??= { delayMs, maxTsns, nativeAckAt: undefined, pending: undefined, gapsDelayed: 0, gapsFilled: 0, gapsExpired: 0, gapsLateFilled: 0, gapsNative: 0, gapsClosed: 0, chunksDelayed: 0 };
 +  }
-+  cancelGapAckTimer() {
++  cancelGapAckTimer(outcome = "gapsClosed") {
 +    const delay = this.gapAckDelay;
 +    if (!delay?.pending) return;
++    delay[outcome]++;
 +    clearTimeout(delay.pending.timer);
 +    delay.pending = undefined;
++  }
++  sctpUploadSenderStats() {
++    this.uploadSenderStats ??= { fastRetransmittedChunks: 0, rtoExpirations: 0 };
++    return { ...this.uploadSenderStats };
 +  }
 +  sctpGapAckStats() {
 +    const delay = this.gapAckDelay;
@@ -180,6 +211,9 @@ index feafda4b6725a9d6870492d8a67466e6007a2b00..65251d32077ca325974acedf6638c0ef
 +      gapsDelayed: delay?.gapsDelayed ?? 0,
 +      gapsFilled: delay?.gapsFilled ?? 0,
 +      gapsExpired: delay?.gapsExpired ?? 0,
++      gapsLateFilled: delay?.gapsLateFilled ?? 0,
++      gapsNative: delay?.gapsNative ?? 0,
++      gapsClosed: delay?.gapsClosed ?? 0,
 +      chunksDelayed: delay?.chunksDelayed ?? 0,
 +    };
 +  }
@@ -187,9 +221,8 @@ index feafda4b6725a9d6870492d8a67466e6007a2b00..65251d32077ca325974acedf6638c0ef
 +    const delay = this.gapAckDelay;
 +    if (!delay || this.isStopped) return false;
 +    if (delay.pending && !this.sackMisOrdered.size) {
-+      // 缺口在窗口内补齐：撤销待发缺口反馈，本轮只需累计 SACK，不再向发送端报缺口。
-+      delay.gapsFilled++;
-+      this.cancelGapAckTimer();
++      // 计量迟到补齐，沿用原有累计 SACK 路径。
++      this.cancelGapAckTimer(performance.now() >= delay.pending.deadline ? "gapsLateFilled" : "gapsFilled");
 +      return false;
 +    }
 +    if (!this.sackNeeded || !this.sackMisOrdered.size) return false;
@@ -204,6 +237,8 @@ index feafda4b6725a9d6870492d8a67466e6007a2b00..65251d32077ca325974acedf6638c0ef
 +        this.sackMisOrdered.size > delay.maxTsns ||
 +        [...this.sackMisOrdered].some((tsn) => tsnDistance(cumulativeTsn, tsn) > delay.maxTsns) ||
 +        (pending && performance.now() >= pending.deadline)) {
++      const expired = pending && performance.now() >= pending.deadline;
++      this.cancelGapAckTimer(expired ? "gapsExpired" : "gapsNative");
 +      delay.nativeAckAt = cumulativeTsn;
 +      return false;
 +    }
@@ -218,8 +253,7 @@ index feafda4b6725a9d6870492d8a67466e6007a2b00..65251d32077ca325974acedf6638c0ef
 +    delay.chunksDelayed += count;
 +    next.timer = setTimeout(() => {
 +      if (delay.pending !== next || this.isStopped) return;
-+      delay.pending = undefined;
-+      delay.gapsExpired++;
++      this.cancelGapAckTimer("gapsExpired");
 +      // 超时后当前缺口进入正常丢包反馈，后续 SACK 无需再等待同一缺口。
 +      delay.nativeAckAt = this.lastReceivedTsn;
 +      this.scheduleSack().catch((error) => log34("send gap sack failed", error.message));
@@ -231,7 +265,7 @@ index feafda4b6725a9d6870492d8a67466e6007a2b00..65251d32077ca325974acedf6638c0ef
    async scheduleSack() {
      if (this.isStopped) return;
      if (!this.sackNeeded) return;
-@@ -32762,13 +32834,22 @@ var SCTP = class _SCTP {
+@@ -32762,13 +32842,22 @@ var SCTP = class _SCTP {
      sack.advertisedRwnd = Math.max(0, this.advertisedRwnd);
      sack.duplicates = [...this.sackDuplicates];
      sack.gaps = gaps;
@@ -258,7 +292,25 @@ index feafda4b6725a9d6870492d8a67466e6007a2b00..65251d32077ca325974acedf6638c0ef
    }
    async receiveChunk(chunk) {
      switch (chunk.type) {
-@@ -34067,6 +34148,7 @@ var SCTP = class _SCTP {
+@@ -33517,6 +33606,9 @@ var SCTP = class _SCTP {
+           this.setRetransmitPending(dataChunk, false);
+           dataChunk.reneged = false;
+           dataChunk.sentCount++;
++          if (this.uploadSenderStats && dataChunk.fastRetransmitted) {
++            this.uploadSenderStats.fastRetransmittedChunks++;
++          }
+           await this.sendChunk(dataChunk).catch((err6) => {
+             log34("send data failed", err6.message);
+           });
+@@ -33697,6 +33789,7 @@ var SCTP = class _SCTP {
+   timer3Expired = () => {
+     if (this.isStopped) return;
+     this.timer3Handle = void 0;
++    if (this.uploadSenderStats) this.uploadSenderStats.rtoExpirations++;
+     this.sentQueue.forEach((chunk) => {
+       if (chunk.acked || chunk.abandoned) return;
+       chunk.fastRetransmitted = false;
+@@ -34067,6 +34160,7 @@ var SCTP = class _SCTP {
        this.heartbeatStart();
      } else if (state2 === SCTP_STATE.CLOSED) {
        this.isClosed = true;
@@ -266,7 +318,7 @@ index feafda4b6725a9d6870492d8a67466e6007a2b00..65251d32077ca325974acedf6638c0ef
        this.timer1Cancel();
        this.timer2Cancel();
        this.timer3Cancel();
-@@ -34094,6 +34176,7 @@ var SCTP = class _SCTP {
+@@ -34094,6 +34188,7 @@ var SCTP = class _SCTP {
        return;
      }
      this.isStopping = true;
@@ -275,7 +327,7 @@ index feafda4b6725a9d6870492d8a67466e6007a2b00..65251d32077ca325974acedf6638c0ef
      if (this.sackTimeout) {
        clearTimeout(this.sackTimeout);
 diff --git a/lib/polyfill/index.mjs b/lib/polyfill/index.mjs
-index cd66d9e347cea1c7ff3d8d6de3b6e47ea7f99404..bdd0fcab27b3f1c4202c7e687d7e75ccb7351336 100644
+index cd66d9e347cea1c7ff3d8d6de3b6e47ea7f99404..636706b5b8e93e73c899f3220f14ef474d234867 100644
 --- a/lib/polyfill/index.mjs
 +++ b/lib/polyfill/index.mjs
 @@ -32025,11 +32025,14 @@ var SCTP = class _SCTP {
@@ -289,11 +341,11 @@ index cd66d9e347cea1c7ff3d8d6de3b6e47ea7f99404..bdd0fcab27b3f1c4202c7e687d7e75cc
      }
      await this.maybePerformDeferredReset();
 +    if (this.tryDelayGapAck(chunks, resetPending)) return;
-+    this.cancelGapAckTimer();
++    this.cancelGapAckTimer("gapsNative");
      if (this.sackNeeded) {
        if (this.sackHasNewDataInPacket) {
          this.sackPacketCount++;
-@@ -32040,6 +32043,75 @@ var SCTP = class _SCTP {
+@@ -32040,6 +32043,83 @@ var SCTP = class _SCTP {
        await this.scheduleSack();
      }
    }
@@ -301,13 +353,18 @@ index cd66d9e347cea1c7ff3d8d6de3b6e47ea7f99404..bdd0fcab27b3f1c4202c7e687d7e75cc
 +    if (!Number.isInteger(delayMs) || delayMs < 1 || delayMs > 120 || !Number.isInteger(maxTsns) || maxTsns < 1 || maxTsns > 4096) {
 +      throw new RangeError("invalid SCTP gap ACK delay budget");
 +    }
-+    this.gapAckDelay ??= { delayMs, maxTsns, nativeAckAt: undefined, pending: undefined, gapsDelayed: 0, gapsFilled: 0, gapsExpired: 0, chunksDelayed: 0 };
++    this.gapAckDelay ??= { delayMs, maxTsns, nativeAckAt: undefined, pending: undefined, gapsDelayed: 0, gapsFilled: 0, gapsExpired: 0, gapsLateFilled: 0, gapsNative: 0, gapsClosed: 0, chunksDelayed: 0 };
 +  }
-+  cancelGapAckTimer() {
++  cancelGapAckTimer(outcome = "gapsClosed") {
 +    const delay = this.gapAckDelay;
 +    if (!delay?.pending) return;
++    delay[outcome]++;
 +    clearTimeout(delay.pending.timer);
 +    delay.pending = undefined;
++  }
++  sctpUploadSenderStats() {
++    this.uploadSenderStats ??= { fastRetransmittedChunks: 0, rtoExpirations: 0 };
++    return { ...this.uploadSenderStats };
 +  }
 +  sctpGapAckStats() {
 +    const delay = this.gapAckDelay;
@@ -318,6 +375,9 @@ index cd66d9e347cea1c7ff3d8d6de3b6e47ea7f99404..bdd0fcab27b3f1c4202c7e687d7e75cc
 +      gapsDelayed: delay?.gapsDelayed ?? 0,
 +      gapsFilled: delay?.gapsFilled ?? 0,
 +      gapsExpired: delay?.gapsExpired ?? 0,
++      gapsLateFilled: delay?.gapsLateFilled ?? 0,
++      gapsNative: delay?.gapsNative ?? 0,
++      gapsClosed: delay?.gapsClosed ?? 0,
 +      chunksDelayed: delay?.chunksDelayed ?? 0,
 +    };
 +  }
@@ -325,9 +385,8 @@ index cd66d9e347cea1c7ff3d8d6de3b6e47ea7f99404..bdd0fcab27b3f1c4202c7e687d7e75cc
 +    const delay = this.gapAckDelay;
 +    if (!delay || this.isStopped) return false;
 +    if (delay.pending && !this.sackMisOrdered.size) {
-+      // 缺口在窗口内补齐：撤销待发缺口反馈，本轮只需累计 SACK，不再向发送端报缺口。
-+      delay.gapsFilled++;
-+      this.cancelGapAckTimer();
++      // 计量迟到补齐，沿用原有累计 SACK 路径。
++      this.cancelGapAckTimer(performance.now() >= delay.pending.deadline ? "gapsLateFilled" : "gapsFilled");
 +      return false;
 +    }
 +    if (!this.sackNeeded || !this.sackMisOrdered.size) return false;
@@ -342,6 +401,8 @@ index cd66d9e347cea1c7ff3d8d6de3b6e47ea7f99404..bdd0fcab27b3f1c4202c7e687d7e75cc
 +        this.sackMisOrdered.size > delay.maxTsns ||
 +        [...this.sackMisOrdered].some((tsn) => tsnDistance(cumulativeTsn, tsn) > delay.maxTsns) ||
 +        (pending && performance.now() >= pending.deadline)) {
++      const expired = pending && performance.now() >= pending.deadline;
++      this.cancelGapAckTimer(expired ? "gapsExpired" : "gapsNative");
 +      delay.nativeAckAt = cumulativeTsn;
 +      return false;
 +    }
@@ -356,8 +417,7 @@ index cd66d9e347cea1c7ff3d8d6de3b6e47ea7f99404..bdd0fcab27b3f1c4202c7e687d7e75cc
 +    delay.chunksDelayed += count;
 +    next.timer = setTimeout(() => {
 +      if (delay.pending !== next || this.isStopped) return;
-+      delay.pending = undefined;
-+      delay.gapsExpired++;
++      this.cancelGapAckTimer("gapsExpired");
 +      // 超时后当前缺口进入正常丢包反馈，后续 SACK 无需再等待同一缺口。
 +      delay.nativeAckAt = this.lastReceivedTsn;
 +      this.scheduleSack().catch((error) => log33("send gap sack failed", error.message));
@@ -369,7 +429,7 @@ index cd66d9e347cea1c7ff3d8d6de3b6e47ea7f99404..bdd0fcab27b3f1c4202c7e687d7e75cc
    async scheduleSack() {
      if (this.isStopped) return;
      if (!this.sackNeeded) return;
-@@ -32078,13 +32150,22 @@ var SCTP = class _SCTP {
+@@ -32078,13 +32158,22 @@ var SCTP = class _SCTP {
      sack.advertisedRwnd = Math.max(0, this.advertisedRwnd);
      sack.duplicates = [...this.sackDuplicates];
      sack.gaps = gaps;
@@ -396,7 +456,25 @@ index cd66d9e347cea1c7ff3d8d6de3b6e47ea7f99404..bdd0fcab27b3f1c4202c7e687d7e75cc
    }
    async receiveChunk(chunk) {
      switch (chunk.type) {
-@@ -33383,6 +33464,7 @@ var SCTP = class _SCTP {
+@@ -32833,6 +32922,9 @@ var SCTP = class _SCTP {
+           this.setRetransmitPending(dataChunk, false);
+           dataChunk.reneged = false;
+           dataChunk.sentCount++;
++          if (this.uploadSenderStats && dataChunk.fastRetransmitted) {
++            this.uploadSenderStats.fastRetransmittedChunks++;
++          }
+           await this.sendChunk(dataChunk).catch((err6) => {
+             log33("send data failed", err6.message);
+           });
+@@ -33013,6 +33105,7 @@ var SCTP = class _SCTP {
+   timer3Expired = () => {
+     if (this.isStopped) return;
+     this.timer3Handle = void 0;
++    if (this.uploadSenderStats) this.uploadSenderStats.rtoExpirations++;
+     this.sentQueue.forEach((chunk) => {
+       if (chunk.acked || chunk.abandoned) return;
+       chunk.fastRetransmitted = false;
+@@ -33383,6 +33476,7 @@ var SCTP = class _SCTP {
        this.heartbeatStart();
      } else if (state2 === SCTP_STATE.CLOSED) {
        this.isClosed = true;
@@ -404,7 +482,7 @@ index cd66d9e347cea1c7ff3d8d6de3b6e47ea7f99404..bdd0fcab27b3f1c4202c7e687d7e75cc
        this.timer1Cancel();
        this.timer2Cancel();
        this.timer3Cancel();
-@@ -33410,6 +33492,7 @@ var SCTP = class _SCTP {
+@@ -33410,6 +33504,7 @@ var SCTP = class _SCTP {
        return;
      }
      this.isStopping = true;
@@ -413,25 +491,35 @@ index cd66d9e347cea1c7ff3d8d6de3b6e47ea7f99404..bdd0fcab27b3f1c4202c7e687d7e75cc
      if (this.sackTimeout) {
        clearTimeout(this.sackTimeout);
 diff --git a/lib/sctp/src/sctp.d.ts b/lib/sctp/src/sctp.d.ts
-index 0bc11a0bcfb4b4cc28df31ad39696ace135380ae..e4a8ac081b35bd8fc2da02bdc628ba3e48261b5c 100644
+index 0bc11a0bcfb4b4cc28df31ad39696ace135380ae..1f507e4ec3744c22bbe4b833248f33dc1761604f 100644
 --- a/lib/sctp/src/sctp.d.ts
 +++ b/lib/sctp/src/sctp.d.ts
-@@ -187,6 +187,10 @@ export declare class SCTP {
+@@ -187,6 +187,12 @@ export declare class SCTP {
      static client(transport: Transport, port?: number, options?: SCTPOptions): SCTP;
      static server(transport: Transport, port?: number, options?: SCTPOptions): SCTP;
      private handleData;
 +    /** Enable bounded TSN-gap ACK delay for this receiver. */
 +    enableGapAckDelay(delayMs: number, maxTsns: number): void;
 +    /** Read-only counters of the gap ACK delay strategy. */
-+    sctpGapAckStats(): { enabled: boolean; delayMs: number; maxTsns: number; gapsDelayed: number; gapsFilled: number; gapsExpired: number; chunksDelayed: number };
++    sctpGapAckStats(): { enabled: boolean; delayMs: number; maxTsns: number; gapsDelayed: number; gapsFilled: number; gapsExpired: number; gapsLateFilled: number; gapsNative: number; gapsClosed: number; chunksDelayed: number };
++    /** Start sender observation for this association and return a counter snapshot. */
++    sctpUploadSenderStats(): { fastRetransmittedChunks: number; rtoExpirations: number };
      private scheduleSack;
      private sendSack;
      private receiveChunk;
 diff --git a/lib/sctp/src/sctp.js b/lib/sctp/src/sctp.js
-index 5dba55b9190927720b4a9a2a87435a915173b6b1..22bb036eb595787ba6329845e9ef4763af9dd207 100644
+index 5dba55b9190927720b4a9a2a87435a915173b6b1..e8e40caa09fa64e8ba6279f460af1f7b293daa95 100644
 --- a/lib/sctp/src/sctp.js
 +++ b/lib/sctp/src/sctp.js
-@@ -1001,6 +1001,7 @@ class SCTP {
+@@ -814,6 +814,7 @@ class SCTP {
+                 if (this.isStopped)
+                     return;
+                 this.timer3Handle = undefined;
++                if (this.uploadSenderStats) this.uploadSenderStats.rtoExpirations++;
+                 // # mark retransmit or abandoned chunks
+                 // RFC 9260 §6.3.3 (E3): only outstanding chunks; gap-acked ones are kept
+                 // for reneging but not retransmitted.
+@@ -1001,6 +1002,7 @@ class SCTP {
          if (verificationTag !== expectedTag) {
              return;
          }
@@ -439,16 +527,16 @@ index 5dba55b9190927720b4a9a2a87435a915173b6b1..22bb036eb595787ba6329845e9ef4763
          this.sackHasNewDataInPacket = false;
          for (const chunk of chunks) {
              await this.receiveChunk(chunk);
-@@ -1008,6 +1009,8 @@ class SCTP {
+@@ -1008,6 +1010,8 @@ class SCTP {
          // Messages of this packet are delivered by now, so the last message before
          // the reset boundary reaches onReceive before onReconfigStreams.
          await this.maybePerformDeferredReset();
 +        if (this.tryDelayGapAck(chunks, resetPending)) return;
-+        this.cancelGapAckTimer();
++        this.cancelGapAckTimer("gapsNative");
          if (this.sackNeeded) {
              // RFC 9260 delayed ACK guidance is per packet ("every second packet").
              if (this.sackHasNewDataInPacket) {
-@@ -1019,6 +1022,75 @@ class SCTP {
+@@ -1019,6 +1023,83 @@ class SCTP {
              await this.scheduleSack();
          }
      }
@@ -456,13 +544,18 @@ index 5dba55b9190927720b4a9a2a87435a915173b6b1..22bb036eb595787ba6329845e9ef4763
 +      if (!Number.isInteger(delayMs) || delayMs < 1 || delayMs > 120 || !Number.isInteger(maxTsns) || maxTsns < 1 || maxTsns > 4096) {
 +        throw new RangeError("invalid SCTP gap ACK delay budget");
 +      }
-+      this.gapAckDelay ??= { delayMs, maxTsns, nativeAckAt: undefined, pending: undefined, gapsDelayed: 0, gapsFilled: 0, gapsExpired: 0, chunksDelayed: 0 };
++      this.gapAckDelay ??= { delayMs, maxTsns, nativeAckAt: undefined, pending: undefined, gapsDelayed: 0, gapsFilled: 0, gapsExpired: 0, gapsLateFilled: 0, gapsNative: 0, gapsClosed: 0, chunksDelayed: 0 };
 +    }
-+    cancelGapAckTimer() {
++    cancelGapAckTimer(outcome = "gapsClosed") {
 +      const delay = this.gapAckDelay;
 +      if (!delay?.pending) return;
++      delay[outcome]++;
 +      clearTimeout(delay.pending.timer);
 +      delay.pending = undefined;
++    }
++    sctpUploadSenderStats() {
++      this.uploadSenderStats ??= { fastRetransmittedChunks: 0, rtoExpirations: 0 };
++      return { ...this.uploadSenderStats };
 +    }
 +    sctpGapAckStats() {
 +      const delay = this.gapAckDelay;
@@ -473,6 +566,9 @@ index 5dba55b9190927720b4a9a2a87435a915173b6b1..22bb036eb595787ba6329845e9ef4763
 +        gapsDelayed: delay?.gapsDelayed ?? 0,
 +        gapsFilled: delay?.gapsFilled ?? 0,
 +        gapsExpired: delay?.gapsExpired ?? 0,
++        gapsLateFilled: delay?.gapsLateFilled ?? 0,
++        gapsNative: delay?.gapsNative ?? 0,
++        gapsClosed: delay?.gapsClosed ?? 0,
 +        chunksDelayed: delay?.chunksDelayed ?? 0,
 +      };
 +    }
@@ -480,9 +576,8 @@ index 5dba55b9190927720b4a9a2a87435a915173b6b1..22bb036eb595787ba6329845e9ef4763
 +      const delay = this.gapAckDelay;
 +      if (!delay || this.isStopped) return false;
 +      if (delay.pending && !this.sackMisOrdered.size) {
-+        // 缺口在窗口内补齐：撤销待发缺口反馈，本轮只需累计 SACK，不再向发送端报缺口。
-+        delay.gapsFilled++;
-+        this.cancelGapAckTimer();
++        // 计量迟到补齐，沿用原有累计 SACK 路径。
++        this.cancelGapAckTimer(performance.now() >= delay.pending.deadline ? "gapsLateFilled" : "gapsFilled");
 +        return false;
 +      }
 +      if (!this.sackNeeded || !this.sackMisOrdered.size) return false;
@@ -497,6 +592,8 @@ index 5dba55b9190927720b4a9a2a87435a915173b6b1..22bb036eb595787ba6329845e9ef4763
 +          this.sackMisOrdered.size > delay.maxTsns ||
 +          [...this.sackMisOrdered].some((tsn) => tsnDistance(cumulativeTsn, tsn) > delay.maxTsns) ||
 +          (pending && performance.now() >= pending.deadline)) {
++        const expired = pending && performance.now() >= pending.deadline;
++        this.cancelGapAckTimer(expired ? "gapsExpired" : "gapsNative");
 +        delay.nativeAckAt = cumulativeTsn;
 +        return false;
 +      }
@@ -511,8 +608,7 @@ index 5dba55b9190927720b4a9a2a87435a915173b6b1..22bb036eb595787ba6329845e9ef4763
 +      delay.chunksDelayed += count;
 +      next.timer = setTimeout(() => {
 +        if (delay.pending !== next || this.isStopped) return;
-+        delay.pending = undefined;
-+        delay.gapsExpired++;
++        this.cancelGapAckTimer("gapsExpired");
 +        // 超时后当前缺口进入正常丢包反馈，后续 SACK 无需再等待同一缺口。
 +        delay.nativeAckAt = this.lastReceivedTsn;
 +        this.scheduleSack().catch((error) => log("send gap sack failed", error.message));
@@ -524,7 +620,7 @@ index 5dba55b9190927720b4a9a2a87435a915173b6b1..22bb036eb595787ba6329845e9ef4763
      async scheduleSack() {
          if (this.isStopped)
              return;
-@@ -1064,13 +1136,22 @@ class SCTP {
+@@ -1064,13 +1145,22 @@ class SCTP {
          sack.advertisedRwnd = Math.max(0, this.advertisedRwnd);
          sack.duplicates = [...this.sackDuplicates];
          sack.gaps = gaps;
@@ -551,7 +647,17 @@ index 5dba55b9190927720b4a9a2a87435a915173b6b1..22bb036eb595787ba6329845e9ef4763
      }
      async receiveChunk(chunk) {
          switch (chunk.type) {
-@@ -2364,6 +2445,7 @@ class SCTP {
+@@ -1873,6 +1963,9 @@ class SCTP {
+                     this.setRetransmitPending(dataChunk, false);
+                     dataChunk.reneged = false;
+                     dataChunk.sentCount++;
++                    if (this.uploadSenderStats && dataChunk.fastRetransmitted) {
++                      this.uploadSenderStats.fastRetransmittedChunks++;
++                    }
+                     await this.sendChunk(dataChunk).catch((err) => {
+                         log("send data failed", err.message);
+                     });
+@@ -2364,6 +2457,7 @@ class SCTP {
          }
          else if (state === const_1.SCTP_STATE.CLOSED) {
              this.isClosed = true;
@@ -559,7 +665,7 @@ index 5dba55b9190927720b4a9a2a87435a915173b6b1..22bb036eb595787ba6329845e9ef4763
              this.timer1Cancel();
              this.timer2Cancel();
              this.timer3Cancel();
-@@ -2392,6 +2474,7 @@ class SCTP {
+@@ -2392,6 +2486,7 @@ class SCTP {
              return;
          }
          this.isStopping = true;

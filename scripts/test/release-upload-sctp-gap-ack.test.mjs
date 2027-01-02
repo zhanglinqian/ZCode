@@ -122,7 +122,7 @@ for (const mixed of [false, true]) {
   test(`发布 SCTP 对${mixed ? "混合包" : "到期后到达的纯 SACK"}立即反馈缺口`, async (t) => {
     let now = 0;
     t.mock.method(performance, "now", () => now);
-    const { association, receive, sacks, tick } = fixture(t);
+    const { association, receive, sacks, tick, stats } = fixture(t);
     await receive(data(102, 1));
     const reverseSack = new SackChunk();
     reverseSack.cumulativeTsn = association.lastSackedTsn;
@@ -131,16 +131,34 @@ for (const mixed of [false, true]) {
     assert.deepEqual(sacks().map((sack) => sack.gaps), [[[2, mixed ? 3 : 2]]]);
     await tick(5);
     assert.equal(sacks().length, 1);
+    assert.equal(stats().gapsDelayed, 1);
+    assert.equal(stats().gapsNative, mixed ? 1 : 0);
+    assert.equal(stats().gapsExpired, mixed ? 0 : 1);
   });
 }
 
 test("发布 SCTP 收到对端 ABORT 后取消待发 SACK", async (t) => {
-  const { receive, sacks, tick, association } = fixture(t);
+  const { receive, sacks, tick, association, stats } = fixture(t);
   await receive(data(102, 1));
   await receive(new AbortChunk());
   assert.equal(association.state, "closed");
   await tick(5);
   assert.equal(sacks().length, 0);
+  assert.equal(stats().gapsClosed, 1);
+});
+
+test("发布 SCTP 计量定时器尚未执行时的迟到补齐", async (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const { receive, sacks, tick, stats } = fixture(t);
+  await receive(data(102, 1));
+  now = 6;
+  await receive(data(101));
+  await tick(5);
+  assert.deepEqual(sacks().map((sack) => [sack.cumulativeTsn, sack.gaps]), [[102, []]]);
+  assert.equal(stats().gapsFilled, 0);
+  assert.equal(stats().gapsLateFilled, 1);
+  assert.equal(stats().gapsExpired, 0);
 });
 
 test("发布 SCTP 遇到重复 DATA 或含非首 DATA 的控制包时发送原生反馈", async (t) => {
@@ -280,7 +298,8 @@ test("放宽预算下缺口在窗口内补齐则全程不报缺口，计数器�
   assert.deepEqual(sacks()[0].gaps, []);
   assert.deepEqual(stats(), {
     enabled: true, delayMs: 120, maxTsns: 4096,
-    gapsDelayed: 1, gapsFilled: 1, gapsExpired: 0, chunksDelayed: 1,
+    gapsDelayed: 1, gapsFilled: 1, gapsExpired: 0, gapsLateFilled: 0,
+    gapsNative: 0, gapsClosed: 0, chunksDelayed: 1,
   });
 });
 
@@ -299,7 +318,8 @@ test("未启用策略时快照为 enabled:false 全零", async (t) => {
   const { stats } = fixture(t, { enabled: false });
   assert.deepEqual(stats(), {
     enabled: false, delayMs: 0, maxTsns: 0,
-    gapsDelayed: 0, gapsFilled: 0, gapsExpired: 0, chunksDelayed: 0,
+    gapsDelayed: 0, gapsFilled: 0, gapsExpired: 0, gapsLateFilled: 0,
+    gapsNative: 0, gapsClosed: 0, chunksDelayed: 0,
   });
 });
 
@@ -331,7 +351,9 @@ test("实际 werift DataChannel 放宽预算下丢失 DATA 仍重传并完整交
   await opened;
   target.sctpTransport.sctp.enableGapAckDelay(120, 4096);
 
-  const carrier = host.sctpTransport.sctp.transport;
+  const sender = host.sctpTransport.sctp;
+  assert.deepEqual(sender.sctpUploadSenderStats(), { fastRetransmittedChunks: 0, rtoExpirations: 0 });
+  const carrier = sender.transport;
   const send = carrier.send.bind(carrier);
   let droppedTsn;
   let retransmissions = 0;
@@ -352,6 +374,8 @@ test("实际 werift DataChannel 放宽预算下丢失 DATA 仍重传并完整交
   for (let index = 0; index < 16; index++) outgoing.send(Buffer.alloc(512, index));
   await finished;
   assert.ok(retransmissions >= 1);
+  const { fastRetransmittedChunks, rtoExpirations } = sender.sctpUploadSenderStats();
+  assert.ok(fastRetransmittedChunks + rtoExpirations >= 1);
   assert.deepEqual(confirmations, Array.from({ length: 16 }, (_, index) => index));
   const stats = target.sctpTransport.sctp.sctpGapAckStats();
   assert.equal(stats.delayMs, 120);

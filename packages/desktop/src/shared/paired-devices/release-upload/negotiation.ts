@@ -14,6 +14,7 @@ import {
 import {
   createPairedDeviceP2pService,
   PairedDeviceP2pError,
+  type PairedDeviceP2pByteStream,
   type PairedDeviceP2pConnection,
   type PairedDeviceP2pReleaseAdapter,
   type PairedDeviceP2pServiceDependencies,
@@ -40,7 +41,6 @@ type P2pDependencies = Pick<
   | "getLocalDeviceId"
   | "getStunUrls"
   | "verifyPeerSignature"
-  | "onIncomingStream"
 >;
 
 export interface ReleaseUploadNegotiatorDependencies extends P2pDependencies {
@@ -50,11 +50,22 @@ export interface ReleaseUploadNegotiatorDependencies extends P2pDependencies {
   authorizeIncoming?(peer: PairedDeviceRecord): "allow" | "unsupported" | "policy-denied";
   resolveSourceIPv4: PairedDeviceP2pReleaseAdapter["resolveSourceIPv4"];
   createStream: PairedDeviceP2pReleaseAdapter["createStream"];
+  onIncomingStream(
+    stream: PairedDeviceP2pByteStream,
+    sourceDeviceId: PairedDeviceId,
+    markAuthenticated: () => void,
+    negotiationId: string,
+  ): void;
+}
+
+export interface ReleaseUploadConnection extends PairedDeviceP2pConnection {
+  /** 本次 P2P association 的协商 ID，双端遥测使用同一值关联。 */
+  negotiationId: string;
 }
 
 export interface ReleaseUploadNegotiator {
   /** One Host attempt. Abort closes the association even after the stream is handed off. */
-  connect(peerDeviceId: PairedDeviceId, signal?: AbortSignal): Promise<PairedDeviceP2pConnection>;
+  connect(peerDeviceId: PairedDeviceId, signal?: AbortSignal): Promise<ReleaseUploadConnection>;
   handleCapability(message: ReleaseUploadCapability): void;
   handleSignal(message: ReleaseUploadSignal): void;
   handleError(error: RelayError): void;
@@ -72,7 +83,7 @@ interface Attempt {
   localDeviceId?: PairedDeviceId;
   negotiationId?: string;
   timer?: ReturnType<typeof setTimeout>;
-  result?: PromiseWithResolvers<PairedDeviceP2pConnection>;
+  result?: PromiseWithResolvers<ReleaseUploadConnection>;
   controller: AbortController;
   removeAbortListener?: () => void;
 }
@@ -235,11 +246,11 @@ export function createReleaseUploadNegotiator(
     },
     onIncomingStream(stream, peerDeviceId, markAuthenticated) {
       const attempt = owners.get(peerDeviceId);
-      if (!attempt || !watchStream(attempt, stream)) {
+      if (!attempt?.negotiationId || !watchStream(attempt, stream)) {
         stream.destroy();
         return;
       }
-      dependencies.onIncomingStream(stream, peerDeviceId, markAuthenticated);
+      dependencies.onIncomingStream(stream, peerDeviceId, markAuthenticated, attempt.negotiationId);
     },
   });
 
@@ -402,7 +413,8 @@ export function createReleaseUploadNegotiator(
         if (current(attempt)) throw failure("closed", false);
         return;
       }
-      attempt.result?.resolve(connection);
+      if (!attempt.negotiationId) throw failure("negotiationMismatch");
+      attempt.result?.resolve({ ...connection, negotiationId: attempt.negotiationId });
     } catch (error) {
       finish(attempt, error instanceof PairedDeviceP2pError ? error : failure("negotiationFailed"));
     }
@@ -438,7 +450,7 @@ export function createReleaseUploadNegotiator(
       if (disposed || role !== "host") throw failure("unavailable");
       if (owners.has(peerDeviceId)) throw failure("peerBusy");
       const issuedAt = Date.now();
-      const result = Promise.withResolvers<PairedDeviceP2pConnection>();
+      const result = Promise.withResolvers<ReleaseUploadConnection>();
       const attempt: Attempt = {
         peerDeviceId,
         result,
