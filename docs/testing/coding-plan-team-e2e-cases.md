@@ -64,7 +64,7 @@ pnpm --filter @zcode/desktop test:e2e -- --spec './test/e2e/settings/providers/p
 
 ### CTP-34 非中英语言的会话额度横幅降级可用（2026-12-10）
 
-**背景**：上游 4.2.0 带入的加油包与额度提示文案（`codingPlan.credits.*` 16 个 key、`chat.quota.*` 5 个 key）只有 en-US 与 zh-CN，其余 8 种界面语言缺失；焚诀原有的模型接力设置（`settings.modelRelay.*` 16 个 key）在 es/hi/id/pt/tr 缺失。`packages/ui/src/i18n/localeMessages.ts` 以 `{ ...enUS, ...<语言> }` 合并消息表，缺失的 key 在运行时回落为英文。
+**背景**：上游 4.2.0 带入的加油包与额度提示文案（`codingPlan.credits.*` 16 个 key、`chat.quota.*` 5 个 key）只有 en-US 与 zh-CN，其余 8 种界面语言缺失。`packages/ui/src/i18n/localeMessages.ts` 以 `{ ...enUS, ...<语言> }` 合并消息表，缺失的 key 在运行时回落为英文。
 
 **本用例验证的是降级后的可用性，不是翻译完整性**。它不要求、也不断言这些文案已被翻译；翻译缺失作为已知事实登记，是否补翻译另行决定。
 
@@ -75,7 +75,7 @@ pnpm --filter @zcode/desktop test:e2e -- --spec './test/e2e/settings/providers/p
   2. 额度横幅可见且不横向溢出，关闭按钮不被遮挡。
   3. 横幅文案包含当前余额百分比（`10%`）。
   4. 确认界面语言已切到目标语言，使用该语言的关闭按钮标签验证相邻文案不会一同回落。
-- 本用例不覆盖设置页的加油包入口、模型接力文案、手机 `/remote` 链路或翻译完整性。
+- 本用例不覆盖设置页的加油包入口、手机 `/remote` 链路或翻译完整性。
 - 自动化：`packages/desktop/test/e2e/settings/providers/coding-plan-entitlement-presentation.test.ts`，用例名以「CTP-34」开头。
 
 ## Runner Preflight Contract
