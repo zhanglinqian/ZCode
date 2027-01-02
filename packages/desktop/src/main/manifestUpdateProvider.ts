@@ -51,6 +51,31 @@ export interface ManifestUpdateProviderOptions extends CustomPublishOptions {
   resolveZcodeJwtToken?: () => Promise<string | null | undefined>;
 }
 
+/**
+ * 双通道 manifest URL 解析（纯函数，供打包边界与测试共用）。
+ * fenjue 打包态 manifest 是构建期写死的静态路径，静态服务忽略 ?channel= 查询参数，
+ * 通道切换只能换目录段。方向由打包基址决定：
+ * - stable 打包基址含 `/current/`：preview 通道改写为 `/current-preview/`，stable 原样。
+ * - preview 打包基址含 `/current-preview/`：stable 通道改写回 `/current/`，preview 原样
+ *   （否则预览包永远探不到 stable 候选，只能看到「已是最新」——2027-01-02 实测回归）。
+ * 无 manifestUrl（官方 API 通道）或 URL 不含任一目录段时返回 undefined，保持单一 URL。
+ */
+export function resolveChannelManifestUrl(
+  channel: ElectronReleaseChannel,
+  manifestUrl: string | undefined,
+): string | undefined {
+  if (!manifestUrl) return undefined;
+  if (manifestUrl.includes("/current-preview/")) {
+    return channel === "stable"
+      ? manifestUrl.replace("/current-preview/", "/current/")
+      : undefined;
+  }
+  if (channel !== "preview") return undefined;
+  return manifestUrl.includes("/current/")
+    ? manifestUrl.replace("/current/", "/current-preview/")
+    : undefined;
+}
+
 function normalizeReleaseChannel(channel: string | null | undefined): ElectronReleaseChannel {
   return channel === "preview" ? "preview" : "stable";
 }

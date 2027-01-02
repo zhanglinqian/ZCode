@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ManifestUpdateProvider,
   buildElectronManifestUrl,
+  resolveChannelManifestUrl,
 } from "../src/main/manifestUpdateProvider.js";
 
 /**
@@ -247,5 +248,29 @@ describe("更新清单请求模式", () => {
     await expect(provider.getLatestVersion()).rejects.toThrow(
       "No electron update manifest",
     );
+  });
+});
+
+describe("resolveChannelManifestUrl 通道 URL 解析", () => {
+  const stableBase = "http://47.93.185.158/current/windows-x64/latest.yml";
+  const previewBase =
+    "http://47.93.185.158/current-preview/windows-x64/latest.yml";
+
+  it("stable 打包基址：preview 通道改写为 current-preview，stable 原样", () => {
+    expect(resolveChannelManifestUrl("preview", stableBase)).toBe(previewBase);
+    expect(resolveChannelManifestUrl("stable", stableBase)).toBe(undefined);
+  });
+
+  it("preview 打包基址：stable 通道改写回 current，preview 原样", () => {
+    expect(resolveChannelManifestUrl("stable", previewBase)).toBe(stableBase);
+    expect(resolveChannelManifestUrl("preview", previewBase)).toBe(undefined);
+  });
+
+  it("无 manifestUrl 或 URL 不含通道目录段时返回 undefined", () => {
+    expect(resolveChannelManifestUrl("preview", undefined)).toBe(undefined);
+    expect(resolveChannelManifestUrl("preview", "")).toBe(undefined);
+    expect(
+      resolveChannelManifestUrl("preview", "https://api.example.test/latest.yml"),
+    ).toBe(undefined);
   });
 });

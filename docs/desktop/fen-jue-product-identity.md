@@ -265,7 +265,7 @@ deb 的安装提权由客户端安装前授权弹窗（`confirmLinuxPackageAutho
 
 ROG-9 的 Windows 发布脚本收取 `-Channel preview`，并通过 `stage -channel` 写入清单。省略 `-Channel` 时默认为 `stable`。
 
-客户端设置「接受提前收到预览版更新」（`receivePreviewUpdates`，设置页已有开关）关闭时，fenjue 打包态只检查构建期注入的 stable manifest URL；打开时并行检查该 URL 和把 `current/` 段替换为 `current-preview/` 后的 preview URL（`resolveManifestUrlForChannel`）。客户端选择 SemVer 较高的有效更新，同版本 stable 优先；下载始终使用胜出清单自己的文件地址。设置变化即时生效，无需重启。
+客户端设置「接受提前收到预览版更新」（`receivePreviewUpdates`，设置页已有开关）关闭时，fenjue 打包态只检查构建期注入的 manifest URL；打开时并行检查两个通道的 manifest URL（`resolveManifestUrlForChannel` → `resolveChannelManifestUrl`）。解析方向由打包基址决定：stable 打包基址含 `current/`，preview 通道改写为 `current-preview/`；preview 打包基址含 `current-preview/`，stable 通道改写回 `current/`（否则预览包永远探不到 stable 候选——2027-01-02 实测回归：4.2.10 发布后 4.2.10-a.15 预览包仍报「已是最新」）。客户端选择 SemVer 较高的有效更新，同版本 stable 优先；下载始终使用胜出清单自己的文件地址。设置变化即时生效，无需重启。
 
 **验证版版本号策略**：preview 包版本号 = stable 基线 + 1 的 `-a` 预发布号（stable 在 4.0.32 时用 `4.0.33-a`）——electron-updater 按 semver 判定更新，预发布基线必须高于线上正式版；`normalizeVersionForCompare` 已改为保留 prerelease 的比较，使验证版与转正版可区分。验证版转正 = 同一改动升正式号重发 stable 通道。
 

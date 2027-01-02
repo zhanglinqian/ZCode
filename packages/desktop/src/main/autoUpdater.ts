@@ -33,7 +33,11 @@ import {
   type LinuxDebInstallRelayTarget,
 } from "./linuxDebInstallRelay.js";
 import { readWindowsAuthenticodeSignature } from "../../scripts/powershell-command.mjs";
-import { ManifestUpdateProvider, getElectronReleasePlatform } from "./manifestUpdateProvider.js";
+import {
+  ManifestUpdateProvider,
+  getElectronReleasePlatform,
+  resolveChannelManifestUrl,
+} from "./manifestUpdateProvider.js";
 import {
   pickDownloadedManifestEntry,
   resolveDownloadedSignatureUrl,
@@ -1192,13 +1196,8 @@ function applyManifestUpdateProvider(options: InitAutoUpdaterOptions): void {
     resolveReleaseChannels: () => [...configuredUpdateChannels],
     resolveSkippedVersions: async () =>
       (await options.settingService?.get())?.skippedElectronUpdateVersions ?? {},
-    resolveManifestUrlForChannel: (channel: ElectronReleaseChannel, manifestUrl: string) => {
-      // fenjue 打包态 manifest 是构建期写死的静态路径（current/<platform>/latest*），
-      // 静态服务忽略 ?channel= 查询参数；预览通道必须换目录段 current-preview/。
-      // stable 保持原 URL 逐字节一致；无 manifestUrl（官方 API 通道）时不动。
-      if (!manifestUrl || channel !== "preview") return undefined;
-      return manifestUrl.replace("/current/", "/current-preview/");
-    },
+    resolveManifestUrlForChannel: (channel: ElectronReleaseChannel, url: string) =>
+      resolveChannelManifestUrl(channel, url),
   });
   logger.info(
     manifestUrl
