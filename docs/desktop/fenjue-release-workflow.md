@@ -235,6 +235,7 @@ pnpm bundle:desktop -- linux x64 --linux-target AppImage \
 ```
 
 - 验包：`build/fenjue-releases/<ver>/linux-build/` 下 `Fen Jue-<ver>-linux-x86_64.AppImage` 存在；`latest-linux.yml` 首行 `version: <ver>` 且**只含 AppImage 一个条目**。不应要求外置 `.AppImage.blockmap`：electron-builder 的 AppImage blockmap 内嵌在 AppImage 文件中。
+- 从 AppImage 本体验证最终交付内容：在 `linux-build/` 下运行 `./Fen Jue-<ver>-linux-x86_64.AppImage --appimage-extract resources/app.asar`（只提取目标文件；若当前 AppImage 提取器不支持选择路径，可用 `--appimage-extract` 提取全部）。将 `squashfs-root/resources/app.asar` 与 `linux-unpacked/resources/app.asar` 做字节比较，并从该 ASAR 检查 `package.json.version == <ver>`、当前通道更新清单 URL 恰好出现 1 次、另一通道 URL 为 0 次。**禁止手工按偏移提取 SquashFS，禁止用 `dd` 逐字节复制（`bs=1`）。** AppImage 提取器会按块读取镜像；按字节复制 400MB 镜像会产生不必要的构建等待。
 
 ### android
 
